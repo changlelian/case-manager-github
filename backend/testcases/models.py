@@ -1,0 +1,108 @@
+from django.db import models
+
+
+class TestCase(models.Model):
+    class Priority(models.TextChoices):
+        P0 = 'P0', 'P0 - Blocker'
+        P1 = 'P1', 'P1 - Critical'
+        P2 = 'P2', 'P2 - Major'
+        P3 = 'P3', 'P3 - Minor'
+
+    class CaseType(models.TextChoices):
+        FUNCTIONAL = 'functional', 'Functional'
+        PERFORMANCE = 'performance', 'Performance'
+        COMPATIBILITY = 'compatibility', 'Compatibility'
+        USABILITY = 'usability', 'Usability'
+        API = 'api', 'API'
+        AUTOMATION = 'automation', 'Automation'
+        UI = 'ui', 'UI'
+
+    class Status(models.TextChoices):
+        PASS = 'pass', 'Pass'
+        FAIL = 'fail', 'Fail'
+        NA = 'na', 'N/A'
+        PENDING = 'pending', 'PEND'
+
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, related_name='testcases')
+    version = models.ForeignKey(
+        'projects.Version', on_delete=models.SET_NULL, related_name='testcases', null=True, blank=True
+    )
+    module = models.CharField(max_length=128, blank=True, default='')
+    test_item = models.CharField(max_length=128, blank=True, default='')
+    title = models.CharField(max_length=255)
+    preconditions = models.TextField(blank=True, default='')
+    steps = models.TextField(blank=True, default='')
+    test_data = models.TextField(blank=True, default='')
+    expected = models.TextField(blank=True, default='')
+    priority = models.CharField(max_length=4, choices=Priority.choices, default=Priority.P2)
+    type = models.CharField(max_length=20, choices=CaseType.choices, default=CaseType.FUNCTIONAL)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True)
+    created_by = models.ForeignKey(
+        'accounts.User', on_delete=models.SET_NULL, null=True, related_name='created_testcases'
+    )
+    updated_by = models.ForeignKey(
+        'accounts.User', on_delete=models.SET_NULL, null=True, related_name='updated_testcases'
+    )
+    assigned_to = models.ForeignKey(
+        'accounts.User', on_delete=models.SET_NULL, null=True, blank=True, related_name='assigned_testcases'
+    )
+    is_deleted = models.BooleanField(default=False)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    deleted_by = models.ForeignKey(
+        'accounts.User', on_delete=models.SET_NULL, null=True, blank=True, related_name='deleted_testcases'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Test Case'
+        verbose_name_plural = 'Test Cases'
+        ordering = ['-created_at']
+
+    def __str__(self) -> str:  # pragma: no cover - simple display
+        return self.title
+
+
+def attachment_upload_path(instance, filename):
+    return f'testcases/{instance.test_case.id}/attachments/{filename}'
+
+
+class TestCaseAttachment(models.Model):
+    test_case = models.ForeignKey(TestCase, on_delete=models.CASCADE, related_name='attachments')
+    file = models.FileField(upload_to=attachment_upload_path)
+    name = models.CharField(max_length=255)
+    size = models.IntegerField(help_text='File size in bytes')
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-uploaded_at']
+
+    def __str__(self):
+        return self.name
+
+
+class TestCaseLog(models.Model):
+    test_case = models.ForeignKey(TestCase, on_delete=models.CASCADE, related_name='logs')
+    operator = models.ForeignKey('accounts.User', on_delete=models.SET_NULL, null=True)
+    action = models.CharField(max_length=50)  # create, update, delete
+    content = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+
+class TestCaseComment(models.Model):
+    test_case = models.ForeignKey(TestCase, on_delete=models.CASCADE, related_name='comments')
+    author = models.ForeignKey('accounts.User', on_delete=models.CASCADE, related_name='test_case_comments')
+    content = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['created_at']
+        verbose_name = 'Test Case Comment'
+        verbose_name_plural = 'Test Case Comments'
+
+    def __str__(self):
+        return f'{self.author} on {self.test_case}: {self.content[:20]}'

@@ -1,0 +1,68 @@
+import uuid
+from django.db import models
+
+
+class Project(models.Model):
+    class Status(models.TextChoices):
+        ACTIVE = 'active', 'Active'
+        ARCHIVED = 'archived', 'Archived'
+
+    name = models.CharField(max_length=128)
+    code = models.CharField(max_length=64, unique=True, blank=True)
+    description = models.TextField(blank=True, default='')
+    department = models.ForeignKey(
+        'orgs.Department', on_delete=models.SET_NULL, related_name='projects',
+        null=True, blank=True
+    )
+    owner = models.ForeignKey('accounts.User', on_delete=models.CASCADE, related_name='owned_projects')
+    members = models.ManyToManyField('accounts.User', related_name='joined_projects', blank=True)
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.ACTIVE, db_index=True
+    )
+    start_at = models.DateField(null=True, blank=True)
+    end_at = models.DateField(null=True, blank=True)
+    tags = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Project'
+        verbose_name_plural = 'Projects'
+        ordering = ['-created_at']
+
+    def __str__(self) -> str:  # pragma: no cover - simple display
+        return f'{self.code} - {self.name}'
+
+    def save(self, *args, **kwargs):
+        if not self.code:
+            # Generate a unique code if not provided
+            self.code = str(uuid.uuid4())[:8].upper()
+        super().save(*args, **kwargs)
+
+
+class Version(models.Model):
+    class Status(models.TextChoices):
+        PLANNED = 'planned', 'Planned'
+        ACTIVE = 'active', 'Active'
+        RELEASED = 'released', 'Released'
+        ARCHIVED = 'archived', 'Archived'
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name='versions')
+    name = models.CharField(max_length=64)
+    description = models.TextField(blank=True, default='')
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.PLANNED, db_index=True
+    )
+    start_date = models.DateField(null=True, blank=True)
+    release_date = models.DateField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Version'
+        verbose_name_plural = 'Versions'
+        ordering = ['-created_at']
+        unique_together = ['project', 'name']
+
+    def __str__(self):
+        return f'{self.project.name} - {self.name}'
