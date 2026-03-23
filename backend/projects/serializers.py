@@ -5,6 +5,7 @@ from .models import Project, Version
 
 class VersionSerializer(serializers.ModelSerializer):
     project_name = serializers.CharField(source='project.name', read_only=True)
+    category_display = serializers.CharField(source='get_category_display', read_only=True)
 
     class Meta:
         model = Version
@@ -13,6 +14,8 @@ class VersionSerializer(serializers.ModelSerializer):
             'project',
             'project_name',
             'name',
+            'category',
+            'category_display',
             'description',
             'status',
             'start_date',

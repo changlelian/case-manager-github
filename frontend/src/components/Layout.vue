@@ -54,13 +54,32 @@
               <el-icon><Folder /></el-icon>
               <span>{{ project.name }}</span>
             </template>
-            <el-menu-item 
-              v-for="version in (project.versions || [])" 
-              :key="version.id"
-              :index="`/projects/${project.id}/testcases?version=${version.id}&versionName=${version.name}`"
-            >
-              <span>{{ version.name }}</span>
-            </el-menu-item>
+            <el-sub-menu :index="`/projects/${project.id}/dev_library`">
+              <template #title>
+                <el-icon><FolderOpened /></el-icon>
+                <span>研发库</span>
+              </template>
+              <el-menu-item 
+                v-for="version in getVersionsByCategory(project.versions, 'dev_library')" 
+                :key="version.id"
+                :index="`/projects/${project.id}/testcases?version=${version.id}&versionName=${project.name}-研发库-${version.name}`"
+              >
+                <span>{{ version.name }}</span>
+              </el-menu-item>
+            </el-sub-menu>
+            <el-sub-menu :index="`/projects/${project.id}/case_library`">
+              <template #title>
+                <el-icon><FolderOpened /></el-icon>
+                <span>测试库</span>
+              </template>
+              <el-menu-item 
+                v-for="version in getVersionsByCategory(project.versions, 'case_library')" 
+                :key="version.id"
+                :index="`/projects/${project.id}/testcases?version=${version.id}&versionName=${project.name}-测试库-${version.name}`"
+              >
+                <span>{{ version.name }}</span>
+              </el-menu-item>
+            </el-sub-menu>
           </el-sub-menu>
         </el-sub-menu>
 
@@ -168,7 +187,7 @@
 <script setup>
 import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Odometer, Folder, Document, OfficeBuilding, User, ArrowDown, Platform, UserFilled, DataAnalysis, Fold, Expand, Delete, Setting, Bell } from '@element-plus/icons-vue'
+import { Odometer, Folder, FolderOpened, Document, OfficeBuilding, User, ArrowDown, Platform, UserFilled, DataAnalysis, Fold, Expand, Delete, Setting, Bell } from '@element-plus/icons-vue'
 import { getProjects } from '@/api/projects'
 import notificationApi from '@/api/notifications'
 import { ElMessage } from 'element-plus'
@@ -259,6 +278,11 @@ const fetchProjects = async () => {
   } catch (error) {
     console.error('Failed to fetch projects for sidebar', error)
   }
+}
+
+const getVersionsByCategory = (versions, category) => {
+  if (!versions) return []
+  return versions.filter(v => v.category === category || (!v.category && category === 'case_library'))
 }
 
 // 监听路由变化，如果是在项目管理页面进行了操作，可能需要刷新侧边栏

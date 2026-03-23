@@ -45,6 +45,13 @@
       >
         <el-table-column prop="id" label="ID" width="80" align="center" sortable />
         <el-table-column prop="project_name" label="所属项目" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="category_display" label="版本归属" width="100" align="center">
+          <template #default="scope">
+            <el-tag :type="scope.row.category === 'dev_library' ? 'warning' : 'success'">
+              {{ scope.row.category_display || (scope.row.category === 'dev_library' ? '研发库' : '测试库') }}
+            </el-tag>
+          </template>
+        </el-table-column>
         <el-table-column prop="name" label="版本名称" min-width="150" show-overflow-tooltip />
         <el-table-column prop="status" label="状态" width="100" align="center">
           <template #default="scope">
@@ -96,6 +103,12 @@
         </el-form-item>
         <el-form-item label="版本名" prop="name">
           <el-input v-model="form.name" placeholder="请输入版本名称 (如 v1.0.0)" />
+        </el-form-item>
+        <el-form-item label="版本归属" prop="category">
+          <el-select v-model="form.category" placeholder="请选择版本归属" style="width: 100%">
+            <el-option label="研发库" value="dev_library" />
+            <el-option label="测试库" value="case_library" />
+          </el-select>
         </el-form-item>
         <el-form-item label="描述" prop="description">
           <el-input type="textarea" v-model="form.description" placeholder="请输入版本描述" />
@@ -168,6 +181,7 @@ const form = reactive({
   id: '',
   project: '',
   name: '',
+  category: 'case_library',
   description: '',
   status: 'planned',
   start_date: '',
@@ -230,6 +244,7 @@ const handleCreate = () => {
   form.id = ''
   form.project = ''
   form.name = ''
+  form.category = 'case_library'
   form.description = ''
   form.status = 'planned'
   form.start_date = ''
@@ -242,6 +257,7 @@ const handleEdit = (row) => {
   form.id = row.id
   form.project = row.project
   form.name = row.name
+  form.category = row.category || 'case_library'
   form.description = row.description
   form.status = row.status
   form.start_date = row.start_date
@@ -263,6 +279,7 @@ const handleDelete = (row) => {
       await deleteVersion(row.id)
       ElMessage.success('删除成功')
       fetchVersions()
+      window.dispatchEvent(new Event('project-updated'))
     } catch (error) {
       ElMessage.error('删除失败')
     }
@@ -275,11 +292,15 @@ const handleSubmit = async () => {
     if (valid) {
       submitting.value = true
       try {
+        const submitData = { ...form }
+        if (!submitData.start_date) delete submitData.start_date
+        if (!submitData.release_date) delete submitData.release_date
+        
         if (dialogType.value === 'create') {
-          await createVersion(form)
+          await createVersion(submitData)
           ElMessage.success('创建成功')
         } else {
-          await updateVersion(form.id, form)
+          await updateVersion(submitData.id, submitData)
           ElMessage.success('更新成功')
         }
         dialogVisible.value = false

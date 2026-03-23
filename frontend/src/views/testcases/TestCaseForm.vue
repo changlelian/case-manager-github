@@ -1,142 +1,132 @@
 <template>
-  <div class="test-case-form">
-    <el-card shadow="never">
-      <template #header>
-        <div class="card-header">
-          <h3>{{ isViewMode ? '查看测试用例' : (isEdit ? '编辑测试用例' : '新建测试用例') }}</h3>
-          <el-button @click="handleCancel">返回列表</el-button>
-        </div>
-      </template>
+  <el-dialog
+    v-model="dialogVisible"
+    :title="dialogTitle"
+    width="85%"
+    top="5vh"
+    :close-on-click-modal="false"
+    :destroy-on-close="true"
+    @close="handleClose"
+  >
+    <el-form :model="form" ref="formRef" :rules="rules" label-width="100px" v-loading="loading" class="form-content" :disabled="isViewMode">
+      <div class="form-section">
+        <div class="section-title">基础信息</div>
+        <el-row :gutter="24">
+          <el-col :span="6">
+            <el-form-item label="所属项目" prop="project">
+              <el-select v-model="form.project" placeholder="请选择项目" style="width: 100%" @change="handleProjectChange">
+                <el-option
+                  v-for="p in projects"
+                  :key="p.id"
+                  :label="p.name"
+                  :value="p.id"
+                />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="6">
+            <el-form-item label="关联版本" prop="version">
+              <el-select v-model="form.version" placeholder="请选择版本" style="width: 100%" clearable :disabled="!form.project">
+                <el-option
+                  v-for="v in availableVersions"
+                  :key="v.id"
+                  :label="v.name"
+                  :value="v.id"
+                />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="6">
+             <el-form-item label="模块名称" prop="module">
+              <el-input v-model="form.module" placeholder="例如：用户管理/登录" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="6">
+             <el-form-item label="测试项" prop="test_item">
+              <el-input v-model="form.test_item" placeholder="例如：用户名测试" />
+            </el-form-item>
+          </el-col>
+        </el-row>
 
-      <el-form :model="form" ref="formRef" :rules="rules" label-width="100px" v-loading="loading" class="form-content" :disabled="isViewMode">
-        <div class="form-section">
-          <div class="section-title">基础信息</div>
-          <el-row :gutter="24">
-            <el-col :span="6">
-              <el-form-item label="所属项目" prop="project">
-                <el-select v-model="form.project" placeholder="请选择项目" style="width: 100%" @change="form.version = null">
-                  <el-option
-                    v-for="p in projects"
-                    :key="p.id"
-                    :label="p.name"
-                    :value="p.id"
-                  />
-                </el-select>
-              </el-form-item>
-            </el-col>
-            <el-col :span="6">
-              <el-form-item label="关联版本" prop="version">
-                <el-select v-model="form.version" placeholder="请选择版本" style="width: 100%" clearable :disabled="!form.project">
-                  <el-option
-                    v-for="v in availableVersions"
-                    :key="v.id"
-                    :label="v.name"
-                    :value="v.id"
-                  />
-                </el-select>
-              </el-form-item>
-            </el-col>
-            <el-col :span="6">
-               <el-form-item label="模块名称" prop="module">
-                <el-input v-model="form.module" placeholder="例如：用户管理/登录" />
-              </el-form-item>
-            </el-col>
-            <el-col :span="6">
-               <el-form-item label="测试项" prop="test_item">
-                <el-input v-model="form.test_item" placeholder="例如：用户名测试" />
-              </el-form-item>
-            </el-col>
-          </el-row>
+        <el-form-item label="用例标题" prop="title">
+          <el-input v-model="form.title" placeholder="简明扼要地描述测试用例" />
+        </el-form-item>
 
-          <el-form-item label="用例标题" prop="title">
-            <el-input v-model="form.title" placeholder="简明扼要地描述测试用例" />
-          </el-form-item>
+        <el-row :gutter="24">
+          <el-col :span="8">
+             <el-form-item label="优先级" prop="priority">
+              <el-select v-model="form.priority" style="width: 100%">
+                <el-option label="P0 - 紧急" value="P0" />
+                <el-option label="P1 - 高" value="P1" />
+                <el-option label="P2 - 中" value="P2" />
+                <el-option label="P3 - 低" value="P3" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="8">
+             <el-form-item label="用例类型" prop="type">
+              <el-select v-model="form.type" style="width: 100%">
+                <el-option label="功能测试" value="functional" />
+                <el-option label="性能测试" value="performance" />
+                <el-option label="兼容性测试" value="compatibility" />
+                <el-option label="易用性测试" value="usability" />
+                <el-option label="API测试" value="api" />
+                <el-option label="自动化测试" value="automation" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="8">
+             <el-form-item label="用例状态" prop="status">
+              <el-select v-model="form.status" style="width: 100%" :disabled="!isEdit">
+                <el-option label="PEND-待执行" value="pending" />
+                <el-option label="N/A-待确定" value="na" />
+                <el-option label="PASS-通过" value="pass" />
+                <el-option label="FAIL-失败" value="fail" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+        </el-row>
+      </div>
 
-          <el-row :gutter="24">
-            <el-col :span="8">
-               <el-form-item label="优先级" prop="priority">
-                <el-select v-model="form.priority" style="width: 100%">
-                  <el-option label="P0 - 紧急" value="P0" />
-                  <el-option label="P1 - 高" value="P1" />
-                  <el-option label="P2 - 中" value="P2" />
-                  <el-option label="P3 - 低" value="P3" />
-                </el-select>
-              </el-form-item>
-            </el-col>
-            <el-col :span="8">
-               <el-form-item label="用例类型" prop="type">
-                <el-select v-model="form.type" style="width: 100%">
-                  <el-option label="功能测试" value="functional" />
-                  <el-option label="性能测试" value="performance" />
-                  <el-option label="兼容性测试" value="compatibility" />
-                  <el-option label="易用性测试" value="usability" />
-                  <el-option label="API测试" value="api" />
-                  <el-option label="自动化测试" value="automation" />
-                </el-select>
-              </el-form-item>
-            </el-col>
-            <el-col :span="8">
-               <el-form-item label="用例状态" prop="status">
-                <el-select v-model="form.status" style="width: 100%" :disabled="!isEdit">
-                  <el-option label="PEND-待执行" value="pending" />
-                  <el-option label="N/A-待确定" value="na" />
-                  <el-option label="PASS-通过" value="pass" />
-                  <el-option label="FAIL-失败" value="fail" />
-                </el-select>
-              </el-form-item>
-            </el-col>
-          </el-row>
-        </div>
+      <div class="form-section">
+        <div class="section-title">详细步骤</div>
+        
+        <el-form-item label="前置条件" prop="preconditions">
+          <el-input 
+            v-model="form.preconditions" 
+            type="textarea" 
+            :rows="3" 
+            placeholder="执行此用例前需要满足的条件"
+          />
+        </el-form-item>
 
-        <div class="form-section">
-          <div class="section-title">详细步骤</div>
-          
-          <el-form-item label="前置条件" prop="preconditions">
-            <el-input 
-              v-model="form.preconditions" 
-              type="textarea" 
-              :rows="3" 
-              placeholder="执行此用例前需要满足的条件"
-            />
-          </el-form-item>
+        <el-form-item label="测试步骤" prop="steps">
+          <el-input 
+            v-model="form.steps" 
+            type="textarea" 
+            :rows="6" 
+            placeholder="1. 第一步操作...&#10;2. 第二步操作..." 
+          />
+        </el-form-item>
 
-          <el-form-item label="测试步骤" prop="steps">
-            <el-input 
-              v-model="form.steps" 
-              type="textarea" 
-              :rows="6" 
-              placeholder="1. 第一步操作...&#10;2. 第二步操作..." 
-            />
-          </el-form-item>
+        <el-form-item label="测试数据" prop="test_data">
+          <el-input 
+            v-model="form.test_data" 
+            type="textarea" 
+            :rows="3" 
+            placeholder="请输入测试数据（可选）" 
+          />
+        </el-form-item>
 
-          <el-form-item label="测试数据" prop="test_data">
-            <el-input 
-              v-model="form.test_data" 
-              type="textarea" 
-              :rows="3" 
-              placeholder="请输入测试数据（可选）" 
-            />
-          </el-form-item>
-
-          <el-form-item label="预期结果" prop="expected">
-            <el-input 
-              v-model="form.expected" 
-              type="textarea" 
-              :rows="3" 
-              placeholder="执行步骤后应达到的结果"
-            />
-          </el-form-item>
-        </div>
-
-        <div class="form-actions" v-if="!isViewMode">
-          <el-button type="primary" @click="save" :loading="loading" size="large">保存用例</el-button>
-          <el-button @click="handleCancel" size="large">取消</el-button>
-        </div>
-        <div class="form-actions" v-else>
-           <el-button type="primary" @click="$router.push({ name: 'TestCaseEdit', params: { id: route.params.id } })" size="large" v-if="!route.query.mode">编辑用例</el-button>
-           <el-button @click="handleCancel" size="large">返回列表</el-button>
-        </div>
-      </el-form>
+        <el-form-item label="预期结果" prop="expected">
+          <el-input 
+            v-model="form.expected" 
+            type="textarea" 
+            :rows="3" 
+            placeholder="执行步骤后应达到的结果"
+          />
+        </el-form-item>
+      </div>
 
       <!-- 附件区域 -->
       <div v-if="isEdit || isViewMode" class="attachments-section">
@@ -157,7 +147,7 @@
           </el-upload>
         </div>
 
-        <el-table :data="attachments" style="width: 100%; margin-top: 15px;" border>
+        <el-table :data="attachments" style="width: 100%; margin-top: 15px;" border max-height="200">
           <el-table-column prop="name" label="文件名" min-width="200">
              <template #default="{ row }">
                <div style="display: flex; align-items: center;">
@@ -263,12 +253,25 @@
           </el-tab-pane>
         </el-tabs>
       </div>
-    </el-card>
-  </div>
+    </el-form>
+
+    <template #footer>
+      <div class="dialog-footer">
+        <template v-if="!isViewMode">
+          <el-button type="primary" @click="save" :loading="loading" size="large">保存用例</el-button>
+          <el-button @click="handleCancel" size="large">取消</el-button>
+        </template>
+        <template v-else>
+          <el-button type="primary" @click="switchToEditMode" size="large">编辑用例</el-button>
+          <el-button @click="handleCancel" size="large">关闭</el-button>
+        </template>
+      </div>
+    </template>
+  </el-dialog>
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getTestCase, createTestCase, updateTestCase, uploadAttachment, deleteAttachment, getTestCaseLogs, getTestCaseComments, createTestCaseComment, updateTestCaseComment, deleteTestCaseComment } from '../../api/testcases'
 import { getProjects } from '../../api/projects'
@@ -276,16 +279,50 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Upload, Document, Download, Delete } from '@element-plus/icons-vue'
 
 const props = defineProps({
-  isView: {
+  visible: {
     type: Boolean,
     default: false
+  },
+  mode: {
+    type: String,
+    default: 'create'
+  },
+  testCaseId: {
+    type: [Number, String],
+    default: null
+  },
+  defaultProject: {
+    type: [Number, String],
+    default: null
+  },
+  defaultVersion: {
+    type: [Number, String],
+    default: null
+  },
+  versionName: {
+    type: String,
+    default: ''
   }
 })
+
+const emit = defineEmits(['update:visible', 'saved', 'close', 'update:mode'])
 
 const route = useRoute()
 const router = useRouter()
 
-const isViewMode = computed(() => props.isView || route.query.mode === 'view')
+const dialogVisible = computed({
+  get: () => props.visible,
+  set: (val) => emit('update:visible', val)
+})
+
+const dialogTitle = computed(() => {
+  if (isViewMode.value) return '查看测试用例'
+  if (isEdit.value) return '编辑测试用例'
+  return '新建测试用例'
+})
+
+const isViewMode = computed(() => props.mode === 'view')
+const isEdit = computed(() => props.mode === 'edit' && props.testCaseId)
 
 const formRef = ref(null)
 const loading = ref(false)
@@ -299,8 +336,6 @@ const editingCommentId = ref(null)
 const editingContent = ref('')
 
 const canComment = computed(() => {
-  // Assuming all authenticated users can comment if they can see the page
-  // But not in view-only mode
   if (isViewMode.value) return false
   return true
 })
@@ -334,11 +369,14 @@ const rules = {
   test_item: [{ required: true, message: '请输入测试项', trigger: 'blur' }],
 }
 
-const isEdit = computed(() => !!route.params.id)
+const handleProjectChange = () => {
+  form.version = null
+}
 
 const fetchLogs = async () => {
+  if (!props.testCaseId) return
   try {
-    const res = await getTestCaseLogs(route.params.id)
+    const res = await getTestCaseLogs(props.testCaseId)
     logs.value = res
   } catch (error) {
     console.error('Failed to fetch logs', error)
@@ -346,8 +384,9 @@ const fetchLogs = async () => {
 }
 
 const fetchComments = async () => {
+  if (!props.testCaseId) return
   try {
-    const res = await getTestCaseComments(route.params.id)
+    const res = await getTestCaseComments(props.testCaseId)
     comments.value = res
   } catch (error) {
     console.error('Failed to fetch comments', error)
@@ -360,7 +399,7 @@ const submitComment = async () => {
   commentLoading.value = true
   try {
     await createTestCaseComment({
-      test_case: route.params.id,
+      test_case: props.testCaseId,
       content: newComment.value
     })
     ElMessage.success('备注发布成功')
@@ -418,36 +457,33 @@ const loadData = async () => {
     const projRes = await getProjects({ page_size: 100 })
     projects.value = projRes.results || []
 
-    // If creating new and project ID is passed in query, set it
-    if (!isEdit.value) {
-      if (route.query.project) {
-        const projId = parseInt(route.query.project)
-        if (!isNaN(projId)) {
-          form.project = projId
-        }
-      }
-      if (route.query.version) {
-        const verId = parseInt(route.query.version)
-        if (!isNaN(verId)) {
-          form.version = verId
-        }
-      }
+    resetForm()
+
+    if (props.defaultProject) {
+      form.project = parseInt(props.defaultProject)
+    }
+    if (props.defaultVersion) {
+      form.version = parseInt(props.defaultVersion)
     }
 
-    if (isEdit.value) {
-      const res = await getTestCase(route.params.id)
-      Object.assign(form, res)
-      // 如果 project 是对象，取 id
-      if (typeof form.project === 'object' && form.project) {
-        form.project = form.project.id
-      }
-      // 如果 version 是对象，取 id
-      if (typeof form.version === 'object' && form.version) {
-        form.version = form.version.id
-      }
+    if (props.testCaseId && (props.mode === 'edit' || props.mode === 'view')) {
+      const res = await getTestCase(props.testCaseId)
+      Object.assign(form, {
+        project: typeof res.project === 'object' ? res.project.id : res.project,
+        version: typeof res.version === 'object' ? res.version?.id : res.version,
+        module: res.module || '',
+        test_item: res.test_item || '',
+        title: res.title || '',
+        priority: res.priority || 'P2',
+        type: res.type || 'functional',
+        status: res.status || 'pending',
+        preconditions: res.preconditions || '',
+        steps: res.steps || '',
+        test_data: res.test_data || '',
+        expected: res.expected || ''
+      })
       attachments.value = res.attachments || []
       
-      // Fetch logs
       fetchLogs()
       fetchComments()
     }
@@ -459,6 +495,29 @@ const loadData = async () => {
   }
 }
 
+const resetForm = () => {
+  Object.assign(form, {
+    project: null,
+    version: null,
+    module: '',
+    test_item: '',
+    title: '',
+    priority: 'P2',
+    type: 'functional',
+    status: 'pending',
+    preconditions: '',
+    steps: '',
+    test_data: '',
+    expected: ''
+  })
+  attachments.value = []
+  logs.value = []
+  comments.value = []
+  newComment.value = ''
+  editingCommentId.value = null
+  editingContent.value = ''
+}
+
 const save = async () => {
   if (!formRef.value) return
   await formRef.value.validate(async (valid) => {
@@ -466,13 +525,14 @@ const save = async () => {
       loading.value = true
       try {
         if (isEdit.value) {
-          await updateTestCase(route.params.id, form)
+          await updateTestCase(props.testCaseId, form)
           ElMessage.success('更新成功')
         } else {
           const res = await createTestCase(form)
           ElMessage.success('创建成功')
-          router.push({ name: 'TestCaseEdit', params: { id: res.id } })
         }
+        emit('saved')
+        handleCancel()
       } catch (error) {
         ElMessage.error('保存失败')
       } finally {
@@ -487,7 +547,7 @@ const handleUpload = async (options) => {
   formData.append('file', options.file)
   formData.append('name', options.file.name)
   formData.append('size', options.file.size)
-  formData.append('test_case', route.params.id)
+  formData.append('test_case', props.testCaseId)
 
   try {
     const res = await uploadAttachment(formData)
@@ -512,97 +572,66 @@ const removeAttachment = async (row) => {
   })
 }
 
-const handleCancel = () => {
-  const versionName = route.query.versionName || form.version_name
+const switchToEditMode = () => {
+  emit('update:mode', 'edit')
+}
 
-  if (isEdit.value && form.project && form.version) {
-    // If editing and we have context, try to go back to the list with filters
-    router.push({ 
-      name: 'TestCaseList', 
-      query: { 
-        project: form.project,
-        version: form.version,
-        versionName: versionName
-      } 
-    })
-  } else if (route.query.project && route.query.version) {
-    // If creating and we came from a filtered list
-    router.push({ 
-      name: 'TestCaseList', 
-      query: { 
-        project: route.query.project,
-        version: route.query.version,
-        versionName: route.query.versionName
-      } 
-    })
-  } else {
-    // Fallback
-    router.back()
+const handleCancel = () => {
+  dialogVisible.value = false
+  emit('close')
+}
+
+const handleClose = () => {
+  resetForm()
+  if (formRef.value) {
+    formRef.value.resetFields()
   }
 }
 
-onMounted(() => {
-  loadData()
+watch(() => props.visible, (newVal) => {
+  if (newVal) {
+    loadData()
+  }
 })
 </script>
 
 <style scoped>
-.test-case-form {
-  margin: 20px;
-}
 .form-content {
-  /* padding: 0 10px; */
+  max-height: 65vh;
+  overflow-y: auto;
+  padding-right: 10px;
 }
 .form-section {
   background-color: #fff;
-  padding: 24px 32px;
+  padding: 20px 24px;
   border-radius: 8px;
   border: 1px solid #ebeef5;
-  margin-bottom: 24px;
-  box-shadow: 0 2px 12px 0 rgba(0, 0, 0, 0.05);
-  transition: all 0.3s;
-}
-.form-section:hover {
-  box-shadow: 0 4px 16px 0 rgba(0, 0, 0, 0.1);
+  margin-bottom: 20px;
 }
 .section-title {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
   color: #303133;
-  margin-bottom: 24px;
+  margin-bottom: 20px;
   padding-left: 12px;
   border-left: 4px solid #409eff;
   line-height: 1.2;
 }
-.form-actions {
+.dialog-footer {
   display: flex;
   justify-content: center;
   gap: 20px;
-  margin-top: 40px;
-  padding-bottom: 20px;
-}
-.card-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-.card-header h3 {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 600;
-  color: #303133;
 }
 .attachments-section {
-  margin-top: 30px;
+  margin-top: 20px;
 }
 .upload-container {
   margin-bottom: 15px;
 }
 .log-container {
   padding: 10px;
-}
-.log-card {
-  /* margin-bottom: 5px; */
+  max-height: 300px;
+  overflow-y: auto;
 }
 .log-card h4 {
   margin: 0 0 10px;
@@ -621,6 +650,8 @@ onMounted(() => {
 }
 .comments-section {
   padding: 10px 0;
+  max-height: 300px;
+  overflow-y: auto;
 }
 .comment-item {
   border-bottom: 1px solid #ebeef5;

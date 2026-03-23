@@ -10,7 +10,7 @@
             <el-button v-if="canAssign && props.projectId" type="warning" icon="User" @click="goToAssignment">
               任务分配
             </el-button>
-            <el-button v-if="canEdit" type="primary" icon="Plus" @click="$router.push({ name: 'TestCaseCreate', query: { project: props.projectId, version: filters.version, versionName: currentVersionName } })">
+            <el-button v-if="canEdit" type="primary" icon="Plus" @click="openCreateDialog">
               新建用例
             </el-button>
             
@@ -57,6 +57,8 @@
                 <el-checkbox v-model="columnSettings.module" value="模块名称" style="display: block">模块名称</el-checkbox>
                 <el-checkbox v-model="columnSettings.test_item" value="测试项" style="display: block">测试项</el-checkbox>
                 <el-checkbox v-model="columnSettings.title" value="用例标题" style="display: block">用例标题</el-checkbox>
+                <el-checkbox v-model="columnSettings.preconditions" value="前置条件" style="display: block">前置条件</el-checkbox>
+                <el-checkbox v-model="columnSettings.steps" value="测试步骤" style="display: block">测试步骤</el-checkbox>
                 <el-checkbox v-model="columnSettings.test_data" value="测试数据" style="display: block">测试数据</el-checkbox>
                 <el-checkbox v-model="columnSettings.expected" value="预期结果" style="display: block">预期结果</el-checkbox>
                 <el-checkbox v-model="columnSettings.priority" value="优先级" style="display: block">优先级</el-checkbox>
@@ -189,6 +191,16 @@
         <el-table-column v-if="columnSettings.module" prop="module" label="模块名称" width="120" show-overflow-tooltip sortable="custom" />
         <el-table-column v-if="columnSettings.test_item" prop="test_item" label="测试项" width="150" show-overflow-tooltip sortable="custom" />
         <el-table-column v-if="columnSettings.title" prop="title" label="用例标题" min-width="200" show-overflow-tooltip sortable="custom" />
+        <el-table-column v-if="columnSettings.preconditions" prop="preconditions" label="前置条件" min-width="150">
+          <template #default="{ row }">
+            <div class="preconditions-cell" :title="row.preconditions">{{ row.preconditions }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="columnSettings.steps" prop="steps" label="测试步骤" min-width="200">
+          <template #default="{ row }">
+            <div class="steps-cell" :title="row.steps">{{ row.steps }}</div>
+          </template>
+        </el-table-column>
         <el-table-column v-if="columnSettings.test_data" prop="test_data" label="测试数据" min-width="150" show-overflow-tooltip sortable="custom" />
         <el-table-column v-if="columnSettings.expected" prop="expected" label="预期结果" min-width="200" show-overflow-tooltip sortable="custom" />
         <el-table-column v-if="columnSettings.priority" prop="priority" label="优先级" width="100" align="center" sortable="custom">
@@ -238,10 +250,10 @@
         <el-table-column v-if="columnSettings.operation" label="操作" width="150" align="center" fixed="right">
           <template #default="scope">
             <el-tooltip content="查看" placement="top">
-              <el-button link type="primary" :icon="View" @click="$router.push({ name: 'TestCaseDetail', params: { id: scope.row.id }, query: { versionName: currentVersionName } })"></el-button>
+              <el-button link type="primary" :icon="View" @click="openViewDialog(scope.row.id)"></el-button>
             </el-tooltip>
             <el-tooltip v-if="canEdit || scope.row.assigned_to === currentUserId" content="编辑" placement="top">
-              <el-button link type="primary" :icon="Edit" @click="$router.push({ name: 'TestCaseEdit', params: { id: scope.row.id }, query: { versionName: currentVersionName } })"></el-button>
+              <el-button link type="primary" :icon="Edit" @click="openEditDialog(scope.row.id)"></el-button>
             </el-tooltip>
             <el-tooltip v-if="canDelete" content="删除" placement="top">
               <el-button link type="danger" :icon="Delete" @click="handleDelete(scope.row)"></el-button>
@@ -334,6 +346,19 @@
           </span>
         </template>
       </el-dialog>
+
+      <!-- 测试用例表单弹窗 -->
+      <TestCaseForm
+        v-model:visible="formDialogVisible"
+        :mode="formDialogMode"
+        :test-case-id="formTestCaseId"
+        :default-project="props.projectId"
+        :default-version="filters.version"
+        :version-name="currentVersionName"
+        @saved="handleFormSaved"
+        @close="handleFormClose"
+        @update:mode="handleModeUpdate"
+      />
     </el-card>
   </div>
 </template>
@@ -345,6 +370,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search, Refresh, Delete, InfoFilled, ArrowDown, Upload, Download, User, View, Edit, Setting } from '@element-plus/icons-vue'
 import { getTestCases, deleteTestCase, batchDeleteTestCases, batchUpdateTestCases, importTestCases, exportTestCases, copyTestCasesFromVersion, updateTestCase, getModules, getVersionModules } from '@/api/testcases'
 import { getVersions } from '@/api/projects'
+import TestCaseForm from './TestCaseForm.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -353,12 +379,19 @@ const loading = ref(false)
 const testCases = ref([])
 const modules = ref([])
 
+// 弹窗相关状态
+const formDialogVisible = ref(false)
+const formDialogMode = ref('create')
+const formTestCaseId = ref(null)
+
 // Column settings
 const defaultColumns = {
   id: true,
   module: true,
   test_item: true,
   title: true,
+  preconditions: true,
+  steps: true,
   test_data: true,
   expected: true,
   priority: true,
@@ -931,6 +964,37 @@ const getTypeLabel = (type) => {
    }
   return map[type] || type
 }
+
+// 弹窗相关方法
+const openCreateDialog = () => {
+  formDialogMode.value = 'create'
+  formTestCaseId.value = null
+  formDialogVisible.value = true
+}
+
+const openViewDialog = (id) => {
+  formDialogMode.value = 'view'
+  formTestCaseId.value = id
+  formDialogVisible.value = true
+}
+
+const openEditDialog = (id) => {
+  formDialogMode.value = 'edit'
+  formTestCaseId.value = id
+  formDialogVisible.value = true
+}
+
+const handleFormSaved = () => {
+  fetchTestCases()
+}
+
+const handleFormClose = () => {
+  formDialogVisible.value = false
+}
+
+const handleModeUpdate = (newMode) => {
+  formDialogMode.value = newMode
+}
 </script>
 
 <style scoped>
@@ -983,5 +1047,19 @@ const getTypeLabel = (type) => {
 :deep(.status-pending .el-input__inner) {
   color: #E6A23C;
   font-weight: bold;
+}
+.preconditions-cell {
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 100px;
+  overflow-y: auto;
+  line-height: 1.5;
+}
+.steps-cell {
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 100px;
+  overflow-y: auto;
+  line-height: 1.5;
 }
 </style>

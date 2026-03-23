@@ -79,8 +79,8 @@ class TestCaseListSerializer(serializers.ModelSerializer):
             'module',
             'test_item',
             'title',
-            # 'preconditions', # Excluded
-            # 'steps',         # Excluded
+            'preconditions',
+            'steps',
             'test_data',     # Included but be careful with length
             'expected',      # Included but be careful with length
             'priority',

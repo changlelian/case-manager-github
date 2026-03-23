@@ -47,8 +47,15 @@ class Version(models.Model):
         RELEASED = 'released', 'Released'
         ARCHIVED = 'archived', 'Archived'
 
+    class Category(models.TextChoices):
+        DEV_LIBRARY = 'dev_library', '研发库'
+        TEST_LIBRARY = 'case_library', '测试库'
+
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name='versions')
     name = models.CharField(max_length=64)
+    category = models.CharField(
+        max_length=20, choices=Category.choices, default=Category.TEST_LIBRARY, db_index=True
+    )
     description = models.TextField(blank=True, default='')
     status = models.CharField(
         max_length=20, choices=Status.choices, default=Status.PLANNED, db_index=True
@@ -62,7 +69,7 @@ class Version(models.Model):
         verbose_name = 'Version'
         verbose_name_plural = 'Versions'
         ordering = ['-created_at']
-        unique_together = ['project', 'name']
+        unique_together = ['project', 'category', 'name']
 
     def __str__(self):
-        return f'{self.project.name} - {self.name}'
+        return f'{self.project.name} - {self.get_category_display()} - {self.name}'
