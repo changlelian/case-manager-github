@@ -262,7 +262,7 @@
           <el-button @click="handleCancel" size="large">取消</el-button>
         </template>
         <template v-else>
-          <el-button type="primary" @click="switchToEditMode" size="large">编辑用例</el-button>
+          <el-button type="primary" @click="switchToEditMode" size="large" :disabled="!canEdit">编辑用例</el-button>
           <el-button @click="handleCancel" size="large">关闭</el-button>
         </template>
       </div>
@@ -309,6 +309,9 @@ const emit = defineEmits(['update:visible', 'saved', 'close', 'update:mode'])
 
 const route = useRoute()
 const router = useRouter()
+
+const userRole = localStorage.getItem('user_role')
+const canEdit = computed(() => ['admin', 'manager', 'tester'].includes(userRole))
 
 const dialogVisible = computed({
   get: () => props.visible,
