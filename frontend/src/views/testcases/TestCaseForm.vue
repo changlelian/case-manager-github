@@ -38,8 +38,29 @@
           </el-col>
           <el-col :span="6">
              <el-form-item label="模块名称" prop="module">
-              <el-input v-model="form.module" placeholder="例如：用户管理/登录" />
-            </el-form-item>
+               <el-select
+                 v-model="form.module"
+                 placeholder="请选择或输入模块名称"
+                 style="width: 100%"
+                 filterable
+                 remote
+                 reserve-keyword
+                 allow-create
+                 default-first-option
+                 :remote-method="remoteModuleMethod"
+                 :loading="loading"
+                 @focus="handleModuleFocus"
+                 @change="handleModuleChange"
+                 @visible-change="handleModuleVisibleChange"
+               >
+                 <el-option
+                   v-for="item in moduleOptions"
+                   :key="item.value"
+                   :label="item.label"
+                   :value="item.value"
+                 />
+               </el-select>
+             </el-form-item>
           </el-col>
           <el-col :span="6">
              <el-form-item label="测试项" prop="test_item">
@@ -273,7 +294,7 @@
 <script setup>
 import { ref, reactive, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getTestCase, createTestCase, updateTestCase, uploadAttachment, deleteAttachment, getTestCaseLogs, getTestCaseComments, createTestCaseComment, updateTestCaseComment, deleteTestCaseComment } from '../../api/testcases'
+import { getTestCase, createTestCase, updateTestCase, uploadAttachment, deleteAttachment, getTestCaseLogs, getTestCaseComments, createTestCaseComment, updateTestCaseComment, deleteTestCaseComment, getModules } from '../../api/testcases'
 import { getProjects } from '../../api/projects'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Upload, Document, Download, Delete } from '@element-plus/icons-vue'
@@ -329,6 +350,7 @@ const isEdit = computed(() => props.mode === 'edit' && props.testCaseId)
 
 const formRef = ref(null)
 const loading = ref(false)
+const moduleOptions = ref([])
 const projects = ref([])
 const attachments = ref([])
 const logs = ref([])
@@ -368,7 +390,7 @@ const rules = {
   project: [{ required: true, message: '请选择所属项目', trigger: 'change' }],
   version: [{ required: true, message: '请选择关联版本', trigger: 'change' }],
   title: [{ required: true, message: '请输入用例标题', trigger: 'blur' }],
-  module: [{ required: true, message: '请输入模块名称', trigger: 'blur' }],
+  module: [{ required: true, message: '请输入模块名称', trigger: ['blur', 'change'] }],
   test_item: [{ required: true, message: '请输入测试项', trigger: 'blur' }],
 }
 
@@ -454,6 +476,46 @@ const handleDeleteComment = async (id) => {
   }
 }
 
+const remoteModuleMethod = async (query) => {
+  if (!form.project || !form.version) {
+    moduleOptions.value = [];
+    return;
+  }
+
+  loading.value = true;
+  try {
+    const params = { project_id: form.project, version_id: form.version };
+    if (query) {
+      params.search = query;
+    }
+    const res = await getModules(params);
+    moduleOptions.value = res.map(m => ({ label: m, value: m }));
+  } catch (error) {
+    console.error('Failed to fetch modules', error);
+    moduleOptions.value = [];
+  } finally {
+    loading.value = false;
+  }
+};
+
+const handleModuleFocus = async () => {
+  if (form.project && form.version) {
+    await remoteModuleMethod('');
+  }
+};
+
+const handleModuleChange = (val) => {
+  if (!val) {
+    moduleOptions.value = []
+  }
+}
+
+const handleModuleVisibleChange = (visible) => {
+  if (!visible && !form.module) {
+    moduleOptions.value = []
+  }
+}
+
 const loadData = async () => {
   loading.value = true
   try {
@@ -487,6 +549,10 @@ const loadData = async () => {
       })
       attachments.value = res.attachments || []
       
+      if (form.module && !moduleOptions.value.some(option => option.value === form.module)) {
+        moduleOptions.value.push({ label: form.module, value: form.module })
+      }
+      
       fetchLogs()
       fetchComments()
     }
@@ -514,6 +580,7 @@ const resetForm = () => {
     expected: ''
   })
   attachments.value = []
+  moduleOptions.value = []
   logs.value = []
   comments.value = []
   newComment.value = ''
