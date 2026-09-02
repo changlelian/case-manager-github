@@ -1,6 +1,6 @@
 <template>
   <el-container class="layout-container">
-    <el-aside :width="isCollapse ? '64px' : '220px'" class="aside">
+    <el-aside :width="isCollapse ? '64px' : '224px'" class="aside">
       <div class="logo" :class="{ 'collapsed': isCollapse }">
         <el-icon class="logo-icon"><Platform /></el-icon>
         <span v-show="!isCollapse">测试管理平台</span>
@@ -11,10 +11,11 @@
         router
         :collapse="isCollapse"
         :collapse-transition="false"
-        background-color="#304156"
+        background-color="#1e293b"
         text-color="#bfcbd9"
-        active-text-color="#409EFF"
+        active-text-color="#f3f8ff"
       >
+        <div v-show="!isCollapse" class="nav-section-label">工作台</div>
         <el-menu-item index="/dashboard">
           <el-icon><Odometer /></el-icon>
           <span>仪表盘</span>
@@ -25,84 +26,57 @@
           <span>数据统计</span>
         </el-menu-item>
 
-        <el-menu-item index="/recycle-bin" v-if="isAdmin">
-          <el-icon><Delete /></el-icon>
-          <span>回收站</span>
+        <div v-show="!isCollapse" class="nav-section-label">测试资产</div>
+        <el-menu-item index="/testcases">
+          <el-icon><Document /></el-icon>
+          <span>用例基线</span>
+        </el-menu-item>
+        <el-menu-item index="/test-execution">
+          <el-icon><CircleCheck /></el-icon>
+          <span>用例执行</span>
         </el-menu-item>
 
-        <el-menu-item index="/projects" v-if="isAdmin">
-          <el-icon><Folder /></el-icon>
-          <span>项目管理</span>
-        </el-menu-item>
-
-        <el-menu-item index="/versions" v-if="isAdmin">
-          <el-icon><Platform /></el-icon>
-          <span>版本管理</span>
-        </el-menu-item>
-
-        <el-sub-menu index="/testcases">
-          <template #title>
-            <el-icon><Document /></el-icon>
-            <span>用例管理</span>
-          </template>
-          <el-sub-menu 
-            v-for="project in projects" 
-            :key="project.id" 
-            :index="`/projects/${project.id}`"
-          >
-            <template #title>
-              <el-icon><Folder /></el-icon>
-              <span>{{ project.name }}</span>
-            </template>
-            <el-sub-menu :index="`/projects/${project.id}/dev_library`">
-              <template #title>
-                <el-icon><FolderOpened /></el-icon>
-                <span>研发库</span>
-              </template>
-              <el-menu-item 
-                v-for="version in getVersionsByCategory(project.versions, 'dev_library')" 
-                :key="version.id"
-                :index="`/projects/${project.id}/testcases?version=${version.id}&versionName=${project.name}-研发库-${version.name}`"
-              >
-                <span>{{ version.name }}</span>
-              </el-menu-item>
-            </el-sub-menu>
-            <el-sub-menu :index="`/projects/${project.id}/case_library`">
-              <template #title>
-                <el-icon><FolderOpened /></el-icon>
-                <span>测试库</span>
-              </template>
-              <el-menu-item 
-                v-for="version in getVersionsByCategory(project.versions, 'case_library')" 
-                :key="version.id"
-                :index="`/projects/${project.id}/testcases?version=${version.id}&versionName=${project.name}-测试库-${version.name}`"
-              >
-                <span>{{ version.name }}</span>
-              </el-menu-item>
-            </el-sub-menu>
-          </el-sub-menu>
-        </el-sub-menu>
-
-        <el-menu-item index="/departments" v-if="isAdmin">
-          <el-icon><OfficeBuilding /></el-icon>
-          <span>部门管理</span>
-        </el-menu-item>
-
-        <el-menu-item index="/users" v-if="isAdmin">
-          <el-icon><User /></el-icon>
-          <span>人员管理</span>
-        </el-menu-item>
-
-        <el-sub-menu index="/settings" v-if="isAdmin">
-          <template #title>
-            <el-icon><Setting /></el-icon>
-            <span>系统设置</span>
-          </template>
-          <el-menu-item index="/settings/notification">
-            <el-icon><Bell /></el-icon>
-            <span>通知设置</span>
+        <template v-if="isAdmin">
+          <div v-show="!isCollapse" class="nav-section-label">基础配置</div>
+          <el-menu-item index="/projects">
+            <el-icon><Folder /></el-icon>
+            <span>项目管理</span>
           </el-menu-item>
-        </el-sub-menu>
+
+          <el-menu-item index="/versions">
+            <el-icon><Platform /></el-icon>
+            <span>版本管理</span>
+          </el-menu-item>
+
+          <div v-show="!isCollapse" class="nav-section-label">组织管理</div>
+          <el-menu-item index="/departments">
+            <el-icon><OfficeBuilding /></el-icon>
+            <span>部门管理</span>
+          </el-menu-item>
+
+          <el-menu-item index="/users">
+            <el-icon><User /></el-icon>
+            <span>人员管理</span>
+          </el-menu-item>
+
+          <div v-show="!isCollapse" class="nav-section-label">系统</div>
+          <el-sub-menu index="/settings">
+            <template #title>
+              <el-icon><Setting /></el-icon>
+              <span>系统设置</span>
+            </template>
+            <el-menu-item index="/settings/notification">
+              <el-icon><Bell /></el-icon>
+              <span>通知设置</span>
+            </el-menu-item>
+          </el-sub-menu>
+
+          <el-menu-item index="/recycle-bin">
+            <el-icon><Delete /></el-icon>
+            <span>回收站</span>
+          </el-menu-item>
+        </template>
+
       </el-menu>
     </el-aside>
     
@@ -187,7 +161,7 @@
 <script setup>
 import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Odometer, Folder, FolderOpened, Document, OfficeBuilding, User, ArrowDown, Platform, UserFilled, DataAnalysis, Fold, Expand, Delete, Setting, Bell } from '@element-plus/icons-vue'
+import { Odometer, Folder, Document, OfficeBuilding, User, ArrowDown, Platform, UserFilled, DataAnalysis, Fold, Expand, Delete, Setting, Bell, CircleCheck } from '@element-plus/icons-vue'
 import { getProjects } from '@/api/projects'
 import notificationApi from '@/api/notifications'
 import { ElMessage } from 'element-plus'
@@ -272,7 +246,7 @@ const isManager = computed(() => {
 
 const fetchProjects = async () => {
   try {
-    // 获取所有项目用于显示在侧边栏
+    // 项目数据用于项目页深链接的面包屑显示。
     const res = await getProjects({ page_size: 100 })
     projects.value = res.results || []
   } catch (error) {
@@ -280,12 +254,7 @@ const fetchProjects = async () => {
   }
 }
 
-const getVersionsByCategory = (versions, category) => {
-  if (!versions) return []
-  return versions.filter(v => v.category === category || (!v.category && category === 'case_library'))
-}
-
-// 监听路由变化，如果是在项目管理页面进行了操作，可能需要刷新侧边栏
+// 项目数据变化后刷新深链接面包屑名称。
 watch(() => route.path, (newPath) => {
   if (newPath === '/projects' || newPath.startsWith('/projects')) {
     fetchProjects()
@@ -307,6 +276,12 @@ onUnmounted(() => {
 
 const activeMenu = computed(() => {
   // Highlights the menu item even when in sub-routes
+  if (route.path === '/test-execution') return '/test-execution'
+  if (route.query.library === 'dev_library' && (
+    route.name === 'ProjectTestCaseList'
+    || route.name === 'TaskAssignment'
+    || route.name === 'TestCaseExecutionCenter'
+  )) return '/test-execution'
   if (route.path.startsWith('/testcases') && !route.params.projectId) return '/testcases'
   return route.path
 })
@@ -315,7 +290,7 @@ const breadcrumbs = computed(() => {
   const items = []
   
   if (route.name === 'ProjectTestCaseList' || (route.path.startsWith('/projects/') && route.path.includes('/testcases'))) {
-    items.push({ text: '用例管理' })
+    items.push({ text: route.query.library === 'dev_library' ? '用例执行' : '用例基线' })
     
     const projectId = route.params.projectId
     if (projectId) {
@@ -353,8 +328,10 @@ const currentRouteName = computed(() => route.name)
 const routeNameMap = {
   'Dashboard': '仪表盘',
   'Statistics': '数据统计',
-  'TestCaseList': '用例列表',
-  'TaskAssignment': '任务分配与执行',
+  'TestCaseVersionList': '用例基线',
+  'TestCaseExecution': '用例执行',
+  'TaskAssignment': '用例执行',
+  'TestCaseExecutionCenter': '用例执行',
   'ProjectTestCaseList': '用例列表', // Add mapping just in case breadcrumb logic falls through
   'TestCaseCreate': '创建用例',
   'TestCaseEdit': '编辑用例',
@@ -385,34 +362,34 @@ const handleCommand = (command) => {
   height: 100vh;
 }
 .aside {
-  background-color: #304156;
+  background-color: #1e293b;
   color: #fff;
-  transition: width 0.3s;
-  box-shadow: 2px 0 6px rgba(0, 21, 41, 0.35);
+  transition: width 0.2s ease;
+  box-shadow: 2px 0 8px rgb(15 23 42 / 18%);
   z-index: 10;
   display: flex;
   flex-direction: column;
 }
 .aside :deep(.el-menu-vertical:not(.el-menu--collapse)) {
-  width: 220px;
+  width: 224px;
 }
 .logo {
-  height: 60px;
-  line-height: 60px;
+  height: 56px;
+  line-height: 56px;
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 18px;
   font-weight: 600;
   color: #fff;
-  background-color: #2b2f3a;
+  background-color: #172033;
   overflow: hidden;
   white-space: nowrap;
   transition: all 0.3s;
 }
 .logo-icon {
-  margin-right: 8px;
-  font-size: 24px;
+  margin-right: 9px;
+  font-size: 22px;
   color: #409EFF;
 }
 .logo.collapsed .logo-icon {
@@ -421,6 +398,83 @@ const handleCommand = (command) => {
 .el-menu {
   border-right: none;
   flex: 1;
+  padding: 10px 0 16px;
+  overflow-y: auto;
+}
+.aside :deep(.el-menu) {
+  background-color: #1e293b;
+}
+.nav-section-label {
+  padding: 16px 20px 7px;
+  color: #7f8ea3;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 1;
+}
+.aside :deep(.el-menu-item),
+.aside :deep(.el-sub-menu__title) {
+  position: relative;
+  width: auto;
+  height: 44px;
+  margin: 4px 10px;
+  padding-right: 12px !important;
+  border-radius: 8px;
+  color: #b8c4d6;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 44px;
+  transition: background-color 0.18s ease, color 0.18s ease;
+}
+.aside :deep(.el-menu-item:hover),
+.aside :deep(.el-sub-menu__title:hover) {
+  background-color: rgb(255 255 255 / 5%);
+  color: #f3f8ff;
+}
+.aside :deep(.el-menu-item.is-active) {
+  background-color: #243c5a;
+  color: #f3f8ff;
+}
+.aside :deep(.el-menu-item.is-active::before) {
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: -10px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: #409eff;
+  content: '';
+}
+.aside :deep(.el-menu-item .el-icon),
+.aside :deep(.el-sub-menu__title .el-icon) {
+  width: 18px;
+  margin-right: 10px;
+  color: inherit;
+  font-size: 18px;
+  vertical-align: -3px;
+}
+.aside :deep(.el-sub-menu .el-menu) {
+  background-color: #1b2638;
+}
+.aside :deep(.el-sub-menu .el-menu-item) {
+  min-width: 0;
+  margin-top: 2px;
+  margin-bottom: 2px;
+}
+.aside :deep(.el-menu--collapse) {
+  width: 64px;
+  padding-top: 10px;
+}
+.aside :deep(.el-menu--collapse .el-menu-item),
+.aside :deep(.el-menu--collapse .el-sub-menu__title) {
+  width: 44px;
+  margin-right: auto;
+  margin-left: auto;
+  padding: 0 !important;
+}
+.aside :deep(.el-menu--collapse .el-menu-item .el-icon),
+.aside :deep(.el-menu--collapse .el-sub-menu__title .el-icon) {
+  margin: 0;
 }
 .header-left {
   display: flex;

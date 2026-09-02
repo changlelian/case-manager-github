@@ -73,7 +73,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
 class VersionViewSet(viewsets.ModelViewSet):
     serializer_class = VersionSerializer
     permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone]
-    filterset_fields = ['project', 'status']
+    filterset_fields = ['project', 'status', 'category']
     search_fields = ['name', 'description']
     ordering_fields = ['created_at', 'start_date', 'release_date', 'name']
 

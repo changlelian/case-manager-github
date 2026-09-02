@@ -71,7 +71,7 @@
         <el-pagination
           v-model:current-page="pagination.page"
           v-model:page-size="pagination.pageSize"
-          :page-sizes="[10, 20, 50, 100]"
+          :page-sizes="pageSizes"
           layout="total, sizes, prev, pager, next, jumper"
           :total="pagination.total"
           @size-change="handleSizeChange"
@@ -132,6 +132,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { getProjects, createProject, updateProject, deleteProject } from '@/api/projects'
 import { getDepartments } from '@/api/departments'
 import { getUsers } from '@/api/users'
+import { getPageSizePreference, setPageSizePreference } from '@/composables/pageSizePreferences'
 
 const loading = ref(false)
 const projects = ref([])
@@ -142,9 +143,11 @@ const dialogType = ref('create') // 'create' or 'edit'
 const submitting = ref(false)
 const formRef = ref(null)
 
+const pageSizes = [10, 20, 50, 100]
+const pageSizeStorageKey = 'projects'
 const pagination = reactive({
   page: 1,
-  pageSize: 20,
+  pageSize: getPageSizePreference(localStorage, pageSizeStorageKey, pageSizes, 20),
   total: 0
 })
 
@@ -210,6 +213,8 @@ const resetFilters = () => {
 
 const handleSizeChange = (val) => {
   pagination.pageSize = val
+  pagination.page = 1
+  setPageSizePreference(localStorage, pageSizeStorageKey, val)
   fetchProjects()
 }
 

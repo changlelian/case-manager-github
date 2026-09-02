@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { shouldHandleUnauthorizedResponse } from './authErrorPolicy'
 
 const api = axios.create({
   baseURL: '/api/',
@@ -27,7 +28,7 @@ api.interceptors.response.use(
     return response.data
   },
   error => {
-    if (error.response && error.response.status === 401) {
+    if (shouldHandleUnauthorizedResponse(error)) {
       // Token expired or invalid
       localStorage.removeItem('token')
       localStorage.removeItem('user_role')

@@ -7,7 +7,7 @@
             <h3>{{ currentVersionName ? currentVersionName + ' ' : '' }}用例列表</h3>
           </div>
           <div class="right">
-            <el-button v-if="canAssign && props.projectId" type="warning" icon="User" @click="goToAssignment">
+            <el-button v-if="canAssign && selectedProjectId && isExecutionLibrary" type="warning" icon="User" @click="goToAssignment">
               任务分配
             </el-button>
             <el-button v-if="canEdit" type="primary" icon="Plus" @click="openCreateDialog">
@@ -22,7 +22,7 @@
                 <template #dropdown>
                   <el-dropdown-menu>
                     <el-dropdown-item command="excel">Excel 导入</el-dropdown-item>
-                    <el-dropdown-item v-if="canImportHistory" command="history" :disabled="!props.projectId">从历史版本导入</el-dropdown-item>
+                    <el-dropdown-item v-if="canImportHistory" command="history" :disabled="!selectedProjectId">从历史版本导入</el-dropdown-item>
                   </el-dropdown-menu>
                 </template>
               </el-dropdown>
@@ -73,10 +73,34 @@
         </div>
       </template>
 
-      <!-- 筛选栏 -->
-      <el-form :inline="true" :model="filters" class="filters">
-        <el-row :gutter="20" style="width: 100%">
-          <el-col :xs="24" :sm="12" :md="6" :lg="5">
+        <!-- 筛选栏 -->
+        <el-form :inline="true" :model="filters" class="filters">
+          <el-row :gutter="20" style="width: 100%">
+            <template v-if="!props.projectId">
+              <el-col :xs="24" :sm="12" :md="8" :lg="5">
+                <el-form-item label="项目" style="width: 100%">
+                  <el-select v-model="filters.project" placeholder="选择项目" filterable clearable style="width: 100%" @change="handleProjectChange">
+                    <el-option v-for="project in availableProjects" :key="project.id" :label="project.name" :value="String(project.id)" />
+                  </el-select>
+                </el-form-item>
+              </el-col>
+              <el-col :xs="24" :sm="12" :md="8" :lg="4">
+                <el-form-item label="用例库" style="width: 100%">
+                  <el-select v-model="filters.library" placeholder="全部用例库" clearable :disabled="!filters.project" style="width: 100%" @change="handleLibraryChange">
+                    <el-option label="执行库" value="dev_library" />
+                    <el-option label="基线库" value="case_library" />
+                  </el-select>
+                </el-form-item>
+              </el-col>
+              <el-col :xs="24" :sm="12" :md="8" :lg="5">
+                <el-form-item label="版本" style="width: 100%">
+                  <el-select v-model="filters.version" placeholder="全部版本" filterable clearable :disabled="!filters.project" style="width: 100%" @change="handleVersionChange">
+                    <el-option v-for="version in availableVersions" :key="version.id" :label="version.name" :value="String(version.id)" />
+                  </el-select>
+                </el-form-item>
+              </el-col>
+            </template>
+            <el-col :xs="24" :sm="12" :md="6" :lg="5">
             <el-form-item label="标题" style="width: 100%">
               <el-input v-model="filters.title" placeholder="输入标题搜索" clearable />
             </el-form-item>
@@ -165,6 +189,14 @@
                   <el-dropdown-item command="priority:P1">设为 P1 - 高</el-dropdown-item>
                   <el-dropdown-item command="priority:P2">设为 P2 - 中</el-dropdown-item>
                   <el-dropdown-item command="priority:P3">设为 P3 - 低</el-dropdown-item>
+                  <el-dropdown-item
+                    v-for="type in testCaseTypeOptions"
+                    :key="type.value"
+                    :command="`type:${type.value}`"
+                    :divided="type.value === 'functional'"
+                  >
+                    设为{{ type.label }}
+                  </el-dropdown-item>
                   <el-dropdown-item divided command="status:pass">设为 PASS-通过</el-dropdown-item>
                   <el-dropdown-item command="status:fail">设为 FAIL-失败</el-dropdown-item>
                   <el-dropdown-item command="status:na">设为 N/A-待确定</el-dropdown-item>
@@ -267,7 +299,7 @@
         <el-pagination
           v-model:current-page="pagination.page"
           v-model:page-size="pagination.pageSize"
-          :page-sizes="[10, 20, 50, 100, 200, 500]"
+          :page-sizes="pageSizes"
           layout="total, sizes, prev, pager, next, jumper"
           :total="pagination.total"
           @size-change="handleSizeChange"
@@ -278,31 +310,80 @@
       <el-dialog
         v-model="importHistoryVisible"
         title="从历史版本导入"
-        width="500px"
+        width="680px"
         :close-on-click-modal="false"
       >
         <el-form :model="importHistoryForm" label-width="100px">
-          <el-form-item label="来源版本" required>
-            <el-select v-model="importHistoryForm.sourceVersion" placeholder="请选择来源版本" style="width: 100%" @change="handleSourceVersionChange">
+          <el-form-item label="来源项目" required>
+            <el-select
+              v-model="importHistoryForm.sourceProject"
+              placeholder="请选择来源项目"
+              filterable
+              style="width: 100%"
+              @change="handleSourceProjectChange"
+            >
+              <el-option
+                v-for="project in availableProjects"
+                :key="project.id"
+                :label="project.name"
+                :value="String(project.id)"
+              />
+            </el-select>
+          </el-form-item>
+
+          <el-form-item label="导入类型" required>
+            <el-radio-group v-model="importHistoryForm.sourceLibrary" @change="handleSourceLibraryChange">
+              <el-radio value="case_library">基线库</el-radio>
+              <el-radio value="dev_library">执行库</el-radio>
+            </el-radio-group>
+          </el-form-item>
+
+          <el-form-item label="版本来源" required>
+            <el-select
+              v-model="importHistoryForm.sourceVersion"
+              placeholder="请选择来源版本"
+              filterable
+              :loading="historyVersionsLoading"
+              :disabled="!importHistoryForm.sourceProject"
+              no-data-text="该项目暂无匹配版本"
+              style="width: 100%"
+              @change="handleSourceVersionChange"
+            >
               <el-option
                 v-for="version in historyVersions"
                 :key="version.id"
                 :label="version.name"
                 :value="version.id"
-              />
+              >
+                <span>{{ version.name }}</span>
+                <span class="import-version-option-meta">{{ version.release_date || '未发布' }}</span>
+              </el-option>
             </el-select>
           </el-form-item>
+
+          <div v-if="selectedHistoryVersion" class="import-source-summary">
+            来源：{{ selectedHistoryVersion.project_name }} / {{ selectedHistoryVersion.name }}
+          </div>
           
           <template v-if="importHistoryForm.sourceVersion">
             <el-form-item label="导入方式" required>
-              <el-radio-group v-model="importHistoryForm.importType">
+              <el-radio-group v-model="importHistoryForm.importMode" @change="handleImportModeChange">
                 <el-radio value="all">导入所有</el-radio>
-                <el-radio value="module">按模块导入</el-radio>
+                <el-radio value="filtered">按条件导入</el-radio>
               </el-radio-group>
             </el-form-item>
-            
-            <el-form-item label="按优先级" required>
-               <el-checkbox-group v-model="importHistoryForm.priorities">
+
+            <template v-if="importHistoryForm.importMode === 'filtered'">
+              <el-form-item label="筛选条件" required>
+                <el-checkbox-group v-model="importHistoryForm.selectedImportTypes">
+                  <el-checkbox value="priority">按优先级导入</el-checkbox>
+                  <el-checkbox value="case_type">按用例类型导入</el-checkbox>
+                  <el-checkbox value="module">按模块导入</el-checkbox>
+                </el-checkbox-group>
+              </el-form-item>
+
+            <el-form-item v-if="importHistoryForm.selectedImportTypes.includes('priority')" label="选择优先级" required>
+              <el-checkbox-group v-model="importHistoryForm.priorities">
                 <el-checkbox value="P0">P0</el-checkbox>
                 <el-checkbox value="P1">P1</el-checkbox>
                 <el-checkbox value="P2">P2</el-checkbox>
@@ -310,8 +391,16 @@
               </el-checkbox-group>
             </el-form-item>
 
-            <el-form-item 
-              v-if="importHistoryForm.importType === 'module'" 
+            <el-form-item v-if="importHistoryForm.selectedImportTypes.includes('case_type')" label="用例类型" required>
+              <el-checkbox-group v-model="importHistoryForm.caseTypes">
+                <el-checkbox v-for="type in testCaseTypeOptions" :key="type.value" :value="type.value">
+                  {{ type.label }}
+                </el-checkbox>
+              </el-checkbox-group>
+            </el-form-item>
+
+            <el-form-item
+              v-if="importHistoryForm.selectedImportTypes.includes('module')"
               label="选择模块" 
               required
             >
@@ -324,17 +413,17 @@
               >
                 <el-option 
                   v-for="mod in sourceVersionModules" 
-                  :key="mod.name" 
-                  :label="getModuleLabel(mod)" 
+                  :key="mod.name"
+                  :label="getModuleLabel(mod)"
                   :value="mod.name"
-                  :disabled="isModuleFullyImported(mod)"
                 />
               </el-select>
             </el-form-item>
+            </template>
           </template>
 
           <div class="dialog-tip" style="color: #909399; font-size: 12px; margin-left: 100px;">
-            注：将从选定版本复制测试用例到当前版本，状态重置为 PEND。
+            注：按条件导入时，符合任一已选条件的用例将被导入；重复用例会自动跳过，状态重置为 PEND。
           </div>
         </el-form>
         <template #footer>
@@ -352,7 +441,7 @@
         v-model:visible="formDialogVisible"
         :mode="formDialogMode"
         :test-case-id="formTestCaseId"
-        :default-project="props.projectId"
+        :default-project="selectedProjectId"
         :default-version="filters.version"
         :version-name="currentVersionName"
         @saved="handleFormSaved"
@@ -369,15 +458,21 @@ import { useRouter, useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search, Refresh, Delete, InfoFilled, ArrowDown, Upload, Download, User, View, Edit, Setting } from '@element-plus/icons-vue'
 import { getTestCases, deleteTestCase, batchDeleteTestCases, batchUpdateTestCases, importTestCases, exportTestCases, copyTestCasesFromVersion, updateTestCase, getModules, getVersionModules } from '@/api/testcases'
-import { getVersions } from '@/api/projects'
+import { getProjects, getVersions } from '@/api/projects'
 import TestCaseForm from './TestCaseForm.vue'
+import { getPageSizePreference, setPageSizePreference } from '@/composables/pageSizePreferences'
+import { getProjectVersions } from '@/composables/projectVersionFilters'
+import { buildHistoryVersionParams } from '@/composables/historyImportOptions'
+import { testCaseTypeOptions } from '@/composables/testCaseTypes'
 
 const route = useRoute()
 const router = useRouter()
 const currentVersionName = computed(() => route.query.versionName || '')
+const isExecutionLibrary = computed(() => route.query.library === 'dev_library')
 const loading = ref(false)
 const testCases = ref([])
 const modules = ref([])
+const availableProjects = ref([])
 
 // 弹窗相关状态
 const formDialogVisible = ref(false)
@@ -424,7 +519,7 @@ watch(columnSettings, (newVal) => {
 
 onMounted(() => {
   loadColumnSettings()
-  // ... existing onMounted logic is likely not here but fetchTestCases is called elsewhere or below
+  fetchSelectableProjects()
 })
 
 // Check user role for permissions
@@ -445,9 +540,11 @@ const props = defineProps({
   }
 })
 
+const pageSizes = [10, 20, 50, 100, 200, 500]
+const pageSizeStorageKey = 'testcases'
 const pagination = reactive({
   page: 1,
-  pageSize: 50,
+  pageSize: getPageSizePreference(localStorage, pageSizeStorageKey, pageSizes, 50),
   total: 0
 })
 
@@ -457,11 +554,17 @@ const filters = reactive({
   priority: '',
   type: '',
   status: '',
-  project: '', // Add project filter
+  project: '',
+  library: '',
   version: '',
   myTasks: false,
   ordering: ''
 })
+
+const selectedProjectId = computed(() => props.projectId || filters.project)
+const availableVersions = computed(() => (
+  getProjectVersions(availableProjects.value, selectedProjectId.value, filters.library)
+))
 
 const selectedIds = ref([])
 const editingStatusRowId = ref(null)
@@ -480,10 +583,11 @@ const handleStatusVisibleChange = (visible, row) => {
 
 const goToAssignment = () => {
   router.push({
-    name: 'TaskAssignment',
-    params: { projectId: props.projectId },
+    name: 'TestCaseExecutionCenter',
+    params: { projectId: selectedProjectId.value },
     query: { 
       version: filters.version,
+      library: 'dev_library',
       versionName: currentVersionName.value
     }
   })
@@ -491,17 +595,55 @@ const goToAssignment = () => {
 
 const fileInput = ref(null)
 
+const fetchSelectableProjects = async () => {
+  try {
+    const res = await getProjects({ page_size: 100 })
+    availableProjects.value = res.results || res || []
+  } catch (error) {
+    console.error('Failed to fetch projects for testcase filters', error)
+  }
+}
+
+const handleProjectChange = () => {
+  filters.library = ''
+  filters.version = ''
+  filters.module = ''
+  modules.value = []
+  handleSearch()
+}
+
+const handleLibraryChange = () => {
+  filters.version = ''
+  filters.module = ''
+  modules.value = []
+  handleSearch()
+}
+
+const handleVersionChange = () => {
+  filters.module = ''
+  fetchModules()
+  handleSearch()
+}
+
 // History import state
 const importHistoryVisible = ref(false)
 const importLoading = ref(false)
 const historyVersions = ref([])
+const historyVersionsLoading = ref(false)
 const sourceVersionModules = ref([])
 const importHistoryForm = reactive({
+  sourceProject: '',
+  sourceLibrary: 'case_library',
   sourceVersion: '',
-  importType: 'all',
+  importMode: 'all',
+  selectedImportTypes: [],
   selectedModules: [],
-  priorities: ['P0', 'P1', 'P2', 'P3'] // Default select all
+  priorities: [],
+  caseTypes: []
 })
+const selectedHistoryVersion = computed(() => (
+  historyVersions.value.find(version => String(version.id) === String(importHistoryForm.sourceVersion))
+))
 
 const handleImportCommand = (command) => {
   if (command === 'excel') {
@@ -509,6 +651,48 @@ const handleImportCommand = (command) => {
   } else if (command === 'history') {
     openHistoryImport()
   }
+}
+
+const resetSourceVersion = () => {
+  importHistoryForm.sourceVersion = ''
+  importHistoryForm.selectedModules = []
+  sourceVersionModules.value = []
+}
+
+const fetchHistoryVersions = async () => {
+  if (!importHistoryForm.sourceProject) {
+    historyVersions.value = []
+    return
+  }
+
+  historyVersionsLoading.value = true
+  try {
+    const res = await getVersions(buildHistoryVersionParams(
+      importHistoryForm.sourceProject,
+      importHistoryForm.sourceLibrary
+    ))
+    const currentVersionId = String(filters.version || '')
+    historyVersions.value = (res.results || res || []).filter(
+      version => String(version.id) !== currentVersionId
+    )
+  } catch (error) {
+    console.error(error)
+    ElMessage.error('获取版本列表失败')
+  } finally {
+    historyVersionsLoading.value = false
+  }
+}
+
+const handleSourceLibraryChange = async () => {
+  resetSourceVersion()
+  handleImportModeChange('all')
+  await fetchHistoryVersions()
+}
+
+const handleSourceProjectChange = async () => {
+  resetSourceVersion()
+  handleImportModeChange('all')
+  await fetchHistoryVersions()
 }
 
 const handleSourceVersionChange = async (val) => {
@@ -529,30 +713,31 @@ const handleSourceVersionChange = async (val) => {
   }
 }
 
+const handleImportModeChange = (mode) => {
+  if (mode === 'all') {
+    importHistoryForm.selectedImportTypes = []
+    importHistoryForm.selectedModules = []
+    importHistoryForm.priorities = []
+    importHistoryForm.caseTypes = []
+  }
+}
+
 const openHistoryImport = async () => {
-  if (!props.projectId) return
+  if (!selectedProjectId.value || !filters.version) {
+    ElMessage.warning('请先选择当前项目和目标版本')
+    return
+  }
   
-  importHistoryForm.sourceVersion = ''
-  importHistoryForm.importType = 'all'
-  importHistoryForm.selectedModules = []
-  importHistoryForm.priorities = ['P0', 'P1', 'P2', 'P3']
-  sourceVersionModules.value = []
+  importHistoryForm.sourceLibrary = 'case_library'
+  importHistoryForm.sourceProject = ''
+  importHistoryForm.importMode = 'all'
+  importHistoryForm.selectedImportTypes = []
+  importHistoryForm.priorities = []
+  importHistoryForm.caseTypes = []
+  resetSourceVersion()
   
   importHistoryVisible.value = true
-  
-  try {
-    const res = await getVersions({ project: props.projectId })
-    // Filter out current version if selected
-    const currentVersionId = filters.version
-    if (currentVersionId) {
-      historyVersions.value = res.results.filter(v => v.id != currentVersionId)
-    } else {
-      historyVersions.value = res.results
-    }
-  } catch (error) {
-    console.error(error)
-    ElMessage.error('获取版本列表失败')
-  }
+  await fetchHistoryVersions()
 }
 
 const handleImportHistory = async () => {
@@ -566,34 +751,25 @@ const handleImportHistory = async () => {
     return
   }
 
-  if (importHistoryForm.importType === 'module' && importHistoryForm.selectedModules.length === 0) {
-    ElMessage.warning('请选择要导入的模块')
+  const selectedImportTypes = importHistoryForm.selectedImportTypes
+  if (importHistoryForm.importMode === 'filtered' && selectedImportTypes.length === 0) {
+    ElMessage.warning('请至少选择一种筛选条件')
     return
   }
 
-  if (importHistoryForm.priorities.length === 0) {
+  if (selectedImportTypes.includes('priority') && importHistoryForm.priorities.length === 0) {
     ElMessage.warning('请至少选择一个优先级')
     return
   }
 
-  // Check for duplicates
-  if (importHistoryForm.importType === 'module') {
-    const conflicts = []
-    for (const modName of importHistoryForm.selectedModules) {
-      const mod = sourceVersionModules.value.find(m => m.name === modName)
-      if (mod) {
-        // Check if any selected priority is already in target
-        const existing = mod.target_priorities.filter(p => importHistoryForm.priorities.includes(p))
-        if (existing.length > 0) {
-          conflicts.push(`${modName} (${existing.join(', ')})`)
-        }
-      }
-    }
-    
-    if (conflicts.length > 0) {
-      ElMessage.warning(`以下模块包含已存在的优先级数据，不允许重复导入：\n${conflicts.join('\n')}`)
-      return
-    }
+  if (selectedImportTypes.includes('case_type') && importHistoryForm.caseTypes.length === 0) {
+    ElMessage.warning('请至少选择一种用例类型')
+    return
+  }
+
+  if (selectedImportTypes.includes('module') && importHistoryForm.selectedModules.length === 0) {
+    ElMessage.warning('请选择要导入的模块')
+    return
   }
 
   importLoading.value = true
@@ -601,9 +777,11 @@ const handleImportHistory = async () => {
     const res = await copyTestCasesFromVersion({
       source_version: importHistoryForm.sourceVersion,
       target_version: filters.version,
-      import_type: importHistoryForm.importType,
-      modules: importHistoryForm.selectedModules,
-      priorities: importHistoryForm.priorities
+      source_library: importHistoryForm.sourceLibrary,
+      import_types: importHistoryForm.importMode === 'all' ? ['all'] : selectedImportTypes,
+      modules: selectedImportTypes.includes('module') ? importHistoryForm.selectedModules : [],
+      priorities: selectedImportTypes.includes('priority') ? importHistoryForm.priorities : [],
+      case_types: selectedImportTypes.includes('case_type') ? importHistoryForm.caseTypes : []
     })
     ElMessage.success(res.message || '导入成功')
     importHistoryVisible.value = false
@@ -614,14 +792,6 @@ const handleImportHistory = async () => {
   } finally {
     importLoading.value = false
   }
-}
-
-const isModuleFullyImported = (mod) => {
-  // If all source priorities are present in target, it's fully imported
-  // But strictly speaking, user might select subset of priorities.
-  // Here we just disable if ALL source priorities are already in target.
-  if (!mod.source_priorities || mod.source_priorities.length === 0) return false
-  return mod.source_priorities.every(p => mod.target_priorities.includes(p))
 }
 
 const getModuleLabel = (mod) => {
@@ -646,8 +816,10 @@ const handleSortChange = ({ prop, order }) => {
   fetchTestCases()
 }
 
-const handleSizeChange = () => {
+const handleSizeChange = (val) => {
+  pagination.pageSize = val
   pagination.page = 1
+  setPageSizePreference(localStorage, pageSizeStorageKey, val)
   fetchTestCases()
 }
 
@@ -714,8 +886,8 @@ const handleModuleDropdownVisible = (visible) => {
 
 // 合并监听 projectId, version 和 module 变化，避免竞态条件
 watch(
-  [() => props.projectId, () => route.query.version, () => route.query.module],
-  ([newProjectId, newVersion, newModule]) => {
+  [() => props.projectId, () => route.query.version, () => route.query.module, () => route.query.caseId],
+  ([newProjectId, newVersion, newModule, rawCaseId]) => {
     filters.project = newProjectId || ''
     filters.version = newVersion || ''
     filters.module = newModule || ''
@@ -730,6 +902,13 @@ watch(
   
   fetchTestCases()
   fetchModules()
+
+  const caseId = Array.isArray(rawCaseId) ? rawCaseId[0] : rawCaseId
+  if (caseId) {
+    formDialogMode.value = 'view'
+    formTestCaseId.value = caseId
+    formDialogVisible.value = true
+  }
 }, { immediate: true })
 
 const resetFilters = () => {
@@ -745,6 +924,7 @@ const resetFilters = () => {
   // Keep project filter if it's set by route
   if (!props.projectId) {
     filters.project = ''
+    filters.library = ''
   }
   // Keep version filter if it's set by route
   if (route.query.version) {
@@ -844,14 +1024,15 @@ const handleImportFile = async (event) => {
     // Clear input so same file can be selected again
     event.target.value = ''
 
-    if (!props.projectId) {
-        ElMessage.error('请先选择项目')
-        return
+    const projectId = selectedProjectId.value
+    if (!projectId) {
+      ElMessage.error('请先选择项目')
+      return
     }
 
     const formData = new FormData()
     formData.append('file', file)
-    formData.append('project_id', props.projectId)
+    formData.append('project_id', projectId)
     if (filters.version) {
         formData.append('version_id', filters.version)
     } else if (route.query.version) {
@@ -990,6 +1171,10 @@ const handleFormSaved = () => {
 
 const handleFormClose = () => {
   formDialogVisible.value = false
+  const { caseId, ...query } = route.query
+  if (caseId) {
+    router.replace({ query })
+  }
 }
 
 const handleModeUpdate = (newMode) => {
@@ -1031,6 +1216,21 @@ const handleModeUpdate = (newMode) => {
   margin-top: 20px;
   display: flex;
   justify-content: flex-end;
+}
+.import-source-summary {
+  margin: -8px 0 16px 100px;
+  padding: 8px 10px;
+  color: #606266;
+  font-size: 12px;
+  line-height: 20px;
+  background: #f5f7fa;
+  border-radius: 4px;
+}
+.import-version-option-meta {
+  float: right;
+  margin-left: 24px;
+  color: #909399;
+  font-size: 12px;
 }
 /* Status colors for Select */
 :deep(.status-pass .el-input__inner) {

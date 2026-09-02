@@ -3,6 +3,7 @@ import Layout from '../components/Layout.vue'
 import Dashboard from '../views/Dashboard.vue'
 import TestCaseList from '../views/testcases/TestCaseList.vue'
 import TestCaseForm from '../views/testcases/TestCaseForm.vue'
+import TestCaseDetail from '../views/testcases/TestCaseDetail.vue'
 
 const routes = [
   {
@@ -22,8 +23,15 @@ const routes = [
       },
       {
         path: 'testcases',
-        name: 'TestCaseList',
-        component: TestCaseList
+        name: 'TestCaseVersionList',
+        component: () => import('../views/testcases/TestCaseVersionList.vue'),
+        props: { library: 'case_library' }
+      },
+      {
+        path: 'test-execution',
+        name: 'TestCaseExecution',
+        component: () => import('../views/testcases/TestCaseVersionList.vue'),
+        props: { library: 'dev_library' }
       },
       {
         path: 'projects/:projectId/testcases',
@@ -34,6 +42,13 @@ const routes = [
       {
         path: 'projects/:projectId/assignment',
         name: 'TaskAssignment',
+        component: () => import('../views/testcases/TaskAssignment.vue'),
+        props: true,
+        meta: { roles: ['admin', 'manager'] }
+      },
+      {
+        path: 'projects/:projectId/execution',
+        name: 'TestCaseExecutionCenter',
         component: () => import('../views/testcases/TaskAssignment.vue'),
         props: true,
         meta: { roles: ['admin', 'manager'] }
@@ -51,8 +66,7 @@ const routes = [
       {
         path: 'testcases/:id',
         name: 'TestCaseDetail',
-        component: TestCaseForm,
-        props: { isView: true }
+        component: TestCaseDetail
       },
       // Placeholders for other modules
       {

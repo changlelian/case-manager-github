@@ -36,40 +36,67 @@ class SystemSettingViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['post'])
     def test_webhook(self, request):
+        platform = request.data.get('platform', 'wecom')
+        channel_settings = {
+            'wecom': 'wecom_webhook',
+            'feishu': 'feishu_webhook',
+        }
+        if platform not in channel_settings:
+            return Response({'error': 'Unsupported notification platform'}, status=status.HTTP_400_BAD_REQUEST)
+
         webhook_url = request.data.get('webhook_url')
         if not webhook_url:
-            # Try to get from DB
             try:
-                setting = SystemSetting.objects.get(key='wecom_webhook')
+                setting = SystemSetting.objects.get(key=channel_settings[platform])
                 webhook_url = setting.value
             except SystemSetting.DoesNotExist:
                 return Response({'error': 'Webhook URL not provided and not set'}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            # Send a markdown message to match the real notification format
             user = request.user
             username = user.first_name if user.first_name else user.username
             user_display = f"{username}用户"
             action_text = "这是一条测试通知消息"
-            target_url = "http://localhost" # Dummy URL
-            
-            markdown_content = f"[测试用例平台]公告：{user_display}-[{action_text}]({target_url})"
-            
-            payload = {
-                "msgtype": "markdown",
-                "markdown": {
-                    "content": markdown_content
+            target_url = "http://localhost"
+
+            if platform == 'feishu':
+                payload = {
+                    'msg_type': 'interactive',
+                    'card': {
+                        'header': {
+                            'template': 'blue',
+                            'title': {'tag': 'plain_text', 'content': '测试用例平台测试通知'},
+                        },
+                        'elements': [{
+                            'tag': 'div',
+                            'text': {
+                                'tag': 'lark_md',
+                                'content': f'**{user_display}** [{action_text}]({target_url})',
+                            },
+                        }],
+                    },
                 }
-            }
-            response = requests.post(webhook_url, json=payload, timeout=5)
-            
-            if response.status_code == 200:
-                res_json = response.json()
-                if res_json.get('errcode') == 0:
-                    return Response({'status': 'success', 'message': 'Notification sent successfully'})
-                else:
-                    return Response({'error': f"WeCom Error: {res_json.get('errmsg')}"}, status=status.HTTP_400_BAD_REQUEST)
             else:
-                 return Response({'error': f"HTTP Error: {response.status_code}"}, status=status.HTTP_400_BAD_REQUEST)
+                markdown_content = f"[测试用例平台]公告：{user_display}-[{action_text}]({target_url})"
+                payload = {
+                    "msgtype": "markdown",
+                    "markdown": {
+                        "content": markdown_content,
+                    },
+                }
+
+            response = requests.post(webhook_url, json=payload, timeout=5)
+            if response.status_code != 200:
+                return Response({'error': f"HTTP Error: {response.status_code}"}, status=status.HTTP_400_BAD_REQUEST)
+
+            res_json = response.json()
+            if platform == 'feishu':
+                if res_json.get('code') == 0:
+                    return Response({'status': 'success', 'message': 'Notification sent successfully'})
+                return Response({'error': f"Feishu Error: {res_json.get('msg', 'Unknown error')}"}, status=status.HTTP_400_BAD_REQUEST)
+
+            if res_json.get('errcode') == 0:
+                return Response({'status': 'success', 'message': 'Notification sent successfully'})
+            return Response({'error': f"WeCom Error: {res_json.get('errmsg')}"}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
             return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)

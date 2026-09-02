@@ -1,251 +1,452 @@
 <template>
-  <div class="dashboard">
-    <h2>仪表盘</h2>
-    
-    <!-- User Stats -->
-    <el-row :gutter="20" class="mb-4">
-      <el-col :xs="24" :sm="8">
-        <el-card shadow="hover" class="stat-card">
-          <template #header>
-            <div class="card-header">
-              <span>今日我 新增用例</span>
-              <el-tag type="primary">Created</el-tag>
-            </div>
-          </template>
-          <div class="stat-value">{{ userStats.created || 0 }}</div>
-        </el-card>
-      </el-col>
-      <el-col :xs="24" :sm="8">
-        <el-card shadow="hover" class="stat-card">
-          <template #header>
-            <div class="card-header">
-              <span>今日我 优化用例</span>
-              <el-tag type="warning">Edited</el-tag>
-            </div>
-          </template>
-          <div class="stat-value">{{ userStats.edited || 0 }}</div>
-        </el-card>
-      </el-col>
-      <el-col :xs="24" :sm="8">
-        <el-card shadow="hover" class="stat-card">
-          <template #header>
-            <div class="card-header">
-              <span>今日我 执行用例</span>
-              <el-tag type="success">Executed</el-tag>
-            </div>
-          </template>
-          <div class="stat-value">{{ userStats.executed || 0 }}</div>
-        </el-card>
-      </el-col>
-    </el-row>
+  <section class="dashboard">
+    <header class="dashboard-hero">
+      <div class="hero-grid" aria-hidden="true"></div>
+      <div class="hero-content">
+        <div class="hero-kicker"><span></span> WORKSPACE OVERVIEW</div>
+        <h2>测试资产<span>运行总览</span></h2>
+        <p>汇集基线、执行与项目协同数据，让每一次测试都清晰可追溯。</p>
+      </div>
+      <div class="hero-actions">
+        <span class="hero-date">{{ currentDate }}</span>
+        <el-button plain :icon="Refresh" :loading="loading" class="hero-refresh" @click="fetchData">刷新数据</el-button>
+      </div>
+      <div class="metric-grid">
+        <div class="metric-card metric-created">
+          <span class="overview-label">今日新增</span>
+          <div class="overview-value">
+            <strong>{{ userStats.created || 0 }}</strong>
+            <em>个用例</em>
+          </div>
+        </div>
+        <div class="metric-card metric-updated">
+          <span class="overview-label">今日更新</span>
+          <div class="overview-value">
+            <strong>{{ userStats.edited || 0 }}</strong>
+            <em>个用例</em>
+          </div>
+        </div>
+        <div class="metric-card metric-executed">
+          <span class="overview-label">今日执行</span>
+          <div class="overview-value">
+            <strong>{{ userStats.executed || 0 }}</strong>
+            <em>个用例</em>
+          </div>
+        </div>
+      </div>
+    </header>
 
-    <el-row :gutter="20" class="mb-4">
-      <!-- Projects Table -->
-      <el-col :xs="24" :lg="12">
-        <el-card shadow="hover" class="h-full">
-          <template #header>
-            <div class="card-header">
-              <span>参与的项目</span>
-              <el-icon><Folder /></el-icon>
+    <el-row :gutter="20" class="section-row">
+      <el-col :xs="24" :md="15">
+        <el-card shadow="never" class="dashboard-card panel-card">
+          <div class="panel-heading chart-heading">
+            <div>
+              <h3>当前版本用例分布</h3>
+              <span>按项目查看版本用例数量</span>
             </div>
-          </template>
-          <el-table :data="projects" style="width: 100%" height="300">
-            <el-table-column prop="name" label="项目名称" show-overflow-tooltip />
-            <el-table-column prop="role" label="角色" width="100">
+            <div class="chart-filter">
+              <el-select v-model="selectedProjectId" size="small" @change="fetchChart">
+                <el-option
+                  v-for="option in projectOptions"
+                  :key="option.value"
+                  :label="option.label"
+                  :value="option.value"
+                />
+              </el-select>
+            </div>
+          </div>
+          <div v-loading="chartLoading" ref="chartRef" class="version-chart"></div>
+        </el-card>
+      </el-col>
+
+      <el-col :xs="24" :md="9">
+        <el-card shadow="never" class="dashboard-card panel-card">
+          <div class="panel-heading">
+            <div>
+              <h3>参与的项目</h3>
+              <span>当前可参与的项目列表</span>
+            </div>
+            <b>{{ projects.length }}</b>
+          </div>
+          <el-table
+            v-loading="loading"
+            :data="projects"
+            style="width: 100%"
+            height="300"
+            empty-text="暂无可参与的项目"
+          >
+            <el-table-column prop="name" label="项目名称" min-width="160" show-overflow-tooltip />
+            <el-table-column label="角色" width="88" align="center">
               <template #default="{ row }">
-                <el-tag :type="row.role === 'Owner' ? 'danger' : 'info'" size="small">{{ row.role }}</el-tag>
+                <el-tag size="small" effect="plain" class="project-tag">
+                  {{ getProjectRoleLabel(row.role) }}
+                </el-tag>
               </template>
             </el-table-column>
-            <el-table-column prop="status" label="状态" width="100">
+            <el-table-column label="状态" width="88" align="center">
               <template #default="{ row }">
-                <el-tag :type="row.status === 'active' ? 'success' : 'info'" size="small">{{ row.status }}</el-tag>
+                <el-tag size="small" effect="plain" class="project-tag" :class="{ 'is-active': row.status === 'active' }">
+                  {{ getProjectStatusLabel(row.status) }}
+                </el-tag>
               </template>
             </el-table-column>
           </el-table>
         </el-card>
       </el-col>
-
-      <!-- Version Stats Pie Chart -->
-      <el-col :xs="24" :lg="12">
-        <el-card shadow="hover" class="h-full">
-          <template #header>
-            <div class="card-header">
-              <span>当前版本用例分布</span>
-              <el-icon><PieChart /></el-icon>
-            </div>
-          </template>
-          <div ref="chartRef" style="height: 300px; width: 100%;"></div>
-        </el-card>
-      </el-col>
     </el-row>
 
-    <!-- Recent Logs -->
-    <el-row>
-      <el-col :span="24">
-        <el-card shadow="hover">
-          <template #header>
-            <div class="card-header">
-              <span>最近操作日志</span>
-              <div class="header-actions">
-                <el-radio-group v-model="logFilter" size="small" @change="fetchLogs">
-                  <el-radio-button value="day">今日</el-radio-button>
-                  <el-radio-button value="month">本月</el-radio-button>
-                  <el-radio-button value="year">本年</el-radio-button>
-                </el-radio-group>
-                <el-icon class="icon"><Timer /></el-icon>
-              </div>
-            </div>
+    <el-card shadow="never" class="dashboard-card panel-card recent-logs-card">
+      <div class="panel-heading log-heading">
+        <div>
+          <h3>最近操作</h3>
+          <span>用例相关的最新变更记录</span>
+        </div>
+        <el-radio-group v-model="logFilter" size="small" @change="fetchLogs">
+          <el-radio-button value="day">今日</el-radio-button>
+          <el-radio-button value="month">本月</el-radio-button>
+          <el-radio-button value="year">本年</el-radio-button>
+        </el-radio-group>
+      </div>
+      <el-table
+        v-loading="logsLoading"
+        :data="logs"
+        style="width: 100%"
+        max-height="340"
+        empty-text="当前时间范围内暂无操作记录"
+      >
+        <el-table-column label="时间" width="180" align="center">
+          <template #default="{ row }">{{ formatDate(row.created_at) }}</template>
+        </el-table-column>
+        <el-table-column prop="operator" label="操作人" width="110" show-overflow-tooltip />
+        <el-table-column label="操作" width="110" align="center">
+          <template #default="{ row }">
+            <el-tag
+              size="small"
+              effect="plain"
+              class="log-action"
+              :class="{ 'is-danger': getLogType(row.action) === 'danger' }"
+            >
+              {{ getLogActionLabel(row.action) }}
+            </el-tag>
           </template>
-          <div class="log-container">
-            <el-timeline>
-              <el-timeline-item
-                v-for="(log, index) in logs"
-                :key="index"
-                :timestamp="formatDate(log.created_at)"
-                :type="getLogType(log.action)"
-                placement="top"
-              >
-                <el-card shadow="never" class="log-card">
-                  <div class="log-header">
-                    <span class="operator">{{ log.operator }}</span>
-                    <el-tag size="small" :type="getLogType(log.action)" effect="plain">{{ log.action }}</el-tag>
-                    <span v-if="log.test_case_id" class="case-link" @click="$router.push(`/testcases/${log.test_case_id}`)">
-                      #{{ log.test_case_id }} {{ log.test_case }}
-                    </span>
-                  </div>
-                  <div class="log-content">{{ log.content }}</div>
-                </el-card>
-              </el-timeline-item>
-            </el-timeline>
+        </el-table-column>
+        <el-table-column label="用例" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">
+            <el-button v-if="row.test_case_id" link type="primary" @click="openTestCase(row)">
+              #{{ row.test_case_id }} {{ row.test_case }}
+            </el-button>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="内容" min-width="260" show-overflow-tooltip>
+          <template #default="{ row }">{{ getLogContent(row.content) }}</template>
+        </el-table-column>
+      </el-table>
+    </el-card>
+
+    <el-card shadow="never" class="release-notes-card panel-card">
+      <div class="panel-heading release-notes-heading">
+        <div>
+          <h3>更新说明</h3>
+          <span>平台功能更新与体验优化记录</span>
+        </div>
+        <el-tag size="small" effect="plain" class="release-visibility">全员可见</el-tag>
+      </div>
+      <div class="release-notes-list">
+        <article v-for="note in releaseNotes" :key="`${note.date}-${note.version}-${note.title}`" class="release-note">
+          <time class="release-date">{{ note.date }}</time>
+          <div class="release-note-main">
+            <div class="release-note-title">
+              <strong>{{ note.title }}</strong>
+              <el-tag size="small" effect="plain">{{ note.version }}</el-tag>
+            </div>
+            <ul>
+              <li v-for="item in note.items" :key="item">{{ item }}</li>
+            </ul>
           </div>
-        </el-card>
-      </el-col>
-    </el-row>
-  </div>
+        </article>
+      </div>
+    </el-card>
+  </section>
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
-import { getDashboardStats } from '@/api/testcases'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import * as echarts from 'echarts'
-import { Folder, PieChart, Timer } from '@element-plus/icons-vue'
+import { Refresh } from '@element-plus/icons-vue'
+import { getDashboardStats } from '@/api/testcases'
+import { buildDashboardChartParams, toDashboardProjectOptions } from '@/composables/dashboardChartFilters'
 
+const router = useRouter()
 const projects = ref([])
 const logs = ref([])
 const userStats = ref({})
 const chartRef = ref(null)
+const selectedProjectId = ref('all')
 const logFilter = ref('day')
+const loading = ref(false)
+const chartLoading = ref(false)
+const logsLoading = ref(false)
 let chartInstance = null
 
-const fetchLogs = async () => {
-  try {
-    const res = await getDashboardStats({ log_range: logFilter.value })
-    logs.value = res.logs || []
-  } catch (error) {
-    console.error('Failed to fetch logs', error)
-  }
-}
+const releaseNotes = [
+  {
+    date: '2026-09-02',
+    version: 'v2.1.0',
+    title: '用例库与版本管理',
+    items: [
+      '原“用例管理”调整为“用例基线”，并新增独立的“用例执行”入口，分别用于维护基线库和执行库用例。',
+      '版本管理、用例基线和用例执行均增加“版本归属”信息；原“测试库”统一更名为“基线库”，原“研发库”统一更名为“执行库”。',
+      '用例基线支持按项目查看版本列表，进入版本后可查看该版本的用例详情；版本归属通过颜色进行区分。',
+      '创建或编辑版本完成后，可直接前往对应的用例库继续导入用例。',
+    ],
+  },
+  {
+    date: '2026-09-02',
+    version: 'v2.1.0',
+    title: '导入与批量维护',
+    items: [
+      '从历史版本导入时，先选择来源项目；版本来源仅展示该项目下、且与所选导入类型匹配的版本。',
+      '导入类型支持基线库和执行库，默认选择基线库；可选择导入所有，或组合使用按优先级导入、按用例类型导入、按模块导入。',
+      '多个筛选条件可同时勾选，导入过程会自动去重，避免同一用例因多项条件重复导入。',
+      '用例批量更新新增“用例类型”字段，便于集中维护用例分类。',
+    ],
+  },
+  {
+    date: '2026-09-02',
+    version: 'v2.1.0',
+    title: '工作台与使用体验',
+    items: [
+      '仪表盘支持按项目查看当前版本用例分布；项目切换后饼图、左侧版本标签和圆心中的用例总数同步更新，默认显示全部项目。',
+      '最近操作的操作名称和内容统一使用中文；从用例链接进入详情后，关闭详情仍会保留并显示对应的用例列表。',
+      '仪表盘新增全员可见的更新说明，并优化最近操作与更新说明之间的间距，避免卡片内容贴合。',
+      '列表页的每页显示数量会被记住，返回页面或重新进入时保持上次选择。',
+      '侧边导航按工作台、测试资产、基础配置、组织管理和系统分组，测试资产中包含用例基线与用例执行。',
+    ],
+  },
+  {
+    date: '2026-09-02',
+    version: 'v2.1.0',
+    title: '品牌与通知',
+    items: [
+      '登录页使用 AOTAI 标识，系统名称更新为“山东奥太测试用例管理系统”，并显示版本 v2.1.0。',
+      '通知设置同时支持企业微信和飞书群机器人 Webhook；每个渠道可独立保存配置并发送测试消息。',
+    ],
+  },
+]
+
+const projectOptions = computed(() => toDashboardProjectOptions(projects.value))
+const currentDate = computed(() => new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric',
+  month: 'long',
+  day: 'numeric',
+  weekday: 'short',
+}).format(new Date()))
 
 const fetchData = async () => {
+  loading.value = true
   try {
-    const res = await getDashboardStats({ log_range: logFilter.value })
+    const res = await getDashboardStats(buildDashboardChartParams(selectedProjectId.value, logFilter.value))
     projects.value = res.projects || []
     logs.value = res.logs || []
     userStats.value = res.user_stats || {}
-    
     initChart(res.version_stats || [])
   } catch (error) {
     console.error('Failed to fetch dashboard stats', error)
-    if (error.response && error.response.status === 401) {
-       // Token might be invalid/expired, let interceptor handle or force login
-       // But router guard should have caught this if token was missing.
-       // If token is present but invalid, api interceptor usually handles it.
-    }
+  } finally {
+    loading.value = false
+  }
+}
+
+const fetchChart = async () => {
+  chartLoading.value = true
+  try {
+    const res = await getDashboardStats(buildDashboardChartParams(selectedProjectId.value, logFilter.value))
+    initChart(res.version_stats || [])
+  } catch (error) {
+    console.error('Failed to fetch version statistics', error)
+  } finally {
+    chartLoading.value = false
+  }
+}
+
+const fetchLogs = async () => {
+  logsLoading.value = true
+  try {
+    const res = await getDashboardStats({ log_range: logFilter.value })
+    logs.value = res.logs || []
+  } catch (error) {
+    console.error('Failed to fetch dashboard logs', error)
+  } finally {
+    logsLoading.value = false
   }
 }
 
 const initChart = (data) => {
   if (!chartRef.value) return
-  
-  if (chartInstance) {
-    chartInstance.dispose()
-  }
+  if (!chartInstance) chartInstance = echarts.init(chartRef.value)
 
-  // Handle empty data case
-  if (!data || data.length === 0) {
-    chartInstance = echarts.init(chartRef.value)
+  const chartData = Array.isArray(data) ? data : []
+  chartInstance.clear()
+
+  if (chartData.length === 0) {
     chartInstance.setOption({
       title: {
         text: '暂无版本数据',
         left: 'center',
         top: 'center',
-        textStyle: {
-          color: '#909399',
-          fontWeight: 'normal',
-          fontSize: 14
-        }
-      }
+        textStyle: { color: '#909399', fontWeight: 'normal', fontSize: 14 },
+      },
     })
     return
   }
-  
-  chartInstance = echarts.init(chartRef.value)
-  const option = {
-    tooltip: {
-      trigger: 'item',
-      formatter: '{a} <br/>{b} : {c} ({d}%)'
+
+  chartInstance.setOption({
+    color: ['#2494e8', '#55c6f2', '#4db6ac', '#7185a1', '#e5aa52'],
+    tooltip: { trigger: 'item', formatter: '{b}<br/>用例数：{c}<br/>占比：{d}%' },
+    title: {
+      text: String(chartData.reduce((total, item) => total + Number(item.value || 0), 0)),
+      subtext: '用例总数',
+      left: '70%',
+      top: '40%',
+      textAlign: 'center',
+      textStyle: { color: '#1f2937', fontSize: 22, fontWeight: 600 },
+      subtextStyle: { color: '#8b95a7', fontSize: 12 },
     },
     legend: {
+      type: 'scroll',
       orient: 'vertical',
-      left: 'left',
-      type: 'scroll' // Add scroll if too many items
+      left: 18,
+      top: 'middle',
+      bottom: 20,
+      width: 230,
+      itemWidth: 8,
+      itemHeight: 8,
+      itemGap: 12,
+      textStyle: {
+        color: '#667085',
+        fontSize: 12,
+        width: 198,
+        overflow: 'truncate',
+      },
     },
     series: [
       {
-        name: '版本分布',
+        name: '版本用例分布',
         type: 'pie',
-        radius: ['40%', '70%'], // Donut chart for better look
-        avoidLabelOverlap: false,
-        itemStyle: {
-          borderRadius: 10,
-          borderColor: '#fff',
-          borderWidth: 2
-        },
-        label: {
-          show: true,
-          formatter: '{b}: {c}'
-        },
-        emphasis: {
-          label: {
-            show: true,
-            fontSize: 16,
-            fontWeight: 'bold'
-          }
-        },
-        data: data
-      }
-    ]
+        radius: ['40%', '60%'],
+        center: ['70%', '50%'],
+        itemStyle: { borderColor: '#fff', borderWidth: 1 },
+        label: { show: false },
+        data: chartData,
+      },
+    ],
+  })
+}
+
+const getProjectRoleLabel = (role) => (role === 'Owner' ? '负责人' : '成员')
+const getProjectStatusLabel = (status) => (status === 'active' ? '进行中' : '已归档')
+
+const logActionLabels = {
+  Create: '新建',
+  Update: '更新',
+  Delete: '删除',
+  Import: '导入',
+  Restore: '恢复',
+  Login: '登录',
+  'Create Project': '新建项目',
+  'Update Project': '更新项目',
+  'Delete Project': '删除项目',
+  'Create Version': '新建版本',
+  'Update Version': '更新版本',
+  'Delete Version': '删除版本',
+}
+
+const logContentLabels = {
+  'Created test case': '创建测试用例',
+  'Moved to Recycle Bin': '已移入回收站',
+  'Restored from Recycle Bin': '已从回收站恢复',
+  'Imported via file': '通过文件导入',
+  'Batch moved to Recycle Bin': '批量移入回收站',
+  'User logged in successfully': '登录成功',
+}
+
+const logFieldLabels = {
+  module: '模块',
+  test_item: '测试项',
+  title: '用例标题',
+  preconditions: '前置条件',
+  steps: '测试步骤',
+  test_data: '测试数据',
+  expected: '预期结果',
+  priority: '优先级',
+  type: '用例类型',
+  status: '执行状态',
+  version: '版本',
+  project: '项目',
+  assigned_to: '指派人',
+}
+
+const getLogActionLabel = (action = '') => {
+  const value = String(action).trim()
+  if (!value) return '-'
+  return logActionLabels[value] || logActionLabels[value.charAt(0).toUpperCase() + value.slice(1).toLowerCase()] || value
+}
+
+const getLogContent = (content = '') => {
+  const value = String(content).trim()
+  if (!value) return '-'
+  if (logContentLabels[value]) return logContentLabels[value]
+
+  const importedFromVersion = value.match(/^Imported from version (.+)$/)
+  if (importedFromVersion) return `从版本 ${importedFromVersion[1]} 导入`
+
+  const assignedTo = value.match(/^Assigned to (.+)$/)
+  if (assignedTo) return `已分配给 ${assignedTo[1]}`
+
+  const projectActivity = value.match(/^(Created|Updated|Deleted) project "(.+)"$/)
+  if (projectActivity) {
+    return `${{ Created: '创建', Updated: '更新', Deleted: '删除' }[projectActivity[1]]}项目“${projectActivity[2]}”`
   }
-  chartInstance.setOption(option)
+
+  const versionCreated = value.match(/^Created version "(.+)" for project "(.+)"$/)
+  if (versionCreated) return `在项目“${versionCreated[2]}”中创建版本“${versionCreated[1]}”`
+
+  const versionUpdated = value.match(/^Updated version "(.+)"$/)
+  if (versionUpdated) return `更新版本“${versionUpdated[1]}”`
+
+  const versionDeleted = value.match(/^Deleted version "(.+)" from project "(.+)"$/)
+  if (versionDeleted) return `从项目“${versionDeleted[2]}”中删除版本“${versionDeleted[1]}”`
+
+  if (value.startsWith('Batch update:')) return '批量更新用例'
+
+  return value.split('\n').map((item) => {
+    const change = item.match(/^(\w+):\s*(.+)\s+->\s+(.+)$/)
+    if (!change) return item
+    return `${logFieldLabels[change[1]] || change[1]}：${change[2]} → ${change[3]}`
+  }).join('；')
 }
 
-const formatDate = (dateStr) => {
-  if (!dateStr) return ''
-  return new Date(dateStr).toLocaleString()
-}
-
-const getLogType = (action) => {
+const getLogType = (action = '') => {
   if (action.includes('Create') || action.includes('Import')) return 'success'
   if (action.includes('Update') || action.includes('Edit')) return 'warning'
   if (action.includes('Delete')) return 'danger'
-  if (['Login'].includes(action)) return 'info'
   return 'info'
 }
 
-// Handle resize
-const handleResize = () => {
-  chartInstance && chartInstance.resize()
-}
+const formatDate = (dateStr) => (dateStr ? new Date(dateStr).toLocaleString() : '-')
+const openTestCase = (row) => router.push({
+  name: 'ProjectTestCaseList',
+  params: { projectId: row.project_id },
+  query: {
+    version: row.version_id || undefined,
+    library: row.library || undefined,
+    versionName: row.version_name || undefined,
+    caseId: row.test_case_id,
+  },
+})
+const handleResize = () => chartInstance?.resize()
 
 onMounted(() => {
   fetchData()
@@ -254,66 +455,438 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener('resize', handleResize)
-  chartInstance && chartInstance.dispose()
+  chartInstance?.dispose()
 })
 </script>
 
 <style scoped>
 .dashboard {
-  /* padding: 20px; */
+  position: relative;
+  min-height: 100%;
+  padding: 24px;
+  background:
+    linear-gradient(180deg, #edf2f8 0, #f7f9fc 280px, #f4f7fb 100%);
+  color: #12243a;
 }
-.mb-4 {
+
+.panel-heading,
+.chart-filter {
+  display: flex;
+  align-items: center;
+}
+
+.dashboard-hero {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(240px, 0.85fr) minmax(0, 1.5fr);
+  grid-template-rows: auto auto;
+  gap: 12px 28px;
+  overflow: hidden;
+  min-height: 164px;
   margin-bottom: 20px;
+  padding: 20px 24px 18px;
+  border: 1px solid rgba(149, 198, 238, 0.25);
+  border-radius: 10px;
+  background:
+    radial-gradient(circle at 85% 0%, rgba(74, 183, 255, 0.22), transparent 30%),
+    radial-gradient(circle at 12% 100%, rgba(13, 99, 174, 0.3), transparent 42%),
+    linear-gradient(118deg, #122b46 0%, #183b61 54%, #1d4b76 100%);
+  box-shadow: 0 18px 40px rgba(18, 43, 70, 0.16);
 }
-.stat-card {
-  height: 100%;
+
+.hero-grid {
+  position: absolute;
+  inset: 0;
+  opacity: 0.06;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.9) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.9) 1px, transparent 1px);
+  background-size: 28px 28px;
+  pointer-events: none;
 }
-.stat-value {
-  font-size: 28px;
-  font-weight: bold;
-  text-align: center;
-  color: #409EFF;
+
+.hero-content,
+.hero-actions,
+.metric-grid {
+  position: relative;
+  z-index: 1;
 }
-.card-header {
+
+.hero-content {
+  grid-row: 1 / -1;
+  align-self: center;
+}
+
+.hero-kicker {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  gap: 8px;
+  color: #9edbff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
 }
-.h-full {
-  height: 100%;
+
+.hero-kicker span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #58c6f3;
+  box-shadow: 0 0 0 5px rgba(88, 198, 243, 0.12);
 }
-.log-container {
-  max-height: 500px;
-  overflow-y: auto;
-  padding-right: 10px;
+
+.hero-content h2,
+.panel-heading h3 {
+  margin: 0;
+  color: #12243a;
 }
-.log-header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 5px;
+
+.hero-content h2 {
+  margin-top: 10px;
+  color: #f7fbff;
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  line-height: 1.22;
 }
-.operator {
-  font-weight: bold;
+
+.hero-content h2 span {
+  margin-left: 10px;
+  color: #6fd4ff;
 }
-.case-link {
-  color: #409EFF;
-  cursor: pointer;
-}
-.case-link:hover {
-  text-decoration: underline;
-}
-.log-content {
+
+.hero-content p {
+  max-width: 360px;
+  margin: 8px 0 0;
+  color: #c6d6e7;
   font-size: 13px;
-  color: #666;
-  white-space: pre-wrap;
+  line-height: 1.55;
 }
-.header-actions {
+
+.hero-actions {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  align-self: start;
+  gap: 14px;
+}
+
+.hero-date {
+  color: #b7ccdf;
+  font-size: 12px;
+}
+
+.hero-refresh {
+  min-height: 34px;
+  border-color: rgba(184, 220, 245, 0.35);
+  background: rgba(255, 255, 255, 0.08);
+  color: #eaf6ff;
+}
+
+.hero-refresh:hover,
+.hero-refresh:focus-visible {
+  border-color: #7cd3fa;
+  background: rgba(109, 207, 255, 0.16);
+  color: #fff;
+}
+
+.panel-heading span {
+  display: block;
+  margin-top: 4px;
+  color: #8b95a7;
+  font-size: 13px;
+}
+
+.metric-grid {
+  grid-column: 2;
+  grid-row: 2;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  align-self: end;
+}
+
+.metric-card {
+  position: relative;
+  min-height: 64px;
+  padding: 11px 14px;
+  overflow: hidden;
+  border: 1px solid rgba(184, 220, 245, 0.18);
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.045));
+}
+
+.metric-card::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  background: #58c6f3;
+  content: '';
+}
+
+.metric-updated::before { background: #4db6ac; }
+.metric-executed::before { background: #f0b45b; }
+
+.section-row,
+.release-notes-card {
+  margin-bottom: 18px;
+}
+
+.recent-logs-card {
+  margin-bottom: 18px;
+}
+
+.panel-card {
+  overflow: hidden;
+  border: 1px solid #dce6f0;
+  border-radius: 10px;
+  box-shadow: 0 8px 22px rgba(39, 72, 107, 0.05);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.panel-card:hover {
+  border-color: #c5d8ea;
+  box-shadow: 0 12px 28px rgba(39, 72, 107, 0.08);
+}
+
+.panel-card :deep(.el-card__body) {
+  padding: 0;
+}
+
+.overview-label {
+  display: block;
+  color: #b8d1e7;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+
+.overview-value {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.overview-value strong {
+  color: #fff;
+  font-size: 24px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.overview-value em {
+  color: #a8c4da;
+  font-size: 12px;
+  font-style: normal;
+}
+
+.panel-heading {
+  min-height: 70px;
+  justify-content: space-between;
+  padding: 14px 20px;
+  border-bottom: 1px solid #eaecf0;
+}
+
+.panel-heading h3 {
+  position: relative;
+  padding-left: 12px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.panel-heading h3::before {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 3px;
+  height: 16px;
+  border-radius: 2px;
+  background: #2494e8;
+  content: '';
+  transform: translateY(-50%);
+}
+
+.panel-heading b {
+  min-width: 26px;
+  height: 26px;
+  border-radius: 13px;
+  background: #f0f6ff;
+  color: #2877c9;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 26px;
+  text-align: center;
+}
+
+.release-visibility {
+  border-color: #dbeafe;
+  background: #eff6ff;
+  color: #2563eb;
+}
+
+.release-notes-list {
+  padding: 4px 20px;
+}
+
+.release-note {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 20px;
+  padding: 18px 0;
+}
+
+.release-note + .release-note {
+  border-top: 1px solid #edf0f4;
+}
+
+.release-date {
+  color: #667085;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  line-height: 24px;
+}
+
+.release-note-title {
   display: flex;
   align-items: center;
   gap: 10px;
 }
-.icon {
-  font-size: 16px;
+
+.release-note-title strong {
+  color: #344054;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.release-note-title :deep(.el-tag) {
+  border-color: #e5e7eb;
+  background: #f8fafc;
+  color: #667085;
+}
+
+.release-note ul {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.release-note li {
+  position: relative;
+  padding-left: 12px;
+  color: #667085;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.release-note li::before {
+  position: absolute;
+  top: 8px;
+  left: 0;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #60a5fa;
+  content: '';
+}
+
+.dashboard-card :deep(.el-table) {
+  --el-table-border-color: #eaecf0;
+  --el-table-header-bg-color: #fafbfc;
+  --el-table-row-hover-bg-color: #f7faff;
+}
+
+.dashboard-card :deep(.el-table th.el-table__cell) {
+  color: #667085;
+  font-weight: 500;
+}
+
+.dashboard-card :deep(.el-table td.el-table__cell) {
+  color: #344054;
+}
+
+.dashboard-card :deep(.el-table__inner-wrapper::before) {
+  display: none;
+}
+
+.dashboard-card :deep(.el-table td.el-table__cell),
+.dashboard-card :deep(.el-table th.el-table__cell) {
+  border-bottom-color: #edf0f4;
+}
+
+.project-tag,
+.log-action {
+  border-color: #e5e7eb;
+  background: #f8fafc;
+  color: #667085;
+}
+
+.project-tag.is-active {
+  border-color: #dbeafe;
+  background: #eff6ff;
+  color: #2563eb;
+}
+
+.log-action.is-danger {
+  border-color: #fee2e2;
+  background: #fef2f2;
+  color: #b42318;
+}
+
+.log-heading :deep(.el-radio-button__inner) {
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
+  color: #667085;
+}
+
+.log-heading :deep(.el-radio-button:first-child .el-radio-button__inner),
+.log-heading :deep(.el-radio-button:last-child .el-radio-button__inner) {
+  border-radius: 4px;
+}
+
+.log-heading :deep(.el-radio-button__original-radio:checked + .el-radio-button__inner) {
+  background: #eff6ff;
+  box-shadow: none;
+  color: #2563eb;
+}
+
+.chart-filter :deep(.el-select) { width: 184px; }
+.version-chart { width: 100%; height: 320px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .panel-card {
+    transition: none;
+  }
+
+  .panel-card:hover {
+    transform: none;
+  }
+}
+
+@media (max-width: 767px) {
+  .dashboard { padding: 16px; }
+  .dashboard-hero { grid-template-columns: 1fr; gap: 20px; min-height: 0; padding: 24px 20px 20px; }
+  .hero-content { grid-row: auto; }
+  .hero-content h2 { font-size: 26px; }
+  .hero-content h2 span { display: block; margin: 3px 0 0; }
+  .hero-actions { grid-column: auto; grid-row: auto; align-self: auto; justify-content: space-between; }
+  .metric-grid { grid-column: auto; grid-row: auto; grid-template-columns: 1fr; gap: 8px; }
+  .metric-card { min-height: 72px; padding: 14px 16px; }
+  .section-row :deep(.el-col + .el-col) { margin-top: 18px; }
+  .panel-heading { align-items: flex-start; flex-wrap: wrap; gap: 12px; }
+  .release-notes-list { padding: 2px 20px; }
+  .release-note { grid-template-columns: 1fr; gap: 6px; }
+  .chart-filter { width: 100%; }
+  .chart-filter :deep(.el-select) { width: 100%; }
+  .version-chart { height: 340px; }
 }
 </style>

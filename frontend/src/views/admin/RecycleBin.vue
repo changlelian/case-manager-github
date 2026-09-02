@@ -67,7 +67,7 @@
         <el-pagination
           v-model:current-page="pagination.page"
           v-model:page-size="pagination.pageSize"
-          :page-sizes="[10, 20, 50, 100]"
+          :page-sizes="pageSizes"
           layout="total, sizes, prev, pager, next, jumper"
           :total="pagination.total"
           @size-change="handleSizeChange"
@@ -123,12 +123,15 @@
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getRecycleBinItems, restoreTestCase, permanentDeleteTestCase } from '@/api/testcases'
+import { getPageSizePreference, setPageSizePreference } from '@/composables/pageSizePreferences'
 
 const deletedCases = ref([])
 const loading = ref(false)
+const pageSizes = [10, 20, 50, 100]
+const pageSizeStorageKey = 'recycle-bin'
 const pagination = reactive({
   page: 1,
-  pageSize: 20,
+  pageSize: getPageSizePreference(localStorage, pageSizeStorageKey, pageSizes, 20),
   total: 0
 })
 
@@ -188,6 +191,8 @@ const fetchDeletedCases = async () => {
 
 const handleSizeChange = (val) => {
   pagination.pageSize = val
+  pagination.page = 1
+  setPageSizePreference(localStorage, pageSizeStorageKey, val)
   fetchDeletedCases()
 }
 

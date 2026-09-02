@@ -87,12 +87,12 @@
           <el-col :span="8">
              <el-form-item label="用例类型" prop="type">
               <el-select v-model="form.type" style="width: 100%">
-                <el-option label="功能测试" value="functional" />
-                <el-option label="性能测试" value="performance" />
-                <el-option label="兼容性测试" value="compatibility" />
-                <el-option label="易用性测试" value="usability" />
-                <el-option label="API测试" value="api" />
-                <el-option label="自动化测试" value="automation" />
+                <el-option
+                  v-for="type in testCaseTypeOptions"
+                  :key="type.value"
+                  :label="type.label"
+                  :value="type.value"
+                />
               </el-select>
             </el-form-item>
           </el-col>
@@ -298,6 +298,7 @@ import { getTestCase, createTestCase, updateTestCase, uploadAttachment, deleteAt
 import { getProjects } from '../../api/projects'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Upload, Document, Download, Delete } from '@element-plus/icons-vue'
+import { testCaseTypeOptions } from '@/composables/testCaseTypes'
 
 const props = defineProps({
   visible: {
@@ -648,7 +649,6 @@ const switchToEditMode = () => {
 
 const handleCancel = () => {
   dialogVisible.value = false
-  emit('close')
 }
 
 const handleClose = () => {
@@ -656,13 +656,14 @@ const handleClose = () => {
   if (formRef.value) {
     formRef.value.resetFields()
   }
+  emit('close')
 }
 
 watch(() => props.visible, (newVal) => {
   if (newVal) {
     loadData()
   }
-})
+}, { immediate: true })
 </script>
 
 <style scoped>

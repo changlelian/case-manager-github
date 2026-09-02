@@ -45,10 +45,10 @@
       >
         <el-table-column prop="id" label="ID" width="80" align="center" sortable />
         <el-table-column prop="project_name" label="所属项目" min-width="150" show-overflow-tooltip />
-        <el-table-column prop="category_display" label="版本归属" width="100" align="center">
+        <el-table-column label="版本归属" width="100" align="center">
           <template #default="scope">
-            <el-tag :type="scope.row.category === 'dev_library' ? 'warning' : 'success'">
-              {{ scope.row.category_display || (scope.row.category === 'dev_library' ? '研发库' : '测试库') }}
+            <el-tag :type="getVersionLibraryTagType(scope.row.category)" effect="light">
+              {{ getVersionLibraryLabel(scope.row.category) }}
             </el-tag>
           </template>
         </el-table-column>
@@ -75,7 +75,7 @@
         <el-pagination
           v-model:current-page="pagination.page"
           v-model:page-size="pagination.pageSize"
-          :page-sizes="[10, 20, 50, 100]"
+          :page-sizes="pageSizes"
           layout="total, sizes, prev, pager, next, jumper"
           :total="pagination.total"
           @size-change="handleSizeChange"
@@ -106,8 +106,8 @@
         </el-form-item>
         <el-form-item label="版本归属" prop="category">
           <el-select v-model="form.category" placeholder="请选择版本归属" style="width: 100%">
-            <el-option label="研发库" value="dev_library" />
-            <el-option label="测试库" value="case_library" />
+            <el-option label="执行库" value="dev_library" />
+            <el-option label="基线库" value="case_library" />
           </el-select>
         </el-form-item>
         <el-form-item label="描述" prop="description">
@@ -154,10 +154,15 @@
 
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search, Refresh } from '@element-plus/icons-vue'
 import { getVersions, createVersion, updateVersion, deleteVersion, getProjects } from '@/api/projects'
+import { getPageSizePreference, setPageSizePreference } from '@/composables/pageSizePreferences'
+import { getVersionLibraryLabel, getVersionLibraryTagType } from '@/composables/versionLibraryLabels'
+import { buildVersionImportDestination } from '@/composables/versionImportNavigation'
 
+const router = useRouter()
 const loading = ref(false)
 const submitting = ref(false)
 const dialogVisible = ref(false)
@@ -166,9 +171,11 @@ const versions = ref([])
 const projects = ref([])
 const formRef = ref(null)
 
+const pageSizes = [10, 20, 50, 100]
+const pageSizeStorageKey = 'versions'
 const pagination = reactive({
   page: 1,
-  pageSize: 20,
+  pageSize: getPageSizePreference(localStorage, pageSizeStorageKey, pageSizes, 20),
   total: 0
 })
 
@@ -231,6 +238,8 @@ const resetFilters = () => {
 
 const handleSizeChange = (val) => {
   pagination.pageSize = val
+  pagination.page = 1
+  setPageSizePreference(localStorage, pageSizeStorageKey, val)
   fetchVersions()
 }
 
@@ -296,16 +305,38 @@ const handleSubmit = async () => {
         if (!submitData.start_date) delete submitData.start_date
         if (!submitData.release_date) delete submitData.release_date
         
-        if (dialogType.value === 'create') {
-          await createVersion(submitData)
-          ElMessage.success('创建成功')
-        } else {
-          await updateVersion(submitData.id, submitData)
-          ElMessage.success('更新成功')
+        const isCreate = dialogType.value === 'create'
+        const savedVersion = isCreate
+          ? await createVersion(submitData)
+          : await updateVersion(submitData.id, submitData)
+        const resolvedVersion = savedVersion || {}
+        const selectedProject = projects.value.find(project => String(project.id) === String(submitData.project))
+        const importTarget = {
+          ...submitData,
+          ...resolvedVersion,
+          project_name: resolvedVersion.project_name || selectedProject?.name || '',
         }
+
         dialogVisible.value = false
-        fetchVersions()
+        await fetchVersions()
         window.dispatchEvent(new Event('project-updated'))
+
+        try {
+          await ElMessageBox.confirm(
+            `是否现在前往「${getVersionLibraryLabel(importTarget.category)}」为版本「${importTarget.name}」导入用例？`,
+            isCreate ? '版本创建成功' : '版本更新成功',
+            {
+              confirmButtonText: '前往导入',
+              cancelButtonText: '暂不导入',
+              type: 'success',
+            }
+          )
+          router.push(buildVersionImportDestination(importTarget))
+        } catch (promptError) {
+          if (promptError !== 'cancel' && promptError !== 'close') {
+            console.error(promptError)
+          }
+        }
       } catch (error) {
         ElMessage.error(dialogType.value === 'create' ? '创建失败' : '更新失败')
       } finally {

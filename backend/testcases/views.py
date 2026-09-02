@@ -14,7 +14,7 @@ from openpyxl.styles import Alignment
 from .models import TestCase, TestCaseAttachment, TestCaseLog, TestCaseComment
 from .serializers import TestCaseSerializer, TestCaseListSerializer, TestCaseAttachmentSerializer, TestCaseLogSerializer, TestCaseCommentSerializer
 from projects.models import Project, Version
-from utils.notifications import send_wecom_notification
+from utils.notifications import send_configured_notifications
 from notifications.models import Notification
 from accounts.permissions import IsPasswordChangeDone
 
@@ -145,7 +145,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             action_text = f"删除了 {instance.project.name} 测试用例 #{instance.id} {instance.title}"
             # Maybe link to the list view?
             target_url = f"{settings.FRONTEND_URL}/projects/{instance.project.id}/testcases"
-            send_wecom_notification(self.request.user, action_text, target_url)
+            send_configured_notifications(self.request.user, action_text, target_url)
         except Exception as e:
             print(f"Notification error: {e}")
 
@@ -175,7 +175,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             # Frontend route: /projects/:projectId/testcases?version=...&caseId=... (usually opens drawer)
             # Or /testcases/:id for standalone view (we have that route).
             target_url = f"{settings.FRONTEND_URL}/testcases/{instance.id}"
-            send_wecom_notification(self.request.user, action_text, target_url)
+            send_configured_notifications(self.request.user, action_text, target_url)
         except Exception as e:
             print(f"Notification error: {e}")
 
@@ -245,7 +245,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 # "更新了智能焊接系统测试用例 #1094 添加工艺类型名输入为空"
                 action_text = f"更新了 {instance.project.name} 测试用例 #{instance.id} {change_str}"
                 target_url = f"{settings.FRONTEND_URL}/testcases/{instance.id}"
-                send_wecom_notification(self.request.user, action_text, target_url)
+                send_configured_notifications(self.request.user, action_text, target_url)
             except Exception as e:
                 print(f"Notification error: {e}")
 
@@ -264,6 +264,11 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             projects = Project.objects.filter(
                 models.Q(owner=user) | models.Q(members=user)
             ).distinct()
+
+        chart_projects = projects
+        selected_project_id = request.query_params.get('project')
+        if selected_project_id:
+            chart_projects = projects.filter(id=selected_project_id)
         
         project_data = [{
             'id': p.id,
@@ -281,7 +286,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         # UPDATE: User wants to see what they see in the list. The list does NOT exclude archived versions.
         # So we should match that behavior and show all non-deleted cases grouped by version.
         cases_queryset = TestCase.objects.filter(
-            project__in=projects,
+            project__in=chart_projects,
             is_deleted=False
         )
         # .exclude(version__status='archived')  # Removed to match list view visibility
@@ -357,7 +362,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         recent_logs = TestCaseLog.objects.filter(
             test_case__project__in=projects,
             created_at__date__gte=log_start_date
-        ).select_related('operator', 'test_case').order_by('-created_at')
+        ).select_related('operator', 'test_case__version').order_by('-created_at')
         
         # Limit to reasonable amount if range is large, but user asked for "show", maybe pagination? 
         # For dashboard, we usually show a limited list. 
@@ -377,6 +382,10 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             'content': log.content,
             'test_case': log.test_case.title,
             'test_case_id': log.test_case.id,
+            'project_id': log.test_case.project_id,
+            'version_id': log.test_case.version_id,
+            'library': log.test_case.version.category if log.test_case.version else None,
+            'version_name': log.test_case.version.name if log.test_case.version else None,
             'created_at': log.created_at
         } for log in recent_logs]
 
@@ -535,12 +544,22 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         version_id = request.query_params.get('version_id')
         project_id = request.query_params.get('project_id')
         
-        if not version_id and not project_id:
-             return Response({'error': 'version_id or project_id is required'}, status=status.HTTP_400_BAD_REQUEST)
+        if not version_id:
+             return Response({'error': 'Execution version ID is required'}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            execution_version = Version.objects.select_related('project').get(pk=version_id)
+        except Version.DoesNotExist:
+            return Response({'error': 'Execution version does not exist'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if execution_version.category != Version.Category.DEV_LIBRARY:
+            return Response({'error': 'Only execution-library versions support execution statistics'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if project_id and str(execution_version.project_id) != str(project_id):
+            return Response({'error': 'Project does not match the execution version'}, status=status.HTTP_400_BAD_REQUEST)
 
         queryset = self.get_queryset()
-        if version_id:
-            queryset = queryset.filter(version_id=version_id)
+        queryset = queryset.filter(version_id=version_id)
         if project_id:
              queryset = queryset.filter(project_id=project_id)
         
@@ -740,6 +759,20 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         # Validation
         if not user_id:
              return Response({'error': 'User ID is required'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if version_id:
+            try:
+                 execution_version = Version.objects.select_related('project').get(pk=version_id)
+            except Version.DoesNotExist:
+                 return Response({'error': 'Execution version does not exist'}, status=status.HTTP_400_BAD_REQUEST)
+
+            if execution_version.category != Version.Category.DEV_LIBRARY:
+                 return Response({'error': 'Only execution-library versions can be assigned'}, status=status.HTTP_400_BAD_REQUEST)
+
+            if project_id and str(execution_version.project_id) != str(project_id):
+                 return Response({'error': 'Project does not match the execution version'}, status=status.HTTP_400_BAD_REQUEST)
+        elif not case_ids:
+            return Response({'error': 'Execution version ID is required'}, status=status.HTTP_400_BAD_REQUEST)
         
         # Verify user
         try:
@@ -752,6 +785,10 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         
         if case_ids:
             queryset = queryset.filter(id__in=case_ids)
+            if version_id:
+                queryset = queryset.filter(version_id=version_id)
+            if queryset.exclude(version__category=Version.Category.DEV_LIBRARY).exists():
+                return Response({'error': 'Only execution-library versions can be assigned'}, status=status.HTTP_400_BAD_REQUEST)
         elif modules and (version_id or project_id):
             if version_id:
                 queryset = queryset.filter(version_id=version_id)
@@ -804,13 +841,13 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 link=link
             )
 
-            # External Notification (WeCom)
+            # External notifications (WeCom and Feishu when configured)
             try:
                 base_url = getattr(settings, 'FRONTEND_URL', '')
                 target_url = f"{base_url}{link}"
                 assignee_name = assignee.first_name or assignee.username
                 action_text = f"给 {assignee_name} 分配了 {count} 条测试用例"
-                send_wecom_notification(request.user, action_text, target_url)
+                send_configured_notifications(request.user, action_text, target_url)
             except Exception as e:
                 print(f"Failed to send notification: {e}")
         
@@ -869,9 +906,24 @@ class TestCaseViewSet(viewsets.ModelViewSet):
     def copy_from_version(self, request):
         source_version_id = request.data.get('source_version')
         target_version_id = request.data.get('target_version')
-        import_type = request.data.get('import_type', 'all') # 'all' or 'module'
+        source_library = request.data.get('source_library', Version.Category.TEST_LIBRARY)
+        import_types = request.data.get('import_types')
         modules = request.data.get('modules', [])
-        priorities = request.data.get('priorities', []) # List of priorities e.g. ['P0', 'P1']
+        priorities = request.data.get('priorities', [])
+        case_types = request.data.get('case_types', [])
+        allowed_import_types = {'all', 'priority', 'case_type', 'module'}
+        allowed_libraries = {Version.Category.DEV_LIBRARY, Version.Category.TEST_LIBRARY}
+
+        if import_types is None:
+            import_types = [request.data.get('import_type', 'all')]
+        if not isinstance(import_types, list):
+            import_types = [import_types] if import_types else []
+        if not isinstance(modules, list):
+            modules = [modules] if modules else []
+        if not isinstance(priorities, list):
+            priorities = [priorities] if priorities else []
+        if not isinstance(case_types, list):
+            case_types = [case_types] if case_types else []
         
         if not source_version_id or not target_version_id:
             return Response({'error': 'Source and target versions are required'}, status=status.HTTP_400_BAD_REQUEST)
@@ -879,38 +931,87 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         if source_version_id == target_version_id:
              return Response({'error': 'Source and target versions cannot be the same'}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Verify versions exist and belong to allowed projects
         try:
-            # We assume they belong to the same project or user has access to both
-            # Simple check: check if user has access to source_version's project
-            # Actually, the queryset filter handles project visibility, but here we are fetching by ID directly if we use objects.get
-            # Better to use filter with the user's allowed scope.
-            
-            # Since we are inside ViewSet, we can verify project permission
-            # But versions might belong to different projects (though unlikely for this feature request)
-            # The requirement says "from historical version ... to current version", implying same project.
-            pass
-        except Exception as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            source_version = Version.objects.select_related('project').get(pk=source_version_id)
+            target_version = Version.objects.select_related('project').get(pk=target_version_id)
+        except Version.DoesNotExist:
+            return Response({'error': 'Source or target version does not exist'}, status=status.HTTP_400_BAD_REQUEST)
 
-        source_cases = TestCase.objects.filter(version_id=source_version_id, is_deleted=False)
-        
-        if import_type == 'module' and modules:
-             # Handle empty string module if 'Uncategorized' is passed, or just match exactly
-             source_cases = source_cases.filter(module__in=modules)
-        
-        # Filter by priority if provided
-        if priorities:
-            source_cases = source_cases.filter(priority__in=priorities)
-        
+        if not set(import_types).issubset(allowed_import_types):
+            return Response({'error': 'Unsupported import type'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if source_library not in allowed_libraries:
+            return Response({'error': 'Unsupported source library'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if source_version.category != source_library:
+            return Response(
+                {'error': 'Selected source version does not match the requested source library'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        is_admin = request.user.is_superuser or getattr(request.user, 'role', '') == 'admin'
+        can_access_source = (
+            is_admin
+            or source_version.project.owner_id == request.user.id
+            or source_version.project.members.filter(id=request.user.id).exists()
+        )
+        can_access_target = (
+            is_admin
+            or target_version.project.owner_id == request.user.id
+            or target_version.project.members.filter(id=request.user.id).exists()
+        )
+        if not can_access_source or not can_access_target:
+            return Response({'error': 'Permission denied for source or target project'}, status=status.HTTP_403_FORBIDDEN)
+
+        is_import_all = not import_types or 'all' in import_types
+        selected_import_types = set(import_types) - {'all'}
+
+        if 'priority' in selected_import_types and not priorities:
+            return Response({'error': 'At least one priority is required'}, status=status.HTTP_400_BAD_REQUEST)
+        if 'case_type' in selected_import_types and not case_types:
+            return Response({'error': 'At least one test case type is required'}, status=status.HTTP_400_BAD_REQUEST)
+        if 'module' in selected_import_types and not modules:
+            return Response({'error': 'At least one module is required'}, status=status.HTTP_400_BAD_REQUEST)
+
+        source_cases = TestCase.objects.filter(version=source_version, is_deleted=False)
+
+        if not is_import_all:
+            criteria = Q()
+            if 'priority' in selected_import_types:
+                criteria |= Q(priority__in=priorities)
+            if 'case_type' in selected_import_types:
+                criteria |= Q(type__in=case_types)
+            if 'module' in selected_import_types:
+                selected_modules = [module for module in modules if module != 'Uncategorized']
+                module_criteria = Q(module__in=selected_modules)
+                if 'Uncategorized' in modules:
+                    module_criteria |= Q(module='')
+                criteria |= module_criteria
+            source_cases = source_cases.filter(criteria).distinct()
+
         if not source_cases.exists():
-             return Response({'message': 'No test cases found in source version matching criteria'}, status=status.HTTP_200_OK)
+             return Response({
+                 'message': '没有符合筛选条件的来源用例',
+                 'imported_count': 0,
+                 'skipped_count': 0,
+             }, status=status.HTTP_200_OK)
 
+        existing_case_keys = set(
+            TestCase.objects.filter(version=target_version, is_deleted=False).values_list(
+                'module', 'test_item', 'title', 'priority', 'type'
+            )
+        )
         to_create = []
+        skipped_count = 0
         for case in source_cases:
-            new_case = TestCase(
-                project=case.project,
-                version_id=target_version_id,
+            case_key = (case.module, case.test_item, case.title, case.priority, case.type)
+            if case_key in existing_case_keys:
+                skipped_count += 1
+                continue
+            existing_case_keys.add(case_key)
+            to_create.append(TestCase(
+                project=target_version.project,
+                version=target_version,
                 module=case.module,
                 test_item=case.test_item,
                 title=case.title,
@@ -920,12 +1021,11 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 expected=case.expected,
                 priority=case.priority,
                 type=case.type,
-                status='pending', # Reset status to PENDING
+                status='pending',
                 created_by=request.user,
                 updated_by=request.user
-            )
-            to_create.append(new_case)
-            
+            ))
+
         created_cases = TestCase.objects.bulk_create(to_create)
         
         # Log creation
@@ -938,9 +1038,15 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 content=f'Imported from version {source_version_id}'
             ))
         TestCaseLog.objects.bulk_create(log_entries)
-        
-        return Response({'message': f'成功导入 {len(to_create)} 条测试用例'}, status=status.HTTP_200_OK)
 
+        message = f'成功导入 {len(created_cases)} 条测试用例'
+        if skipped_count:
+            message += f'，自动跳过重复用例 {skipped_count} 条'
+        return Response({
+            'message': message,
+            'imported_count': len(created_cases),
+            'skipped_count': skipped_count,
+        }, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['post'], url_path='import')
     def import_cases(self, request):

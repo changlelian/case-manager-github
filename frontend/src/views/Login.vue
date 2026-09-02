@@ -1,12 +1,25 @@
 <template>
-  <div class="login-container">
+  <div
+    class="login-container"
+    :style="{ '--login-cover': `url(${loginIndustrialWorkshop})` }"
+  >
+    <section class="login-intro" aria-label="生产现场">
+      <p class="eyebrow">TEST CASE MANAGEMENT</p>
+      <h1>让每一次测试<br><strong>都有迹可循</strong></h1>
+      <p class="intro-copy">从需求到交付，沉淀清晰、可靠、可追溯的质量资产。</p>
+      <div class="scene-caption">
+        <span class="scene-caption-dot"></span>
+        生产现场 · 品质先行
+      </div>
+    </section>
+
     <el-card class="login-card">
       <div class="login-header">
         <div class="logo-wrapper">
-          <img src="@/assets/vue.svg" alt="Logo" class="logo-img" />
+          <img src="@/assets/vue.svg" alt="AOTAI" class="logo-img" />
         </div>
-        <h2>山东奥太电气测试用例管理系统</h2>
-        <p>欢迎登录</p>
+        <h2>山东奥太测试用例管理系统</h2>
+        <p>欢迎登录，请使用您的账号继续</p>
       </div>
       <el-form :model="form" @submit.prevent="handleLogin" size="large">
         <el-form-item>
@@ -32,7 +45,8 @@
         </el-form-item>
       </el-form>
       <div class="login-footer">
-        研发：焊研二十五部@连常乐
+        <span>研发：焊研二十五部@连常乐</span>
+        <span class="login-version">版本 v2.1.0</span>
       </div>
     </el-card>
 
@@ -101,6 +115,7 @@ import { useRouter } from 'vue-router'
 import api from '@/api'
 import { ElMessage } from 'element-plus'
 import { User, Lock } from '@element-plus/icons-vue'
+import loginIndustrialWorkshop from '@/assets/login-industrial-workshop.jpg'
 
 const router = useRouter()
 const loading = ref(false)
@@ -117,7 +132,9 @@ const handleLogin = async () => {
   
   loading.value = true
   try {
-    const res = await api.post('auth/token/', form)
+    const res = await api.post('auth/token/', form, {
+      skipAuthExpiredHandler: true,
+    })
     localStorage.setItem('token', res.access)
     
     // Check if password change is required
@@ -217,45 +234,196 @@ const handleLogout = () => {
 <style scoped>
 .login-container {
   display: flex;
-  justify-content: center;
+  justify-content: space-between;
   align-items: center;
-  height: 100vh;
-  background-color: #2d3a4b;
-  background-image: url('https://gw.alipayobjects.com/zos/rmsportal/TVYTbAXWheQpRcWDaDMu.svg');
-  background-repeat: no-repeat;
-  background-position: center 110px;
-  background-size: 100%;
+  min-height: 100vh;
+  box-sizing: border-box;
+  padding: clamp(32px, 7vw, 112px);
+  overflow: hidden;
+  position: relative;
+  isolation: isolate;
+  background: var(--login-cover) center / cover no-repeat;
+}
+.login-container::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background:
+    linear-gradient(90deg, rgba(7, 21, 37, 0.92) 0%, rgba(10, 30, 50, 0.84) 36%, rgba(8, 25, 42, 0.45) 62%, rgba(6, 17, 29, 0.72) 100%),
+    linear-gradient(0deg, rgba(7, 19, 33, 0.32), rgba(7, 19, 33, 0.32));
+}
+.login-container::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  width: min(48vw, 680px);
+  height: min(48vw, 680px);
+  top: -32%;
+  left: 18%;
+  border: 1px solid rgba(160, 216, 255, 0.22);
+  border-radius: 50%;
+  box-shadow: 0 0 0 44px rgba(160, 216, 255, 0.035), 0 0 0 112px rgba(160, 216, 255, 0.025);
+}
+.login-intro {
+  max-width: 550px;
+  color: #fff;
+  animation: enter-left 600ms ease-out both;
+}
+.eyebrow {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+}
+.eyebrow {
+  color: #91d7ff;
+}
+.login-intro h1 {
+  margin: 22px 0 20px;
+  font-size: clamp(40px, 4vw, 64px);
+  font-weight: 400;
+  line-height: 1.22;
+  letter-spacing: 0.03em;
+}
+.login-intro h1 strong {
+  color: #75caff;
+  font-weight: 700;
+}
+.intro-copy {
+  max-width: 410px;
+  margin: 0;
+  color: rgba(235, 246, 255, 0.76);
+  font-size: 16px;
+  line-height: 1.8;
+}
+.scene-caption {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 56px;
+  color: rgba(232, 245, 255, 0.68);
+  font-size: 13px;
+  letter-spacing: 0.08em;
+}
+.scene-caption-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #75caff;
+  box-shadow: 0 0 0 6px rgba(117, 202, 255, 0.16);
 }
 .login-card {
-  width: 480px;
-  border-radius: 8px;
+  width: min(100%, 450px);
+  flex: 0 0 auto;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 28px 80px rgba(2, 12, 24, 0.38);
+  animation: enter-right 600ms 100ms ease-out both;
+}
+.login-card :deep(.el-card__body) {
+  padding: 44px 42px 34px;
 }
 .login-header {
   text-align: center;
-  margin-bottom: 30px;
+  margin-bottom: 34px;
 }
 .logo-wrapper {
-  margin-bottom: 15px;
+  display: flex;
+  justify-content: center;
+  margin-bottom: 12px;
 }
 .logo-img {
-  height: 60px;
   width: auto;
+  height: 58px;
 }
 .login-header h2 {
-  font-size: 24px;
-  color: #333;
-  margin-bottom: 10px;
-  font-weight: 600;
+  margin: 10px 0 10px;
+  color: #17283a;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
 }
 .login-header p {
+  color: #7e8b98;
   font-size: 14px;
-  color: #999;
   margin: 0;
 }
+.login-card :deep(.el-form-item) {
+  margin-bottom: 20px;
+}
+.login-card :deep(.el-input__wrapper) {
+  min-height: 42px;
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px #dce5ed inset;
+}
+.login-card :deep(.el-input__wrapper.is-focus) {
+  box-shadow: 0 0 0 1px #258ad0 inset, 0 0 0 3px rgba(37, 138, 208, 0.12);
+}
+.login-card :deep(.el-button--primary) {
+  height: 44px;
+  border-radius: 8px;
+  border: 0;
+  background: linear-gradient(100deg, #147ac2, #38a5e8);
+  box-shadow: 0 10px 20px rgba(20, 122, 194, 0.22);
+  font-size: 15px;
+  font-weight: 600;
+}
+.login-card :deep(.el-button--primary:hover) {
+  background: linear-gradient(100deg, #0f6eae, #2898dc);
+}
 .login-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   text-align: center;
-  margin-top: 20px;
+  margin-top: 28px;
   font-size: 12px;
-  color: #909399;
+  color: #a2adba;
+}
+.login-version {
+  color: #7f8d9b;
+  letter-spacing: 0.04em;
+}
+@keyframes enter-left {
+  from {
+    opacity: 0;
+    transform: translateX(-18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+@keyframes enter-right {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+@media (max-width: 880px) {
+  .login-container {
+    justify-content: center;
+    padding: 28px;
+  }
+  .login-intro {
+    display: none;
+  }
+}
+@media (max-width: 520px) {
+  .login-container {
+    padding: 18px;
+  }
+  .login-card :deep(.el-card__body) {
+    padding: 36px 26px 28px;
+  }
+  .login-header h2 {
+    font-size: 22px;
+  }
 }
 </style>

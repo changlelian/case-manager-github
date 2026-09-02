@@ -48,8 +48,8 @@ class Version(models.Model):
         ARCHIVED = 'archived', 'Archived'
 
     class Category(models.TextChoices):
-        DEV_LIBRARY = 'dev_library', '研发库'
-        TEST_LIBRARY = 'case_library', '测试库'
+        DEV_LIBRARY = 'dev_library', '执行库'
+        TEST_LIBRARY = 'case_library', '基线库'
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name='versions')
     name = models.CharField(max_length=64)
