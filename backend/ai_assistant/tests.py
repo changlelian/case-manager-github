@@ -1607,6 +1607,54 @@ class AiAssistantToolTests(TestCase):
         self.assertEqual(blocked_admin['records'], [])
         self.assertEqual(blocked_admin['sources'], [])
 
+    def test_notification_summary_only_reads_personal_statistics_when_enabled(self):
+        with patch('ai_assistant.assistant_tools.accessible_notifications') as scoped:
+            admin_default = execute_tool(
+                self.admin,
+                'notification_summary',
+                {},
+            )
+        scoped.assert_not_called()
+        self.assertEqual(
+            admin_default['metrics'],
+            {'include_user_notifications': False},
+        )
+        self.assertNotIn('notification_count', admin_default['metrics'])
+        self.assertNotIn('unread_count', admin_default['metrics'])
+        self.assertEqual(
+            admin_default['records'],
+            [
+                {'channel': 'feishu', 'configured': True},
+                {'channel': 'wecom', 'configured': True},
+            ],
+        )
+
+        admin_enabled = execute_tool(
+            self.admin,
+            'notification_summary',
+            {'include_user_notifications': True},
+        )
+        self.assertIn('notification_count', admin_enabled['metrics'])
+        self.assertIn('unread_count', admin_enabled['metrics'])
+
+        member_default = execute_tool(self.member, 'notification_summary', {})
+        self.assertEqual(
+            member_default['metrics'],
+            {'include_user_notifications': False},
+        )
+        self.assertEqual(member_default['records'], [])
+        self.assertNotIn('notification_count', member_default['metrics'])
+        self.assertNotIn('unread_count', member_default['metrics'])
+
+        member_enabled = execute_tool(
+            self.member,
+            'notification_summary',
+            {'include_user_notifications': True},
+        )
+        self.assertIn('notification_count', member_enabled['metrics'])
+        self.assertIn('unread_count', member_enabled['metrics'])
+        self.assertGreaterEqual(member_enabled['metrics']['notification_count'], 1)
+
     def test_execute_tool_revalidates_unknown_or_unbounded_arguments(self):
         invalid_calls = (
             ('unknown_tool', {}),

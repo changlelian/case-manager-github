@@ -445,11 +445,17 @@ def project_summary(user, arguments):
 
 
 def notification_summary(user, arguments):
-    notifications = accessible_notifications(user)
-    notification_count = notifications.count()
-    unread_count = notifications.filter(is_read=False).count()
     records = []
     sources = []
+    metrics = {
+        'include_user_notifications': arguments['include_user_notifications'],
+    }
+    if arguments['include_user_notifications']:
+        notifications = accessible_notifications(user)
+        metrics.update({
+            'notification_count': notifications.count(),
+            'unread_count': notifications.filter(is_read=False).count(),
+        })
     if has_ai_read_access(user) and is_admin(user):
         settings = accessible_system_settings(user).filter(
             key__in=_NOTIFICATION_SETTING_KEYS.values(),
@@ -468,11 +474,7 @@ def notification_summary(user, arguments):
         'notification_summary',
         '汇总当前用户自己的通知数量；管理员可查看通知渠道是否已配置，不读取配置值。',
         records,
-        {
-            'notification_count': notification_count,
-            'unread_count': unread_count,
-            'include_user_notifications': arguments['include_user_notifications'],
-        },
+        metrics,
         _sources(sources),
     )
 
