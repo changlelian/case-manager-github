@@ -56,5 +56,6 @@ test('posts exactly the chat contract to the AI endpoint', () => {
   assert.match(source, /test_case_id/)
   assert.match(source, /question/)
   assert.match(source, /context_fields/)
+  assert.match(source, /timeout:\s*125000/)
   assert.doesNotMatch(source, /preconditions|test_data|expected|steps/)
 })

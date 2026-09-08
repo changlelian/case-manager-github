@@ -4,4 +4,6 @@ export const askAiChat = ({ test_case_id, question, context_fields }) => api.pos
   test_case_id,
   question,
   context_fields,
+}, {
+  timeout: 125000,
 })
