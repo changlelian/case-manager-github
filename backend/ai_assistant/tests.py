@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from datetime import date
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from rest_framework.test import APIClient
 from accounts.models import User
 from accounts.models import UserActivityLog
 from notifications.models import Notification
+from orgs.models import Department
 from projects.models import Project, Version
 from system_settings.models import SystemSetting
 from testcases.models import TestCase as TestCaseModel, TestCaseLog
@@ -40,6 +42,7 @@ from .assistant_access import (
     has_ai_read_access,
 )
 from .assistant_contracts import (
+    AiAssistantPlanError,
     AiAssistantFocusSerializer,
     AiAssistantQueryRequestSerializer,
     AiAssistantQueryResponseSerializer,
@@ -47,6 +50,7 @@ from .assistant_contracts import (
     AiAssistantToolCallSerializer,
     AiAssistantToolPlanSerializer,
 )
+from .assistant_tools import execute_tool
 from .models import AiModelConfig
 from .serializers import AiChatRequestSerializer, AiModelConfigSerializer
 from .services import _fernet, decrypt_api_key, encrypt_api_key, set_current_model
@@ -1290,3 +1294,413 @@ class AiChatApiTests(TestCase):
             response = self.post_question(self.admin_client)
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+
+class AiAssistantToolTests(TestCase):
+    """Query tools must remain permission-bound, small, and safe for prompting."""
+
+    def setUp(self):
+        self.department = Department.objects.create(name='QA')
+        self.admin = User.objects.create_user(
+            username='tool-admin',
+            password='Password123',
+            email='admin-private@example.test',
+            role=User.Roles.ADMIN,
+            department=self.department,
+        )
+        self.owner = User.objects.create_user(
+            username='tool-owner',
+            password='Password123',
+            email='owner-private@example.test',
+            role=User.Roles.MANAGER,
+            department=self.department,
+        )
+        self.member = User.objects.create_user(
+            username='tool-member',
+            password='Password123',
+            email='member-private@example.test',
+            role=User.Roles.TESTER,
+            department=self.department,
+        )
+        self.outsider = User.objects.create_user(
+            username='tool-outsider',
+            password='Password123',
+            email='outsider-private@example.test',
+            role=User.Roles.MEMBER,
+        )
+        User.objects.filter(pk__in=[
+            self.admin.pk,
+            self.owner.pk,
+            self.member.pk,
+            self.outsider.pk,
+        ]).update(must_change_password=False)
+        for user in (self.admin, self.owner, self.member, self.outsider):
+            user.refresh_from_db()
+
+        self.visible_project = Project.objects.create(
+            name='Visible project',
+            code='VISIBLE',
+            owner=self.owner,
+            department=self.department,
+        )
+        self.visible_project.members.add(self.member)
+        self.hidden_project = Project.objects.create(
+            name='Hidden project',
+            code='HIDDEN',
+            owner=self.outsider,
+        )
+        self.dev_version = Version.objects.create(
+            project=self.visible_project,
+            name='Visible execution V1',
+            category=Version.Category.DEV_LIBRARY,
+            status=Version.Status.ACTIVE,
+        )
+        self.case_version = Version.objects.create(
+            project=self.visible_project,
+            name='Visible baseline V1',
+            category=Version.Category.TEST_LIBRARY,
+        )
+        self.hidden_version = Version.objects.create(
+            project=self.hidden_project,
+            name='Hidden execution V1',
+            category=Version.Category.DEV_LIBRARY,
+        )
+        self.visible_pass = TestCaseModel.objects.create(
+            project=self.visible_project,
+            version=self.dev_version,
+            title='Visible login pass',
+            module='Authentication',
+            test_item='Login',
+            priority='P1',
+            status=TestCaseModel.Status.PASS,
+            assigned_to=self.member,
+            created_by=self.owner,
+            updated_by=self.owner,
+        )
+        self.visible_fail = TestCaseModel.objects.create(
+            project=self.visible_project,
+            version=self.dev_version,
+            title='Visible login fail',
+            module='Authentication',
+            test_item='Login',
+            priority='P2',
+            status=TestCaseModel.Status.FAIL,
+            assigned_to=self.owner,
+            created_by=self.owner,
+            updated_by=self.owner,
+        )
+        self.visible_baseline = TestCaseModel.objects.create(
+            project=self.visible_project,
+            version=self.case_version,
+            title='Visible baseline case',
+            status=TestCaseModel.Status.PENDING,
+            created_by=self.owner,
+            updated_by=self.owner,
+        )
+        self.hidden_case = TestCaseModel.objects.create(
+            project=self.hidden_project,
+            version=self.hidden_version,
+            title='Hidden login case',
+            status=TestCaseModel.Status.FAIL,
+            created_by=self.outsider,
+            updated_by=self.outsider,
+        )
+        self.deleted_case = TestCaseModel.objects.create(
+            project=self.visible_project,
+            version=self.dev_version,
+            title='Deleted login case',
+            status=TestCaseModel.Status.FAIL,
+            is_deleted=True,
+            created_by=self.owner,
+            updated_by=self.owner,
+        )
+        TestCaseLog.objects.create(
+            test_case=self.visible_fail,
+            operator=self.member,
+            action='updated',
+            content='case secret content',
+        )
+        TestCaseLog.objects.create(
+            test_case=self.hidden_case,
+            operator=self.outsider,
+            action='updated',
+            content='hidden case secret content',
+        )
+        UserActivityLog.objects.create(
+            user=self.member,
+            action='login',
+            details='activity private detail',
+            ip_address='10.1.2.3',
+        )
+        UserActivityLog.objects.create(
+            user=self.outsider,
+            action='login',
+            details='outsider private detail',
+            ip_address='10.1.2.4',
+        )
+        Notification.objects.create(
+            recipient=self.member,
+            title='private notification title',
+            message='notification body',
+            link='/private/notification',
+            is_read=False,
+        )
+        SystemSetting.objects.create(
+            key='wecom_webhook',
+            value='webhook secret',
+            description='Webhook configuration secret',
+        )
+        SystemSetting.objects.create(
+            key='feishu_webhook',
+            value='feishu webhook secret',
+            description='Feishu configuration secret',
+        )
+        self.ai_model = AiModelConfig.objects.create(
+            name='Configured model',
+            endpoint='https://endpoint.example.test/v1/',
+            model_name='safe-model-name',
+            api_key_encrypted='api key',
+            timeout_seconds=45,
+            is_enabled=True,
+            is_current=True,
+        )
+
+    def test_all_tools_return_expected_readonly_summaries(self):
+        results = {
+            'search_test_cases': execute_tool(
+                self.admin,
+                'search_test_cases',
+                {'query': 'login'},
+            ),
+            'execution_summary': execute_tool(
+                self.admin,
+                'execution_summary',
+                {'group_by': 'status'},
+            ),
+            'version_case_counts': execute_tool(
+                self.admin,
+                'version_case_counts',
+                {
+                    'version_id': self.dev_version.pk,
+                    'category': Version.Category.DEV_LIBRARY,
+                },
+            ),
+            'operation_log_search': execute_tool(
+                self.admin,
+                'operation_log_search',
+                {'action': 'updated'},
+            ),
+            'people_summary': execute_tool(
+                self.admin,
+                'people_summary',
+                {'role': User.Roles.TESTER},
+            ),
+            'project_summary': execute_tool(
+                self.admin,
+                'project_summary',
+                {'status': Project.Status.ACTIVE},
+            ),
+            'notification_summary': execute_tool(
+                self.admin,
+                'notification_summary',
+                {'include_user_notifications': True},
+            ),
+            'ai_model_summary': execute_tool(
+                self.admin,
+                'ai_model_summary',
+                {'current_only': True},
+            ),
+        }
+
+        self.assertEqual(set(results), {
+            'search_test_cases', 'execution_summary', 'version_case_counts',
+            'operation_log_search', 'people_summary', 'project_summary',
+            'notification_summary', 'ai_model_summary',
+        })
+        for tool, result in results.items():
+            with self.subTest(tool=tool):
+                self.assertEqual(set(result), {
+                    'tool', 'basis', 'records', 'metrics', 'sources',
+                })
+                self.assertEqual(result['tool'], tool)
+                self.assertLessEqual(len(result['records']), 20)
+                self.assertLessEqual(len(result['sources']), 20)
+                self.assertTrue(all(source['id'] > 0 for source in result['sources']))
+
+        self.assertEqual(
+            {record['id'] for record in results['search_test_cases']['records']},
+            {self.visible_pass.pk, self.visible_fail.pk, self.hidden_case.pk},
+        )
+        self.assertEqual(results['execution_summary']['metrics']['total'], 3)
+        self.assertEqual(results['execution_summary']['metrics']['status_counts'], {
+            'pass': 1, 'fail': 2, 'na': 0, 'pending': 0,
+        })
+        member_execution = execute_tool(
+            self.admin,
+            'execution_summary',
+            {'assignee_id': self.member.pk},
+        )
+        owner_execution = execute_tool(
+            self.admin,
+            'execution_summary',
+            {'assignee_id': self.owner.pk},
+        )
+        self.assertEqual(member_execution['metrics']['total'], 1)
+        self.assertEqual(member_execution['metrics']['status_counts']['pass'], 1)
+        self.assertEqual(owner_execution['metrics']['total'], 1)
+        self.assertEqual(owner_execution['metrics']['status_counts']['fail'], 1)
+        version_counts = {
+            record['id']: record['case_count']
+            for record in results['version_case_counts']['records']
+        }
+        self.assertEqual(version_counts[self.dev_version.pk], 2)
+        self.assertEqual(len(results['operation_log_search']['records']), 2)
+        self.assertEqual(results['people_summary']['metrics']['total'], 1)
+        self.assertEqual(results['project_summary']['metrics']['total'], 2)
+        self.assertEqual(
+            results['notification_summary']['metrics']['notification_count'], 0,
+        )
+        self.assertEqual(
+            results['notification_summary']['records'],
+            [
+                {'channel': 'feishu', 'configured': True},
+                {'channel': 'wecom', 'configured': True},
+            ],
+        )
+        self.assertEqual(results['ai_model_summary']['records'][0]['id'], self.ai_model.pk)
+
+    def test_member_permissions_restrict_cross_project_and_admin_data(self):
+        cases = execute_tool(self.member, 'search_test_cases', {'query': 'login'})
+        self.assertEqual(
+            {record['id'] for record in cases['records']},
+            {self.visible_pass.pk, self.visible_fail.pk},
+        )
+        execution = execute_tool(self.member, 'execution_summary', {})
+        self.assertEqual(execution['metrics']['total'], 2)
+        self.assertNotIn(
+            self.hidden_case.pk,
+            {source['id'] for source in execution['sources']},
+        )
+        self.assertEqual(
+            execute_tool(self.member, 'people_summary', {})['records'],
+            [],
+        )
+        notifications = execute_tool(
+            self.member,
+            'notification_summary',
+            {'include_user_notifications': True},
+        )
+        self.assertGreaterEqual(notifications['metrics']['notification_count'], 1)
+        self.assertEqual(notifications['records'], [])
+        self.assertEqual(
+            execute_tool(self.member, 'ai_model_summary', {})['records'],
+            [],
+        )
+
+        self.admin.must_change_password = True
+        self.admin.save(update_fields=['must_change_password'])
+        blocked_admin = execute_tool(
+            self.admin,
+            'notification_summary',
+            {'include_user_notifications': True},
+        )
+        self.assertEqual(blocked_admin['records'], [])
+        self.assertEqual(blocked_admin['sources'], [])
+
+    def test_execute_tool_revalidates_unknown_or_unbounded_arguments(self):
+        invalid_calls = (
+            ('unknown_tool', {}),
+            ('search_test_cases', {'page_size': 999999}),
+            ('search_test_cases', {'limit': 21}),
+            ('execution_summary', {'status': 'invalid'}),
+            ('operation_log_search', {'since': '2026-02-01', 'until': '2026-01-01'}),
+        )
+        for tool, arguments in invalid_calls:
+            with self.subTest(tool=tool, arguments=arguments):
+                with self.assertRaises(AiAssistantPlanError):
+                    execute_tool(self.admin, tool, arguments)
+
+    def test_tool_payloads_exclude_sensitive_values_and_use_safe_record_keys(self):
+        all_results = [
+            execute_tool(self.admin, 'search_test_cases', {}),
+            execute_tool(self.admin, 'execution_summary', {}),
+            execute_tool(self.admin, 'version_case_counts', {}),
+            execute_tool(self.admin, 'operation_log_search', {}),
+            execute_tool(self.admin, 'people_summary', {}),
+            execute_tool(self.admin, 'project_summary', {}),
+            execute_tool(self.admin, 'notification_summary', {
+                'include_user_notifications': True,
+            }),
+            execute_tool(self.admin, 'ai_model_summary', {}),
+        ]
+        serialized = json.dumps(all_results, default=str)
+        for forbidden in (
+            'case secret content', 'password', 'member-private@example.test',
+            'activity private detail', '10.1.2.3', 'webhook secret',
+            'https://endpoint.example.test/v1/', 'api key',
+            'notification body', 'private notification title',
+        ):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, serialized)
+
+        allowed_record_keys = {
+            'search_test_cases': {
+                'id', 'title', 'project', 'version', 'module', 'test_item',
+                'priority', 'type', 'status', 'assignee',
+            },
+            'execution_summary': {'group', 'case_count'},
+            'version_case_counts': {
+                'id', 'name', 'category', 'project', 'case_count', 'status_counts',
+            },
+            'operation_log_search': {
+                'kind', 'id', 'created_at', 'action', 'operator', 'object_label',
+            },
+            'people_summary': {
+                'id', 'username', 'first_name', 'last_name', 'role', 'department',
+                'is_active',
+            },
+            'project_summary': {
+                'id', 'name', 'code', 'department', 'owner', 'status', 'member_count',
+                'version_count',
+            },
+            'notification_summary': {'channel', 'configured'},
+            'ai_model_summary': {
+                'id', 'name', 'model_name', 'enabled', 'current', 'timeout_seconds',
+            },
+        }
+        for result in all_results:
+            with self.subTest(tool=result['tool']):
+                for record in result['records']:
+                    self.assertEqual(set(record), allowed_record_keys[result['tool']])
+                for source in result['sources']:
+                    self.assertEqual(set(source), {'kind', 'id', 'label'})
+                    self.assertNotIn('secret', source['label'].lower())
+
+    def test_tools_have_no_runtime_writes(self):
+        count_models = (
+            User, Project, Version, TestCaseModel, TestCaseLog, UserActivityLog,
+            Notification, SystemSetting, AiModelConfig,
+        )
+        before_counts = {model: model.objects.count() for model in count_models}
+        before_statuses = dict(TestCaseModel.objects.values_list('id', 'status'))
+
+        for tool, arguments in (
+            ('search_test_cases', {}),
+            ('execution_summary', {}),
+            ('version_case_counts', {}),
+            ('operation_log_search', {}),
+            ('people_summary', {}),
+            ('project_summary', {}),
+            ('notification_summary', {'include_user_notifications': True}),
+            ('ai_model_summary', {}),
+        ):
+            execute_tool(self.admin, tool, arguments)
+
+        self.assertEqual(
+            {model: model.objects.count() for model in count_models},
+            before_counts,
+        )
+        self.assertEqual(
+            dict(TestCaseModel.objects.values_list('id', 'status')),
+            before_statuses,
+        )
