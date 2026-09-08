@@ -1,0 +1,24 @@
+from django.db import models
+from django.db.models import Q
+
+
+class AiModelConfig(models.Model):
+    name = models.CharField(max_length=100, unique=True)
+    endpoint = models.URLField(max_length=500)
+    model_name = models.CharField(max_length=200)
+    api_key_encrypted = models.TextField()
+    timeout_seconds = models.PositiveIntegerField(default=30)
+    is_enabled = models.BooleanField(default=True)
+    is_current = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-is_current', 'name']
+        constraints = [
+            models.UniqueConstraint(
+                condition=Q(is_current=True),
+                fields=['is_current'],
+                name='unique_current_ai_model',
+            ),
+        ]
