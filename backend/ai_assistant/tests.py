@@ -37,6 +37,7 @@ from .assistant_access import (
     accessible_test_cases_for_agent,
     accessible_users,
     accessible_versions,
+    has_ai_read_access,
 )
 from .assistant_contracts import (
     AiAssistantFocusSerializer,
@@ -415,6 +416,16 @@ class AiAssistantAccessTests(TestCase):
             password='Password123',
             role=User.Roles.MEMBER,
         )
+        User.objects.filter(pk__in=[
+            self.admin.pk,
+            self.owner.pk,
+            self.member.pk,
+            self.outsider.pk,
+        ]).update(must_change_password=False)
+        self.admin.refresh_from_db()
+        self.owner.refresh_from_db()
+        self.member.refresh_from_db()
+        self.outsider.refresh_from_db()
         self.visible_project = Project.objects.create(
             name='Visible project',
             owner=self.owner,
@@ -572,6 +583,37 @@ class AiAssistantAccessTests(TestCase):
             set(accessible_ai_models(self.admin).values_list('id', flat=True)),
             {self.ai_model.id},
         )
+
+    def test_password_change_gate_blocks_every_ai_read_queryset(self):
+        self.assertTrue(has_ai_read_access(self.admin))
+        self.admin.must_change_password = True
+        self.admin.save(update_fields=['must_change_password'])
+
+        querysets = (
+            accessible_projects(self.admin),
+            accessible_versions(self.admin),
+            accessible_test_cases_for_agent(self.admin),
+            accessible_test_case_logs(self.admin),
+            accessible_activity_logs(self.admin),
+            accessible_notifications(self.admin),
+            accessible_users(self.admin),
+            accessible_system_settings(self.admin),
+            accessible_ai_models(self.admin),
+        )
+
+        self.assertFalse(has_ai_read_access(self.admin))
+        for queryset in querysets:
+            with self.subTest(model=queryset.model.__name__):
+                self.assertFalse(queryset.exists())
+
+    def test_ai_read_access_requires_an_explicit_completed_password_change(self):
+        for user in (
+            SimpleNamespace(is_authenticated=True),
+            SimpleNamespace(is_authenticated=True, must_change_password=True),
+            SimpleNamespace(is_authenticated=False, must_change_password=False),
+        ):
+            with self.subTest(user=user):
+                self.assertFalse(has_ai_read_access(user))
 
     def test_field_allowlists_are_immutable_and_exclude_sensitive_content(self):
         allowlists = (

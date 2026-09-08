@@ -95,6 +95,13 @@ def _is_authenticated(user):
     return bool(getattr(user, 'is_authenticated', False))
 
 
+def has_ai_read_access(user):
+    return (
+        _is_authenticated(user)
+        and getattr(user, 'must_change_password', True) is False
+    )
+
+
 def is_admin(user):
     return _is_authenticated(user) and (
         bool(getattr(user, 'is_superuser', False))
@@ -104,7 +111,7 @@ def is_admin(user):
 
 def accessible_projects(user):
     queryset = Project.objects.all().order_by('-created_at')
-    if not _is_authenticated(user):
+    if not has_ai_read_access(user):
         return queryset.none()
     if is_admin(user):
         return queryset
@@ -113,7 +120,7 @@ def accessible_projects(user):
 
 def accessible_versions(user):
     queryset = Version.objects.all().order_by('-created_at')
-    if not _is_authenticated(user):
+    if not has_ai_read_access(user):
         return queryset.none()
     if is_admin(user):
         return queryset
@@ -126,7 +133,7 @@ def accessible_test_cases_for_agent(user):
         'version',
         'assigned_to',
     ).filter(is_deleted=False).order_by('-created_at')
-    if not _is_authenticated(user):
+    if not has_ai_read_access(user):
         return queryset.none()
     if is_admin(user):
         return queryset
@@ -138,7 +145,7 @@ def accessible_test_case_logs(user):
         'test_case',
         'operator',
     ).order_by('-created_at')
-    if not _is_authenticated(user):
+    if not has_ai_read_access(user):
         return queryset.none()
     return queryset.filter(
         test_case__in=accessible_test_cases_for_agent(user),
@@ -147,7 +154,7 @@ def accessible_test_case_logs(user):
 
 def accessible_activity_logs(user):
     queryset = UserActivityLog.objects.select_related('user').order_by('-created_at')
-    if not _is_authenticated(user):
+    if not has_ai_read_access(user):
         return queryset.none()
     if is_admin(user):
         return queryset
@@ -155,24 +162,24 @@ def accessible_activity_logs(user):
 
 
 def accessible_system_settings(user):
-    if not is_admin(user):
+    if not has_ai_read_access(user) or not is_admin(user):
         return SystemSetting.objects.none()
     return SystemSetting.objects.all().order_by('key')
 
 
 def accessible_ai_models(user):
-    if not is_admin(user):
+    if not has_ai_read_access(user) or not is_admin(user):
         return AiModelConfig.objects.none()
     return AiModelConfig.objects.all()
 
 
 def accessible_users(user):
-    if not is_admin(user):
+    if not has_ai_read_access(user) or not is_admin(user):
         return User.objects.none()
     return User.objects.all().order_by('id')
 
 
 def accessible_notifications(user):
-    if not _is_authenticated(user):
+    if not has_ai_read_access(user):
         return Notification.objects.none()
     return Notification.objects.filter(recipient=user).order_by('-created_at')
