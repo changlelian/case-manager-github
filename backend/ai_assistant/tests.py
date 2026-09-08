@@ -11,9 +11,33 @@ from rest_framework import serializers, status
 from rest_framework.test import APIClient
 
 from accounts.models import User
-from projects.models import Project
-from testcases.models import TestCase as TestCaseModel
+from accounts.models import UserActivityLog
+from notifications.models import Notification
+from projects.models import Project, Version
+from system_settings.models import SystemSetting
+from testcases.models import TestCase as TestCaseModel, TestCaseLog
 from . import services
+from .assistant_access import (
+    ACTIVITY_LOG_SAFE_FIELDS,
+    AI_MODEL_SAFE_FIELDS,
+    NOTIFICATION_CONFIG_SAFE_FIELDS,
+    NOTIFICATION_SAFE_FIELDS,
+    PROJECT_SAFE_FIELDS,
+    SYSTEM_SETTING_SAFE_FIELDS,
+    TEST_CASE_LOG_SAFE_FIELDS,
+    TEST_CASE_SAFE_FIELDS,
+    USER_SAFE_FIELDS,
+    VERSION_SAFE_FIELDS,
+    accessible_activity_logs,
+    accessible_ai_models,
+    accessible_notifications,
+    accessible_projects,
+    accessible_system_settings,
+    accessible_test_case_logs,
+    accessible_test_cases_for_agent,
+    accessible_users,
+    accessible_versions,
+)
 from .assistant_contracts import (
     AiAssistantFocusSerializer,
     AiAssistantQueryRequestSerializer,
@@ -367,6 +391,217 @@ class AiAssistantContractTests(TestCase):
             'sources': [],
             'page_text': '不得传递的页面正文',
         }).is_valid())
+
+
+class AiAssistantAccessTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username='agent-admin',
+            password='Password123',
+            role=User.Roles.ADMIN,
+        )
+        self.owner = User.objects.create_user(
+            username='agent-owner',
+            password='Password123',
+            role=User.Roles.MANAGER,
+        )
+        self.member = User.objects.create_user(
+            username='agent-member',
+            password='Password123',
+            role=User.Roles.MEMBER,
+        )
+        self.outsider = User.objects.create_user(
+            username='agent-outsider',
+            password='Password123',
+            role=User.Roles.MEMBER,
+        )
+        self.visible_project = Project.objects.create(
+            name='Visible project',
+            owner=self.owner,
+        )
+        self.visible_project.members.add(self.member)
+        self.hidden_project = Project.objects.create(
+            name='Hidden project',
+            owner=self.outsider,
+        )
+        self.visible_version = Version.objects.create(
+            project=self.visible_project,
+            name='Visible version',
+        )
+        self.hidden_version = Version.objects.create(
+            project=self.hidden_project,
+            name='Hidden version',
+        )
+        self.visible_case = TestCaseModel.objects.create(
+            project=self.visible_project,
+            version=self.visible_version,
+            title='Visible case',
+            created_by=self.owner,
+            updated_by=self.owner,
+        )
+        self.deleted_case = TestCaseModel.objects.create(
+            project=self.visible_project,
+            version=self.visible_version,
+            title='Deleted case',
+            created_by=self.owner,
+            updated_by=self.owner,
+            is_deleted=True,
+        )
+        self.hidden_case = TestCaseModel.objects.create(
+            project=self.hidden_project,
+            version=self.hidden_version,
+            title='Hidden case',
+            created_by=self.outsider,
+            updated_by=self.outsider,
+        )
+        self.visible_log = TestCaseLog.objects.create(
+            test_case=self.visible_case,
+            operator=self.owner,
+            action='update',
+            content='Visible log content must stay private',
+        )
+        self.deleted_log = TestCaseLog.objects.create(
+            test_case=self.deleted_case,
+            operator=self.owner,
+            action='delete',
+            content='Deleted log content must stay private',
+        )
+        self.hidden_log = TestCaseLog.objects.create(
+            test_case=self.hidden_case,
+            operator=self.outsider,
+            action='update',
+            content='Hidden log content must stay private',
+        )
+        self.member_activity = UserActivityLog.objects.create(
+            user=self.member,
+            action='Member viewed dashboard',
+            details='Member activity details must stay private',
+            ip_address='192.0.2.11',
+        )
+        self.outsider_activity = UserActivityLog.objects.create(
+            user=self.outsider,
+            action='Outsider viewed dashboard',
+            details='Outsider activity details must stay private',
+            ip_address='192.0.2.12',
+        )
+        self.member_notification = Notification.objects.create(
+            recipient=self.member,
+            title='Member notification title',
+            message='Member notification body',
+            link='/private/member',
+        )
+        self.outsider_notification = Notification.objects.create(
+            recipient=self.outsider,
+            title='Outsider notification title',
+            message='Outsider notification body',
+            link='/private/outsider',
+        )
+        self.setting = SystemSetting.objects.create(
+            key='feishu_webhook',
+            value='https://webhook.example.test/secret',
+            description='Feishu notification webhook',
+        )
+        self.ai_model = AiModelConfig.objects.create(
+            name='Private AI model',
+            endpoint='https://provider.example.test/v1',
+            model_name='private-model',
+            api_key_encrypted='encrypted-api-key',
+        )
+
+    def test_member_cannot_access_other_project_or_soft_deleted_case_and_log(self):
+        self.assertEqual(
+            set(accessible_projects(self.member).values_list('id', flat=True)),
+            {self.visible_project.id},
+        )
+        self.assertEqual(
+            set(accessible_versions(self.member).values_list('id', flat=True)),
+            {self.visible_version.id},
+        )
+        self.assertEqual(
+            set(accessible_test_cases_for_agent(self.member).values_list('id', flat=True)),
+            {self.visible_case.id},
+        )
+        self.assertEqual(
+            set(accessible_test_case_logs(self.member).values_list('id', flat=True)),
+            {self.visible_log.id},
+        )
+
+    def test_member_sees_only_own_activity_and_notifications_without_management_data(self):
+        self.assertEqual(
+            set(accessible_activity_logs(self.member).values_list('id', flat=True)),
+            {self.member_activity.id},
+        )
+        self.assertEqual(
+            set(accessible_notifications(self.member).values_list('id', flat=True)),
+            {self.member_notification.id},
+        )
+        self.assertFalse(accessible_users(self.member).exists())
+        self.assertFalse(accessible_system_settings(self.member).exists())
+        self.assertFalse(accessible_ai_models(self.member).exists())
+
+    def test_admin_receives_management_querysets(self):
+        self.assertEqual(
+            set(accessible_projects(self.admin).values_list('id', flat=True)),
+            {self.visible_project.id, self.hidden_project.id},
+        )
+        self.assertEqual(
+            set(accessible_versions(self.admin).values_list('id', flat=True)),
+            {self.visible_version.id, self.hidden_version.id},
+        )
+        self.assertEqual(
+            set(accessible_test_cases_for_agent(self.admin).values_list('id', flat=True)),
+            {self.visible_case.id, self.hidden_case.id},
+        )
+        self.assertEqual(
+            set(accessible_test_case_logs(self.admin).values_list('id', flat=True)),
+            {self.visible_log.id, self.hidden_log.id},
+        )
+        self.assertEqual(
+            set(accessible_activity_logs(self.admin).values_list('id', flat=True)),
+            {self.member_activity.id, self.outsider_activity.id},
+        )
+        self.assertEqual(
+            set(accessible_users(self.admin).values_list('id', flat=True)),
+            {self.admin.id, self.owner.id, self.member.id, self.outsider.id},
+        )
+        self.assertEqual(
+            set(accessible_system_settings(self.admin).values_list('id', flat=True)),
+            {self.setting.id},
+        )
+        self.assertEqual(
+            set(accessible_ai_models(self.admin).values_list('id', flat=True)),
+            {self.ai_model.id},
+        )
+
+    def test_field_allowlists_are_immutable_and_exclude_sensitive_content(self):
+        allowlists = (
+            TEST_CASE_SAFE_FIELDS,
+            VERSION_SAFE_FIELDS,
+            PROJECT_SAFE_FIELDS,
+            TEST_CASE_LOG_SAFE_FIELDS,
+            ACTIVITY_LOG_SAFE_FIELDS,
+            USER_SAFE_FIELDS,
+            SYSTEM_SETTING_SAFE_FIELDS,
+            NOTIFICATION_CONFIG_SAFE_FIELDS,
+            NOTIFICATION_SAFE_FIELDS,
+            AI_MODEL_SAFE_FIELDS,
+        )
+        forbidden_fields = {
+            'preconditions', 'steps', 'test_data', 'expected',
+            'email', 'password', 'jwt_version', 'must_change_password',
+            'details', 'content', 'ip_address', 'value',
+            'endpoint', 'api_key_encrypted', 'message', 'link',
+        }
+
+        for allowlist in allowlists:
+            with self.subTest(allowlist=allowlist):
+                self.assertIsInstance(allowlist, tuple)
+                self.assertFalse(forbidden_fields.intersection(allowlist))
+
+        self.assertEqual(NOTIFICATION_SAFE_FIELDS, ('is_read',))
+        self.assertNotIn('title', NOTIFICATION_SAFE_FIELDS)
+        self.assertIn('title', TEST_CASE_SAFE_FIELDS)
+        self.assertIn('model_name', AI_MODEL_SAFE_FIELDS)
 
 
 @override_settings(AI_MODEL_ENCRYPTION_KEY=Fernet.generate_key().decode())
