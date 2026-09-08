@@ -115,6 +115,24 @@ const routes = [
         name: 'NotificationSettings',
         component: () => import('../views/system/NotificationSettings.vue'),
         meta: { requiresAdmin: true }
+      },
+      {
+        path: 'settings/ai-models',
+        name: 'AiModelList',
+        component: () => import('../views/system/AiModelList.vue'),
+        meta: { requiresAdmin: true }
+      },
+      {
+        path: 'settings/ai-models/new',
+        name: 'AiModelCreate',
+        component: () => import('../views/system/AiModelForm.vue'),
+        meta: { requiresAdmin: true }
+      },
+      {
+        path: 'settings/ai-models/:id',
+        name: 'AiModelEdit',
+        component: () => import('../views/system/AiModelForm.vue'),
+        meta: { requiresAdmin: true }
       }
     ]
   }

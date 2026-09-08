@@ -69,6 +69,10 @@
               <el-icon><Bell /></el-icon>
               <span>通知设置</span>
             </el-menu-item>
+            <el-menu-item index="/settings/ai-models">
+              <el-icon><Cpu /></el-icon>
+              <span>AI 模型管理</span>
+            </el-menu-item>
           </el-sub-menu>
 
           <el-menu-item index="/recycle-bin">
@@ -162,7 +166,7 @@
 <script setup>
 import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Odometer, Folder, Document, OfficeBuilding, User, ArrowDown, Platform, UserFilled, DataAnalysis, Fold, Expand, Delete, Setting, Bell, CircleCheck } from '@element-plus/icons-vue'
+import { Odometer, Folder, Document, OfficeBuilding, User, ArrowDown, Platform, UserFilled, DataAnalysis, Fold, Expand, Delete, Setting, Bell, CircleCheck, Cpu } from '@element-plus/icons-vue'
 import { getProjects } from '@/api/projects'
 import notificationApi from '@/api/notifications'
 import { ElMessage } from 'element-plus'
@@ -343,6 +347,9 @@ const routeNameMap = {
   'UserList': '人员列表',
   'UserProfile': '个人中心',
   'NotificationSettings': '通知设置',
+  'AiModelList': 'AI 模型管理',
+  'AiModelCreate': '添加 AI 模型',
+  'AiModelEdit': '编辑 AI 模型',
   'RecycleBin': '回收站'
 }
 
