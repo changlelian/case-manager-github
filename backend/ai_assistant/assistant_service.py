@@ -7,6 +7,7 @@ separate answer request.
 """
 
 import json
+import re
 from collections.abc import Mapping
 
 import requests
@@ -30,6 +31,13 @@ from .services import (
 
 
 CLARIFICATION_DETAIL = '请换一种更具体的问法，或缩小查询范围。'
+ANSWER_URL_PATTERN = re.compile(
+    r'(?:'
+    r'\[[^\]\r\n]*\]\s*\([^\)\r\n]*\)'
+    r'|(?:[A-Za-z][A-Za-z0-9+.-]*://|mailto:|www\.)[^\s<>()\[\]{}]+'
+    r')',
+    re.IGNORECASE,
+)
 
 
 class AiAssistantClarificationError(AiChatServiceError):
@@ -213,6 +221,13 @@ def _post_model_messages(config, messages):
     return content.strip()
 
 
+def _validate_answer_content(answer):
+    """Reject model-generated links instead of returning or rewriting them."""
+    if ANSWER_URL_PATTERN.search(answer):
+        raise AiChatServiceError()
+    return answer
+
+
 def parse_plan(content):
     """Parse the planner response into its strict, bounded server contract."""
     try:
@@ -324,8 +339,8 @@ def answer_assistant_question(user, question, focus=None):
         'question': normalized_question,
         'tool_results': projected_results,
     }
-    answer = _post_model_messages(config, [
+    answer = _validate_answer_content(_post_model_messages(config, [
         {'role': 'system', 'content': ANSWER_SYSTEM_PROMPT},
         {'role': 'user', 'content': _json_message(answer_payload)},
-    ])
+    ]))
     return {'answer': answer, 'basis': basis, 'sources': sources}

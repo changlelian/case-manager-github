@@ -2047,3 +2047,29 @@ class AiAssistantServiceTests(TestCase):
             list(range(1, 21)),
         )
         self.assertEqual(result['basis'], '固定统计口径。')
+
+    def test_answer_urls_are_rejected_without_leaking_the_model_content(self):
+        self.create_current_model()
+        planner = self.provider_response(self.valid_version_plan())
+        url_answers = (
+            '查看 https://example.invalid 获取详情。',
+            '[查看详情](https://example.invalid)',
+        )
+
+        for model_answer in url_answers:
+            with self.subTest(model_answer=model_answer):
+                with patch(
+                    'ai_assistant.assistant_service.requests.post',
+                    side_effect=[planner, self.provider_response(model_answer)],
+                ) as post:
+                    with self.assertRaises(services.AiChatServiceError) as raised:
+                        answer_assistant_question(
+                            self.member,
+                            '请统计当前版本的用例数量。',
+                        )
+
+                self.assertEqual(raised.exception.status_code, 502)
+                self.assertNotIn('example.invalid', raised.exception.detail)
+                self.assertEqual(post.call_count, 2)
+                answer_request = post.call_args_list[1].kwargs['json']
+                self.assertNotIn('sources', answer_request['messages'][1]['content'])
