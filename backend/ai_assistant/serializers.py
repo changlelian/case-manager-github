@@ -65,11 +65,17 @@ class AiModelConfigSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         api_key = validated_data.pop('api_key', None)
         with transaction.atomic():
+            instance = AiModelConfig.objects.select_for_update().get(pk=instance.pk)
+            update_fields = list(validated_data)
             for field, value in validated_data.items():
                 setattr(instance, field, value)
             if api_key:
                 instance.api_key_encrypted = encrypt_api_key(api_key)
-            if not instance.is_enabled:
+                update_fields.append('api_key_encrypted')
+            if 'is_enabled' in validated_data and not instance.is_enabled:
                 instance.is_current = False
-            instance.save()
+                update_fields.append('is_current')
+            if update_fields:
+                update_fields.append('updated_at')
+                instance.save(update_fields=update_fields)
         return instance

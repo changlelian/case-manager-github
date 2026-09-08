@@ -1,6 +1,7 @@
 from django.db import transaction
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 
 from accounts.permissions import IsPasswordChangeDone
@@ -44,6 +45,8 @@ class AiModelConfigViewSet(viewsets.ModelViewSet):
     def set_current(self, request, pk=None):
         try:
             config = set_current_model(self.get_object())
+        except AiModelConfig.DoesNotExist as exc:
+            raise NotFound('AI model configuration was not found.') from exc
         except ValueError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 

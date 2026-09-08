@@ -12,6 +12,7 @@ from rest_framework.test import APIClient
 from accounts.models import User
 from . import services
 from .models import AiModelConfig
+from .serializers import AiModelConfigSerializer
 from .services import _fernet, decrypt_api_key, encrypt_api_key, set_current_model
 
 
@@ -348,3 +349,46 @@ class AiModelConfigApiTests(TestCase):
         response = self.admin_client.get(self.list_url)
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_stale_serializer_update_keeps_a_concurrently_selected_model_current(self):
+        first = self.create_model('First')
+        second = self.create_model('Second')
+        set_current_model(second)
+        stale_first = AiModelConfig.objects.get(pk=first.pk)
+        serializer = AiModelConfigSerializer(
+            stale_first,
+            data={'name': 'Renamed first'},
+            partial=True,
+        )
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+
+        set_current_model(first)
+        serializer.save()
+
+        first.refresh_from_db()
+        self.assertEqual(first.name, 'Renamed first')
+        self.assertTrue(first.is_current)
+        self.assertEqual(AiModelConfig.objects.filter(is_current=True).count(), 1)
+
+    def test_set_current_returns_404_when_the_model_is_deleted_after_lookup(self):
+        config = self.create_model('Deleted before current')
+        original_set_current_model = set_current_model
+
+        def delete_then_set_current(stale_config):
+            AiModelConfig.objects.filter(pk=stale_config.pk).delete()
+            return original_set_current_model(stale_config)
+
+        self.admin_client.raise_request_exception = False
+        try:
+            with patch(
+                'ai_assistant.views.set_current_model',
+                side_effect=delete_then_set_current,
+            ):
+                response = self.admin_client.post(
+                    self.set_current_url(config),
+                    format='json',
+                )
+        finally:
+            self.admin_client.raise_request_exception = True
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
