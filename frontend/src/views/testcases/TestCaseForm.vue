@@ -310,6 +310,7 @@ import { getTestCase, createTestCase, updateTestCase, uploadAttachment, deleteAt
 import { getProjects } from '../../api/projects'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Upload, Document, Download, Delete } from '@element-plus/icons-vue'
+import { normalizeAiAssistantId } from '@/composables/aiAssistantIdentifiers'
 import { testCaseTypeOptions } from '@/composables/testCaseTypes'
 import { useAiAssistantFocus } from '@/composables/useAiAssistantFocus'
 
@@ -362,7 +363,7 @@ const dialogTitle = computed(() => {
 const isViewMode = computed(() => props.mode === 'view')
 const isEdit = computed(() => props.mode === 'edit' && props.testCaseId)
 const isExistingTestCase = computed(() => Boolean(props.testCaseId) && (isEdit.value || isViewMode.value))
-const { setTestCaseFocus, clearFocus } = useAiAssistantFocus()
+const { activeFocus, setTestCaseFocus, clearFocus } = useAiAssistantFocus()
 const aiFocusEnabled = ref(false)
 
 const formRef = ref(null)
@@ -415,9 +416,19 @@ const handleProjectChange = () => {
   form.version = null
 }
 
+const activeFocusMatchesCurrentTestCase = () => {
+  const currentTestCaseId = normalizeAiAssistantId(props.testCaseId)
+  const focusedTestCaseId = activeFocus.value?.kind === 'test_case'
+    ? normalizeAiAssistantId(activeFocus.value?.id)
+    : null
+
+  return Boolean(isExistingTestCase.value && currentTestCaseId && focusedTestCaseId === currentTestCaseId)
+}
+
 const handleAiFocusChange = (enabled) => {
   if (enabled && isExistingTestCase.value) {
     setTestCaseFocus(props.testCaseId)
+    aiFocusEnabled.value = activeFocusMatchesCurrentTestCase()
     return
   }
 
@@ -699,13 +710,20 @@ watch(() => props.visible, (newVal) => {
   }
 }, { immediate: true })
 
+watch(activeFocus, () => {
+  if (!activeFocusMatchesCurrentTestCase()) {
+    aiFocusEnabled.value = false
+  }
+}, { flush: 'sync' })
+
 watch([() => props.testCaseId, () => props.mode], () => {
   if (aiFocusEnabled.value && isExistingTestCase.value) {
     setTestCaseFocus(props.testCaseId)
+    aiFocusEnabled.value = activeFocusMatchesCurrentTestCase()
   } else if (!isExistingTestCase.value) {
     clearAiFocus()
   }
-})
+}, { flush: 'sync' })
 
 onUnmounted(clearFocus)
 </script>

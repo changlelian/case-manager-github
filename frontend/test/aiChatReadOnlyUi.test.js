@@ -20,6 +20,7 @@ test('test case form provides an optional identifier-only assistant focus and cl
   const source = readFileSync(formPath, 'utf8')
 
   assert.match(source, /useAiAssistantFocus/)
+  assert.match(source, /normalizeAiAssistantId/)
   assert.match(source, /v-if="isExistingTestCase"/)
   assert.match(source, /AI 智能体焦点/)
   assert.match(source, /以当前用例为焦点/)
@@ -33,4 +34,17 @@ test('test case form provides an optional identifier-only assistant focus and cl
   assert.match(source, /watch\(\[\(\) => props\.testCaseId, \(\) => props\.mode\][\s\S]*?clearAiFocus\(\)/)
   assert.match(source, /onUnmounted\(clearFocus\)/)
   assert.doesNotMatch(source, /useAiTestCaseContext|setActiveTestCase|clearActiveTestCase|aiContextEnabled/)
+})
+
+test('synchronously turns off the local focus switch when its shared focus is cleared or no longer matches', () => {
+  const source = readFileSync(formPath, 'utf8')
+
+  assert.match(source, /const \{ activeFocus, setTestCaseFocus, clearFocus \} = useAiAssistantFocus\(\)/)
+  assert.match(source, /const activeFocusMatchesCurrentTestCase = \(\) =>/)
+  assert.match(source, /normalizeAiAssistantId\(props\.testCaseId\)/)
+  assert.match(source, /normalizeAiAssistantId\(activeFocus\.value\?\.id\)/)
+  assert.match(source, /aiFocusEnabled\.value = activeFocusMatchesCurrentTestCase\(\)/)
+  assert.match(source, /watch\(activeFocus,[\s\S]*?\{ flush: 'sync' \}\)/)
+  assert.match(source, /watch\(\[\(\) => props\.testCaseId, \(\) => props\.mode\],[\s\S]*?\{ flush: 'sync' \}\)/)
+  assert.doesNotMatch(source, /Number\(props\.testCaseId\)|Number\(activeFocus\.value\?\.id\)/)
 })
