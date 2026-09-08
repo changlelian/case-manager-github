@@ -155,6 +155,7 @@
         </router-view>
       </el-main>
     </el-container>
+    <AiChatWidget />
   </el-container>
 </template>
 
@@ -165,6 +166,7 @@ import { Odometer, Folder, Document, OfficeBuilding, User, ArrowDown, Platform, 
 import { getProjects } from '@/api/projects'
 import notificationApi from '@/api/notifications'
 import { ElMessage } from 'element-plus'
+import AiChatWidget from './AiChatWidget.vue'
 
 const route = useRoute()
 const router = useRouter()
