@@ -113,7 +113,7 @@ const fetchModelConfigs = async () => {
   errorMessage.value = ''
   try {
     const response = await getAiModels({ page: currentPage.value, page_size: pageSize.value })
-    const page = normalizeAiModelPage(response)
+    const page = normalizeAiModelPage(response, { currentPage: currentPage.value, pageSize: pageSize.value })
     modelConfigs.value = page.items
     total.value = page.total
   } catch (error) {

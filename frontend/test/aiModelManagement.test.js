@@ -31,10 +31,33 @@ test('model pagination reads paginated responses and preserves array-response co
   }), {
     items: [{ id: 1 }],
     total: 41,
+    isServerPaginated: true,
   })
   assert.deepEqual(normalizeAiModelPage([{ id: 1 }, { id: 2 }]), {
     items: [{ id: 1 }, { id: 2 }],
     total: 2,
+    isServerPaginated: false,
+  })
+})
+
+test('model pagination slices unpaginated array responses for every requested page', async () => {
+  const { normalizeAiModelPage } = await import('../src/composables/aiModelPagination.js')
+  const models = Array.from({ length: 41 }, (_, index) => ({ id: index + 1 }))
+
+  assert.deepEqual(normalizeAiModelPage(models, { currentPage: 1, pageSize: 20 }), {
+    items: models.slice(0, 20),
+    total: 41,
+    isServerPaginated: false,
+  })
+  assert.deepEqual(normalizeAiModelPage(models, { currentPage: 2, pageSize: 20 }), {
+    items: models.slice(20, 40),
+    total: 41,
+    isServerPaginated: false,
+  })
+  assert.deepEqual(normalizeAiModelPage(models, { currentPage: 3, pageSize: 20 }), {
+    items: models.slice(40, 60),
+    total: 41,
+    isServerPaginated: false,
   })
 })
 
@@ -61,7 +84,7 @@ test('model list renders only API records and protects disabled current-model ac
   const source = readSource('src/views/system/AiModelList.vue')
 
   assert.match(source, /getAiModels\(/)
-  assert.match(source, /const page = normalizeAiModelPage\(response\)/)
+  assert.match(source, /const page = normalizeAiModelPage\(response, \{ currentPage: currentPage\.value, pageSize: pageSize\.value \}\)/)
   assert.match(source, /modelConfigs\.value = page\.items/)
   assert.doesNotMatch(source, /modelConfigs\s*=\s*ref\(\s*\[\s*\{/)
   assert.match(source, /:disabled="!scope\.row\.is_enabled"/)
