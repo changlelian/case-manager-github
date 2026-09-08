@@ -26,13 +26,27 @@ test('does not send a blank draft', () => {
 
 test('adds a user message and a delayed local demonstration reply', () => {
   let scheduledReply
-  const chat = useAiChatDemo({ schedule: callback => { scheduledReply = callback } })
+  let scheduledCount = 0
+  const chat = useAiChatDemo({
+    schedule: callback => {
+      scheduledCount += 1
+      scheduledReply = callback
+    },
+  })
   chat.draft.value = '如何补全测试用例？'
 
   assert.equal(chat.sendMessage(), true)
   assert.equal(chat.draft.value, '')
   assert.equal(chat.isReplying.value, true)
   assert.deepEqual(chat.messages.value, [{ role: 'user', content: '如何补全测试用例？' }])
+  assert.equal(scheduledCount, 1)
+
+  chat.draft.value = '第二条消息'
+
+  assert.equal(chat.sendMessage(), false)
+  assert.equal(chat.draft.value, '第二条消息')
+  assert.deepEqual(chat.messages.value, [{ role: 'user', content: '如何补全测试用例？' }])
+  assert.equal(scheduledCount, 1)
 
   scheduledReply()
 
