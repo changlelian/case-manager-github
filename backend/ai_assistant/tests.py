@@ -1,3 +1,5 @@
+import sqlite3
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from cryptography.fernet import Fernet
@@ -8,6 +10,20 @@ from django.test import TestCase, override_settings
 from . import services
 from .models import AiModelConfig
 from .services import _fernet, decrypt_api_key, encrypt_api_key, set_current_model
+
+
+def retryable_lock_error():
+    error = OperationalError('database is locked')
+    error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+    return error
+
+
+def current_model_unique_constraint_error():
+    error = IntegrityError('duplicate current model')
+    cause = Exception('duplicate current model')
+    cause.diag = SimpleNamespace(constraint_name='unique_current_ai_model')
+    error.__cause__ = cause
+    return error
 
 
 @override_settings(AI_MODEL_ENCRYPTION_KEY=Fernet.generate_key().decode())
@@ -75,7 +91,7 @@ class AiModelConfigSecurityTests(TestCase):
             nonlocal attempts
             attempts += 1
             if attempts == 1:
-                raise OperationalError('database is locked')
+                raise retryable_lock_error()
             return original_switch(config_pk)
 
         with patch('ai_assistant.services._set_current_model_once', side_effect=fail_once):
@@ -91,13 +107,72 @@ class AiModelConfigSecurityTests(TestCase):
 
         with patch(
             'ai_assistant.services._set_current_model_once',
-            side_effect=OperationalError('database is locked'),
+            side_effect=retryable_lock_error(),
         ):
             with self.assertRaisesRegex(
                 ValueError,
                 'Unable to set current AI model due to a concurrent update',
             ):
                 set_current_model(model)
+
+    def test_retries_current_model_unique_constraint_conflict(self):
+        model = self.create_model('Unique conflict')
+        original_switch = services._set_current_model_once
+        attempts = 0
+
+        def fail_once(config_pk):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise current_model_unique_constraint_error()
+            return original_switch(config_pk)
+
+        with patch('ai_assistant.services._set_current_model_once', side_effect=fail_once):
+            result = set_current_model(model)
+
+        self.assertIs(result, model)
+        self.assertEqual(attempts, 2)
+        self.assertTrue(AiModelConfig.objects.get(pk=model.pk).is_current)
+
+    def test_retries_sqlite_current_model_unique_constraint_conflict(self):
+        model = self.create_model('SQLite unique conflict')
+        original_switch = services._set_current_model_once
+        attempts = 0
+
+        def fail_once(config_pk):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                error = IntegrityError(
+                    'UNIQUE constraint failed: ai_assistant_aimodelconfig.is_current'
+                )
+                error.sqlite_errorcode = sqlite3.SQLITE_CONSTRAINT_UNIQUE
+                raise error
+            return original_switch(config_pk)
+
+        with patch('ai_assistant.services._set_current_model_once', side_effect=fail_once):
+            result = set_current_model(model)
+
+        self.assertIs(result, model)
+        self.assertEqual(attempts, 2)
+        self.assertTrue(AiModelConfig.objects.get(pk=model.pk).is_current)
+
+    def test_unrelated_operational_error_is_not_retried_or_rewritten(self):
+        model = self.create_model('Missing table')
+        error = OperationalError('no such table: ai_assistant_aimodelconfig')
+
+        with patch(
+            'ai_assistant.services._set_current_model_once',
+            side_effect=error,
+        ) as switch:
+            with self.assertRaisesRegex(
+                OperationalError,
+                'no such table: ai_assistant_aimodelconfig',
+            ) as raised:
+                set_current_model(model)
+
+        self.assertIs(raised.exception, error)
+        self.assertEqual(switch.call_count, 1)
 
     @override_settings(AI_MODEL_ENCRYPTION_KEY='')
     def test_blank_encryption_key_is_reported_as_missing(self):

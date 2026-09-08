@@ -1,3 +1,5 @@
+import sqlite3
+
 from cryptography.fernet import Fernet, InvalidToken
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
@@ -7,6 +9,13 @@ from .models import AiModelConfig
 
 CURRENT_MODEL_RETRY_LIMIT = 3
 CURRENT_MODEL_CONFLICT_MESSAGE = 'Unable to set current AI model due to a concurrent update'
+CURRENT_MODEL_UNIQUE_CONSTRAINT = 'unique_current_ai_model'
+SQLITE_CURRENT_MODEL_UNIQUE_ERROR = (
+    'UNIQUE constraint failed: ai_assistant_aimodelconfig.is_current'
+)
+SQLITE_RETRYABLE_ERROR_CODES = {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}
+POSTGRES_RETRYABLE_SQLSTATES = {'40001', '40P01', '55P03'}
+MYSQL_RETRYABLE_ERROR_CODES = {1205, 1213, 3572}
 
 
 def _fernet():
@@ -30,6 +39,74 @@ def decrypt_api_key(value):
         return _fernet().decrypt(value.encode()).decode()
     except InvalidToken as exc:
         raise ImproperlyConfigured('Stored AI model key cannot be decrypted') from exc
+
+
+def _database_error_chain(error):
+    pending = [error]
+    seen = set()
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        yield current
+        pending.extend((current.__cause__, current.__context__))
+
+
+def _sqlite_error_code(error):
+    code = getattr(error, 'sqlite_errorcode', None)
+    if isinstance(code, int):
+        return code & 0xFF
+    return None
+
+
+def _sqlite_extended_error_code(error):
+    code = getattr(error, 'sqlite_errorcode', None)
+    return code if isinstance(code, int) else None
+
+
+def _mysql_error_code(error):
+    code = getattr(error, 'errno', None)
+    if isinstance(code, int):
+        return code
+    if error.args and isinstance(error.args[0], int):
+        return error.args[0]
+    return None
+
+
+def _is_retryable_operational_error(error):
+    for database_error in _database_error_chain(error):
+        if _sqlite_error_code(database_error) in SQLITE_RETRYABLE_ERROR_CODES:
+            return True
+        sqlstate = getattr(database_error, 'sqlstate', None) or getattr(
+            database_error,
+            'pgcode',
+            None,
+        )
+        if sqlstate in POSTGRES_RETRYABLE_SQLSTATES:
+            return True
+        if _mysql_error_code(database_error) in MYSQL_RETRYABLE_ERROR_CODES:
+            return True
+    return False
+
+
+def _is_current_model_unique_constraint_error(error):
+    for database_error in _database_error_chain(error):
+        diagnostic = getattr(database_error, 'diag', None)
+        constraint_name = getattr(
+            diagnostic,
+            'constraint_name',
+            getattr(database_error, 'constraint_name', None),
+        )
+        if constraint_name == CURRENT_MODEL_UNIQUE_CONSTRAINT:
+            return True
+        if (
+            _sqlite_extended_error_code(database_error)
+            == sqlite3.SQLITE_CONSTRAINT_UNIQUE
+            and database_error.args == (SQLITE_CURRENT_MODEL_UNIQUE_ERROR,)
+        ):
+            return True
+    return False
 
 
 def _set_current_model_once(config_pk):
@@ -56,6 +133,15 @@ def set_current_model(config):
         try:
             current_config = _set_current_model_once(config.pk)
         except (IntegrityError, OperationalError) as exc:
+            is_retryable = (
+                isinstance(exc, OperationalError)
+                and _is_retryable_operational_error(exc)
+            ) or (
+                isinstance(exc, IntegrityError)
+                and _is_current_model_unique_constraint_error(exc)
+            )
+            if not is_retryable:
+                raise
             if attempt == CURRENT_MODEL_RETRY_LIMIT - 1:
                 raise ValueError(CURRENT_MODEL_CONFLICT_MESSAGE) from exc
         else:
