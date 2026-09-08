@@ -236,3 +236,67 @@ test('retries a timeout while the same test case remains active', async () => {
     { role: 'assistant', content: '可以补充边界值。', contextFields: ['steps'] },
   ])
 })
+
+test('synchronously invalidates an old retry when case 42 closes and reopens in the same tick', async () => {
+  const activeTestCaseId = ref(42)
+  let requestCount = 0
+  const chat = useAiChatConversation({
+    activeTestCaseId,
+    ask: async () => {
+      requestCount += 1
+      throw { response: { data: { code: 'ai_provider_timeout' } } }
+    },
+  })
+  chat.draft.value = '同 tick 重开后不应重试旧请求'
+
+  assert.equal(await chat.sendMessage({ testCaseId: 42, contextFields: ['steps'] }), false)
+  activeTestCaseId.value = null
+  activeTestCaseId.value = 42
+
+  assert.equal(chat.canRetry.value, false)
+  assert.equal(chat.lastError.value, '')
+  assert.deepEqual(chat.messages.value, [])
+  assert.equal(await chat.retryLastMessage({ testCaseId: 42 }), false)
+  assert.equal(requestCount, 1)
+})
+
+test('synchronously drops old pending outcomes when case 42 closes and reopens in the same tick', async () => {
+  const successfulContext = ref(42)
+  let resolveAnswer
+  const successfulChat = useAiChatConversation({
+    activeTestCaseId: successfulContext,
+    ask: () => new Promise((resolve) => {
+      resolveAnswer = resolve
+    }),
+  })
+  successfulChat.draft.value = '旧回答不应跨过同步边界'
+  const pendingAnswer = successfulChat.sendMessage({ testCaseId: 42, contextFields: ['steps'] })
+
+  successfulContext.value = null
+  successfulContext.value = 42
+  resolveAnswer({ answer: '旧回答', context_fields: ['steps'] })
+
+  assert.equal(await pendingAnswer, false)
+  assert.deepEqual(successfulChat.messages.value, [])
+  assert.equal(successfulChat.lastError.value, '')
+
+  const failingContext = ref(42)
+  let rejectAnswer
+  const failingChat = useAiChatConversation({
+    activeTestCaseId: failingContext,
+    ask: () => new Promise((resolve, reject) => {
+      rejectAnswer = reject
+    }),
+  })
+  failingChat.draft.value = '旧错误不应跨过同步边界'
+  const pendingError = failingChat.sendMessage({ testCaseId: 42, contextFields: ['expected'] })
+
+  failingContext.value = null
+  failingContext.value = 42
+  rejectAnswer({ response: { data: { code: 'ai_provider_timeout' } } })
+
+  assert.equal(await pendingError, false)
+  assert.deepEqual(failingChat.messages.value, [])
+  assert.equal(failingChat.lastError.value, '')
+  assert.equal(failingChat.canRetry.value, false)
+})

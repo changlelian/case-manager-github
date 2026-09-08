@@ -53,7 +53,7 @@ export const useAiChatConversation = ({ ask, activeTestCaseId }) => {
       if (normalizeTestCaseId(nextTestCaseId) !== normalizeTestCaseId(previousTestCaseId)) {
         invalidateContext()
       }
-    })
+    }, { flush: 'sync' })
   }
 
   const openChat = () => {
