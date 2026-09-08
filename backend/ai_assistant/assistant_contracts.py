@@ -31,7 +31,7 @@ class StrictFieldsSerializer(serializers.Serializer):
             unexpected = set(data) - set(self.fields)
             if unexpected:
                 raise serializers.ValidationError(
-                    self.unexpected_fields_error_message
+                    {'non_field_errors': [self.unexpected_fields_error_message]}
                 )
         return super().to_internal_value(data)
 
@@ -56,7 +56,7 @@ class AiAssistantQueryRequestSerializer(StrictFieldsSerializer):
         unexpected = set(self.initial_data) - set(self.fields)
         if unexpected:
             raise serializers.ValidationError(
-                self.unexpected_fields_error_message
+                {'non_field_errors': [self.unexpected_fields_error_message]}
             )
         return attrs
 

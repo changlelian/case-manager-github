@@ -6,7 +6,7 @@ from cryptography.fernet import Fernet
 from django.core.exceptions import ImproperlyConfigured
 from django.db import IntegrityError, OperationalError, transaction
 from django.test import TestCase, override_settings
-from rest_framework import status
+from rest_framework import serializers, status
 from rest_framework.test import APIClient
 
 from accounts.models import User
@@ -18,6 +18,7 @@ from .assistant_contracts import (
     AiAssistantQueryRequestSerializer,
     AiAssistantQueryResponseSerializer,
     AiAssistantSourceSerializer,
+    AiAssistantToolCallSerializer,
     AiAssistantToolPlanSerializer,
 )
 from .models import AiModelConfig
@@ -40,6 +41,58 @@ def current_model_unique_constraint_error():
 
 
 class AiAssistantContractTests(TestCase):
+    def test_unknown_fields_return_readable_serializer_errors(self):
+        cases = (
+            (
+                AiAssistantQueryRequestSerializer,
+                {'question': '查询', 'page_text': '不得传递的页面正文'},
+            ),
+            (
+                AiAssistantFocusSerializer,
+                {
+                    'kind': 'test_case',
+                    'id': 1,
+                    'page_text': '不得传递的页面正文',
+                },
+            ),
+            (
+                AiAssistantToolCallSerializer,
+                {
+                    'tool': 'search_test_cases',
+                    'arguments': {},
+                    'page_text': '不得传递的页面正文',
+                },
+            ),
+            (
+                AiAssistantSourceSerializer,
+                {
+                    'kind': 'test_case',
+                    'id': 1,
+                    'label': '登录测试',
+                    'page_text': '不得传递的页面正文',
+                },
+            ),
+            (
+                AiAssistantQueryResponseSerializer,
+                {
+                    'answer': '回答',
+                    'basis': '依据',
+                    'sources': [],
+                    'page_text': '不得传递的页面正文',
+                },
+            ),
+        )
+
+        for serializer_class, payload in cases:
+            with self.subTest(serializer_class=serializer_class.__name__):
+                serializer = serializer_class(data=payload)
+
+                self.assertFalse(serializer.is_valid())
+                self.assertIsInstance(serializer.errors, dict)
+                self.assertIn('non_field_errors', serializer.errors)
+                with self.assertRaises(serializers.ValidationError):
+                    serializer_class(data=payload).is_valid(raise_exception=True)
+
     def test_assistant_request_rejects_page_body_and_accepts_optional_test_case_focus(self):
         serializer = AiAssistantQueryRequestSerializer(data={
             'question': 'V2 有多少失败执行？',
