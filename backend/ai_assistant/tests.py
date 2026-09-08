@@ -306,6 +306,63 @@ class AiModelConfigApiTests(TestCase):
         self.assertEqual(config.name, 'Renamed model')
         self.assertEqual(decrypt_api_key(config.api_key_encrypted), 'secret-token')
 
+    def test_reusing_the_same_base_url_does_not_require_an_api_key(self):
+        config = self.create_model('Existing model')
+
+        response = self.admin_client.patch(
+            self.detail_url(config),
+            {'base_url': 'https://api.example.com/v1'},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.data['api_key_configured'])
+
+    def test_changing_base_url_requires_a_non_empty_api_key(self):
+        for index, payload in enumerate((
+            {'base_url': 'https://new-api.example.com/v1'},
+            {'base_url': 'https://new-api.example.com/v1', 'api_key': ''},
+        )):
+            with self.subTest(payload=payload):
+                config = self.create_model(f'Existing model {index}')
+                response = self.admin_client.patch(
+                    self.detail_url(config),
+                    payload,
+                    format='json',
+                )
+
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn('api_key', response.data)
+                config.refresh_from_db()
+                self.assertEqual(config.endpoint, 'https://api.example.com/v1')
+                self.assertEqual(
+                    decrypt_api_key(config.api_key_encrypted),
+                    'secret-token',
+                )
+
+    def test_changing_base_url_with_a_new_api_key_replaces_the_encrypted_key(self):
+        config = self.create_model('Existing model')
+
+        response = self.admin_client.patch(
+            self.detail_url(config),
+            {
+                'base_url': 'https://new-api.example.com/v1',
+                'api_key': 'new-secret-token',
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['base_url'], 'https://new-api.example.com/v1')
+        self.assertTrue(response.data['api_key_configured'])
+        self.assertNotIn('api_key', response.data)
+        self.assertNotIn('api_key_encrypted', response.data)
+        config.refresh_from_db()
+        self.assertEqual(
+            decrypt_api_key(config.api_key_encrypted),
+            'new-secret-token',
+        )
+
     def test_setting_current_model_keeps_exactly_one_current_model(self):
         first = self.create_model('First')
         second = self.create_model('Second')

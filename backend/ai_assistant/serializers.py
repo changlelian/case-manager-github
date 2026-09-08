@@ -90,6 +90,19 @@ class AiModelConfigSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError('API key is required.')
         return None
 
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        if (
+            self.instance is not None
+            and 'endpoint' in attrs
+            and attrs['endpoint'] != self.instance.endpoint
+            and not attrs.get('api_key')
+        ):
+            raise serializers.ValidationError({
+                'api_key': 'A new API key is required when changing the base URL.',
+            })
+        return attrs
+
     def create(self, validated_data):
         api_key = validated_data.pop('api_key')
         return AiModelConfig.objects.create(
@@ -101,6 +114,14 @@ class AiModelConfigSerializer(serializers.ModelSerializer):
         api_key = validated_data.pop('api_key', None)
         with transaction.atomic():
             instance = AiModelConfig.objects.select_for_update().get(pk=instance.pk)
+            if (
+                'endpoint' in validated_data
+                and validated_data['endpoint'] != instance.endpoint
+                and not api_key
+            ):
+                raise serializers.ValidationError({
+                    'api_key': 'A new API key is required when changing the base URL.',
+                })
             update_fields = list(validated_data)
             for field, value in validated_data.items():
                 setattr(instance, field, value)
