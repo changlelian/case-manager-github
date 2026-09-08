@@ -1,6 +1,6 @@
 import api from './index'
 
-export const getAiModels = () => api.get('ai/models/')
+export const getAiModels = (params = {}) => api.get('ai/models/', { params })
 
 export const getAiModel = id => api.get(`ai/models/${id}/`)
 

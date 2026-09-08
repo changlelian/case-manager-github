@@ -11,13 +11,39 @@ const readSource = relativePath => fs.readFileSync(path.join(frontendDirectory, 
 test('AI model API client targets the model management collection and current action', () => {
   const source = readSource('src/api/aiModels.js')
 
-  assert.match(source, /api\.get\('ai\/models\/'/)
+  assert.match(source, /api\.get\('ai\/models\/', \{ params \}\)/)
   assert.match(source, /api\.get\(`ai\/models\/\$\{id\}\//)
   assert.match(source, /api\.post\('ai\/models\/'/)
   assert.match(source, /api\.patch\(`ai\/models\/\$\{id\}\//)
   assert.match(source, /api\.delete\(`ai\/models\/\$\{id\}\//)
   assert.match(source, /api\.post\(`ai\/models\/\$\{id\}\/set-current\/`\)/)
   assert.doesNotMatch(source, /localStorage\.setItem\([^\n]*api_key/)
+})
+
+test('model pagination reads paginated responses and preserves array-response compatibility', async () => {
+  const { normalizeAiModelPage } = await import('../src/composables/aiModelPagination.js')
+
+  assert.deepEqual(normalizeAiModelPage({
+    count: 41,
+    next: 'http://example.test/api/ai/models/?page=2',
+    previous: null,
+    results: [{ id: 1 }],
+  }), {
+    items: [{ id: 1 }],
+    total: 41,
+  })
+  assert.deepEqual(normalizeAiModelPage([{ id: 1 }, { id: 2 }]), {
+    items: [{ id: 1 }, { id: 2 }],
+    total: 2,
+  })
+})
+
+test('model pagination returns to the last valid page after a deletion', async () => {
+  const { getPageAfterAiModelDeletion } = await import('../src/composables/aiModelPagination.js')
+
+  assert.equal(getPageAfterAiModelDeletion({ currentPage: 3, pageSize: 20, total: 41 }), 2)
+  assert.equal(getPageAfterAiModelDeletion({ currentPage: 2, pageSize: 20, total: 40 }), 2)
+  assert.equal(getPageAfterAiModelDeletion({ currentPage: 1, pageSize: 20, total: 1 }), 1)
 })
 
 test('AI model management routes and navigation are administrator-only', () => {
@@ -35,11 +61,24 @@ test('model list renders only API records and protects disabled current-model ac
   const source = readSource('src/views/system/AiModelList.vue')
 
   assert.match(source, /getAiModels\(/)
-  assert.match(source, /modelConfigs\.value = Array\.isArray\(response\) \? response : \(response\.results \|\| \[\]\)/)
+  assert.match(source, /const page = normalizeAiModelPage\(response\)/)
+  assert.match(source, /modelConfigs\.value = page\.items/)
   assert.doesNotMatch(source, /modelConfigs\s*=\s*ref\(\s*\[\s*\{/)
   assert.match(source, /:disabled="!scope\.row\.is_enabled"/)
   assert.match(source, /setCurrentAiModel\(row\.id\)/)
   assert.match(source, /deleteAiModel\(row\.id\)/)
+})
+
+test('model list submits its current page and presents page controls', () => {
+  const source = readSource('src/views/system/AiModelList.vue')
+
+  assert.match(source, /getAiModels\(\{ page: currentPage\.value, page_size: pageSize\.value \}\)/)
+  assert.match(source, /const total = ref\(0\)/)
+  assert.match(source, /<el-pagination/)
+  assert.match(source, /:total="total"/)
+  assert.match(source, /@size-change="handleSizeChange"/)
+  assert.match(source, /@current-change="handlePageChange"/)
+  assert.match(source, /getPageAfterAiModelDeletion/)
 })
 
 test('model form never pre-fills API keys and requires them for new configurations', () => {

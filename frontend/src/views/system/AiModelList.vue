@@ -67,6 +67,18 @@
           </template>
         </el-table-column>
       </el-table>
+
+      <div v-if="total > 0" class="pagination-container">
+        <el-pagination
+          v-model:current-page="currentPage"
+          v-model:page-size="pageSize"
+          :page-sizes="pageSizes"
+          layout="total, sizes, prev, pager, next, jumper"
+          :total="total"
+          @size-change="handleSizeChange"
+          @current-change="handlePageChange"
+        />
+      </div>
     </el-card>
   </div>
 </template>
@@ -77,11 +89,16 @@ import { useRouter } from 'vue-router'
 import { Plus, Refresh } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { deleteAiModel, getAiModels, setCurrentAiModel } from '@/api/aiModels'
+import { getPageAfterAiModelDeletion, normalizeAiModelPage } from '@/composables/aiModelPagination'
 
 const router = useRouter()
 const loading = ref(false)
 const modelConfigs = ref([])
 const errorMessage = ref('')
+const currentPage = ref(1)
+const pageSize = ref(20)
+const total = ref(0)
+const pageSizes = [20, 50, 100]
 
 const readErrorMessage = (error, fallback) => {
   const responseData = error?.response?.data
@@ -95,14 +112,28 @@ const fetchModelConfigs = async () => {
   loading.value = true
   errorMessage.value = ''
   try {
-    const response = await getAiModels()
-    modelConfigs.value = Array.isArray(response) ? response : (response.results || [])
+    const response = await getAiModels({ page: currentPage.value, page_size: pageSize.value })
+    const page = normalizeAiModelPage(response)
+    modelConfigs.value = page.items
+    total.value = page.total
   } catch (error) {
     errorMessage.value = readErrorMessage(error, '获取模型配置失败，请稍后重试。')
     modelConfigs.value = []
+    total.value = 0
   } finally {
     loading.value = false
   }
+}
+
+const handleSizeChange = size => {
+  pageSize.value = size
+  currentPage.value = 1
+  fetchModelConfigs()
+}
+
+const handlePageChange = page => {
+  currentPage.value = page
+  fetchModelConfigs()
 }
 
 const goToCreate = () => router.push({ name: 'AiModelCreate' })
@@ -130,6 +161,11 @@ const handleDelete = async row => {
     )
     await deleteAiModel(row.id)
     ElMessage.success('模型配置已删除')
+    currentPage.value = getPageAfterAiModelDeletion({
+      currentPage: currentPage.value,
+      pageSize: pageSize.value,
+      total: total.value,
+    })
     await fetchModelConfigs()
   } catch (error) {
     if (error === 'cancel' || error === 'close') return
@@ -189,6 +225,12 @@ onMounted(fetchModelConfigs)
 
 .model-card :deep(.el-table__row) {
   cursor: pointer;
+}
+
+.pagination-container {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 20px;
 }
 
 .muted {
