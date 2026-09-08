@@ -1,15 +1,11 @@
 import { ref } from 'vue'
-
-const normalizePositiveId = (value) => {
-  const id = Number(value)
-  return Number.isInteger(id) && id > 0 ? id : null
-}
+import { normalizeAiAssistantId } from './aiAssistantIdentifiers.js'
 
 const activeFocus = ref(null)
 
 export const useAiAssistantFocus = () => {
   const setTestCaseFocus = (testCaseId) => {
-    const id = normalizePositiveId(testCaseId)
+    const id = normalizeAiAssistantId(testCaseId)
     activeFocus.value = id ? { kind: 'test_case', id } : null
   }
 

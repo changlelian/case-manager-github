@@ -7,6 +7,7 @@ import { ref } from 'vue'
 import { useAiAssistantConversation } from '../src/composables/useAiAssistantConversation.js'
 import { useAiAssistantFocus } from '../src/composables/useAiAssistantFocus.js'
 import { getSourceRoute } from '../src/composables/aiAssistantSources.js'
+import { createAiAssistantClient } from '../src/api/aiAssistant.js'
 
 const apiPath = fileURLToPath(new URL('../src/api/aiAssistant.js', import.meta.url))
 
@@ -18,8 +19,30 @@ test('normalizes the singleton test case focus without accepting arbitrary conte
   firstConsumer.setTestCaseFocus('42')
   assert.deepEqual(secondConsumer.activeFocus.value, { kind: 'test_case', id: 42 })
 
-  secondConsumer.setTestCaseFocus('not-an-id')
-  assert.equal(firstConsumer.activeFocus.value, null)
+  for (const invalidId of [true, false, 1.5, ' ', '-1', '1.0', '1e2', {}]) {
+    secondConsumer.setTestCaseFocus(invalidId)
+    assert.equal(firstConsumer.activeFocus.value, null)
+  }
+})
+
+test('AI assistant client sends only a strictly normalized focus', async () => {
+  const calls = []
+  const ask = createAiAssistantClient((...args) => {
+    calls.push(args)
+    return Promise.resolve({ answer: 'ok' })
+  })
+
+  await ask({ question: '布尔值焦点不能发送', focus: { kind: 'test_case', id: true } })
+  await ask({ question: '纯数字字符串可以发送', focus: { kind: 'test_case', id: '42' } })
+
+  assert.deepEqual(calls, [
+    ['ai/assistant/query/', { question: '布尔值焦点不能发送' }, { timeout: 125000 }],
+    [
+      'ai/assistant/query/',
+      { question: '纯数字字符串可以发送', focus: { kind: 'test_case', id: 42 } },
+      { timeout: 125000 },
+    ],
+  ])
 })
 
 test('submits a global question with exactly the question field', async () => {
@@ -67,6 +90,31 @@ test('includes only a valid active focus and stores answer basis and sources', a
       sources: [{ kind: 'execution', id: 42, label: '用例 #42 执行状态' }],
     },
   ])
+})
+
+test('conversation ignores a boolean focus and boolean source identifier', async () => {
+  let requestPayload
+  const chat = useAiAssistantConversation({
+    activeFocus: ref({ kind: 'test_case', id: true }),
+    ask: async (payload) => {
+      requestPayload = payload
+      return {
+        answer: '全局回答。',
+        basis: '全局统计',
+        sources: [{ kind: 'test_case', id: true, label: '无效来源' }],
+      }
+    },
+  })
+  chat.draft.value = '布尔焦点不会变成用例 #1 吗？'
+
+  assert.equal(await chat.sendMessage(), true)
+  assert.deepEqual(requestPayload, { question: '布尔焦点不会变成用例 #1 吗？' })
+  assert.deepEqual(chat.messages.value.at(-1), {
+    role: 'assistant',
+    content: '全局回答。',
+    basis: '全局统计',
+    sources: [],
+  })
 })
 
 test('does not submit blank questions and keeps a single request pending', async () => {
@@ -253,12 +301,16 @@ test('maps only known source records to permission-safe application routes', () 
   })
   assert.equal(getSourceRoute({ kind: 'unknown', id: 2 }, 'admin'), null)
   assert.equal(getSourceRoute({ kind: 'test_case', id: 0 }, 'admin'), null)
+  assert.equal(getSourceRoute({ kind: 'test_case', id: true }, 'admin'), null)
+  assert.deepEqual(getSourceRoute({ kind: 'test_case', id: '42' }, 'admin'), {
+    name: 'TestCaseDetail', params: { id: 42 },
+  })
 })
 
 test('AI assistant client uses only the global endpoint and whitelisted request fields', async () => {
   const source = await readFile(apiPath, 'utf8')
 
-  assert.match(source, /api\.post\(\s*['"]ai\/assistant\/query\/['"]\s*,\s*payload\s*,\s*\{\s*timeout:\s*125000\s*}\s*\)/)
+  assert.match(source, /return post\(\s*['"]ai\/assistant\/query\/['"]\s*,\s*payload\s*,\s*\{\s*timeout:\s*125000\s*}\s*\)/)
   assert.match(source, /const normalizeFocus = \(focus\) =>/)
   assert.match(source, /const payload = normalizedFocus \? \{ question, focus: normalizedFocus \} : \{ question \}/)
   assert.doesNotMatch(source, /test_case_id|context_fields|page_text|pageText|document\.body|innerText/)

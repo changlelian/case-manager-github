@@ -1,12 +1,9 @@
-const normalizePositiveId = (value) => {
-  const id = Number(value)
-  return Number.isInteger(id) && id > 0 ? id : null
-}
+import { normalizeAiAssistantId } from './aiAssistantIdentifiers.js'
 
 const isAdmin = (role) => role === 'admin'
 
 export const getSourceRoute = (source, role) => {
-  const id = normalizePositiveId(source?.id)
+  const id = normalizeAiAssistantId(source?.id)
   if (!id) {
     return null
   }

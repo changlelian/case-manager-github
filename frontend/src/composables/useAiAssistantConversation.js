@@ -1,5 +1,6 @@
 import { computed, ref, watch } from 'vue'
 
+import { normalizeAiAssistantId } from './aiAssistantIdentifiers.js'
 import { useAiAssistantFocus } from './useAiAssistantFocus.js'
 
 const safeErrorMessages = {
@@ -9,13 +10,8 @@ const safeErrorMessages = {
   ai_query_needs_clarification: '请补充查询范围或条件后再试',
 }
 
-const normalizePositiveId = (value) => {
-  const id = Number(value)
-  return Number.isInteger(id) && id > 0 ? id : null
-}
-
 const normalizeFocus = (focus) => {
-  const id = focus?.kind === 'test_case' ? normalizePositiveId(focus.id) : null
+  const id = focus?.kind === 'test_case' ? normalizeAiAssistantId(focus.id) : null
   return id ? { kind: 'test_case', id } : null
 }
 
@@ -24,7 +20,7 @@ const sameFocus = (left, right) => left?.kind === right?.kind && left?.id === ri
 const normalizeSources = (sources) => Array.isArray(sources)
   ? sources
     .map((source) => {
-      const id = normalizePositiveId(source?.id)
+      const id = normalizeAiAssistantId(source?.id)
       const label = typeof source?.label === 'string' ? source.label.trim() : ''
       return id && label && typeof source?.kind === 'string'
         ? { kind: source.kind, id, label }
