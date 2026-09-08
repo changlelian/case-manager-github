@@ -17,6 +17,8 @@ test('uses the real read-only chat client and retains keyboard and no-context gu
   assert.match(source, /AI 服务尚未配置/)
   assert.match(source, /前往模型管理/)
   assert.match(source, /router\.push\('\/settings\/ai-models'\)/)
+  assert.match(source, /retryLastMessage\(\{\s*testCaseId:\s*activeTestCaseId\.value\s*\}\)/)
+  assert.match(source, /useAiChatConversation\(\{\s*ask:\s*askAiChat,\s*activeTestCaseId\s*\}\)/)
   assert.match(source, /event\.isComposing/)
   assert.match(source, /event\.key !== 'Enter'/)
   assert.match(source, /event\.key === 'Escape'/)

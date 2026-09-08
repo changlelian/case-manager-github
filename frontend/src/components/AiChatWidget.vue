@@ -110,6 +110,7 @@ import { askAiChat } from '@/api/aiChat'
 import { useAiChatConversation } from '@/composables/useAiChatConversation'
 import { useAiTestCaseContext } from '@/composables/useAiTestCaseContext'
 
+const { activeTestCaseId } = useAiTestCaseContext()
 const {
   isOpen,
   draft,
@@ -122,8 +123,7 @@ const {
   closeChat,
   sendMessage,
   retryLastMessage,
-} = useAiChatConversation({ ask: askAiChat })
-const { activeTestCaseId } = useAiTestCaseContext()
+} = useAiChatConversation({ ask: askAiChat, activeTestCaseId })
 const router = useRouter()
 const inputRef = ref(null)
 const messagesRef = ref(null)
@@ -172,7 +172,7 @@ const handleSend = async () => {
 }
 
 const handleRetry = async () => {
-  const retrying = retryLastMessage()
+  const retrying = retryLastMessage({ testCaseId: activeTestCaseId.value })
   await scrollMessagesToBottom()
   return retrying
 }
@@ -218,7 +218,7 @@ watch(activeTestCaseId, (testCaseId) => {
 }, { immediate: true })
 
 watch(isReplying, (replying, wasReplying) => {
-  if (wasReplying && !replying) {
+  if (wasReplying && !replying && hasContext.value) {
     scrollMessagesToBottom()
     focusInput()
   }

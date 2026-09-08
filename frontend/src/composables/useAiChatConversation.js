@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 const safeErrorMessages = {
   ai_model_not_configured: 'AI 服务尚未配置',
@@ -11,9 +11,12 @@ const getErrorCode = (error) => error?.response?.data?.code || error?.code || ''
 const getSafeErrorMessage = (errorCode) => safeErrorMessages[errorCode]
   || '暂时无法完成本次问答，请稍后重试'
 
-const hasExistingTestCase = (testCaseId) => Number.isInteger(Number(testCaseId)) && Number(testCaseId) > 0
+const normalizeTestCaseId = (testCaseId) => {
+  const normalizedId = Number(testCaseId)
+  return Number.isInteger(normalizedId) && normalizedId > 0 ? normalizedId : null
+}
 
-export const useAiChatConversation = ({ ask }) => {
+export const useAiChatConversation = ({ ask, activeTestCaseId }) => {
   const isOpen = ref(false)
   const draft = ref('')
   const messages = ref([])
@@ -21,7 +24,37 @@ export const useAiChatConversation = ({ ask }) => {
   const lastError = ref('')
   const lastErrorCode = ref('')
   const lastRequest = ref(null)
-  const canRetry = computed(() => Boolean(lastRequest.value && lastError.value) && !isReplying.value)
+  let contextVersion = 0
+
+  const getActiveTestCaseId = () => normalizeTestCaseId(activeTestCaseId?.value)
+  const matchesActiveContext = (testCaseId) => !activeTestCaseId
+    || getActiveTestCaseId() === normalizeTestCaseId(testCaseId)
+  const isCurrentRequest = (request) => request.contextVersion === contextVersion
+    && matchesActiveContext(request.testCaseId)
+  const canRetry = computed(() => Boolean(
+    lastRequest.value
+    && lastError.value
+    && isCurrentRequest(lastRequest.value)
+    && !isReplying.value,
+  ))
+
+  const invalidateContext = () => {
+    contextVersion += 1
+    draft.value = ''
+    messages.value = []
+    isReplying.value = false
+    lastRequest.value = null
+    lastError.value = ''
+    lastErrorCode.value = ''
+  }
+
+  if (activeTestCaseId) {
+    watch(activeTestCaseId, (nextTestCaseId, previousTestCaseId) => {
+      if (normalizeTestCaseId(nextTestCaseId) !== normalizeTestCaseId(previousTestCaseId)) {
+        invalidateContext()
+      }
+    })
+  }
 
   const openChat = () => {
     isOpen.value = true
@@ -41,15 +74,19 @@ export const useAiChatConversation = ({ ask }) => {
     lastErrorCode.value = ''
 
     if (addUserMessage) {
-      messages.value.push({ role: 'user', content: request.question })
+      messages.value.push({ role: 'user', content: request.payload.question })
     }
 
     try {
-      const response = await ask(request)
+      const response = await ask(request.payload)
       const answer = typeof response?.answer === 'string' ? response.answer.trim() : ''
 
       if (!answer) {
         throw new Error('AI returned an empty answer')
+      }
+
+      if (!isCurrentRequest(request)) {
+        return false
       }
 
       messages.value.push({
@@ -60,26 +97,38 @@ export const useAiChatConversation = ({ ask }) => {
       lastRequest.value = null
       return true
     } catch (error) {
+      if (!isCurrentRequest(request)) {
+        return false
+      }
+
       const errorCode = getErrorCode(error)
       lastErrorCode.value = errorCode
       lastError.value = getSafeErrorMessage(errorCode)
       return false
     } finally {
-      isReplying.value = false
+      if (isCurrentRequest(request)) {
+        isReplying.value = false
+      }
     }
   }
 
   const sendMessage = async ({ testCaseId, contextFields }) => {
     const question = draft.value.trim()
 
-    if (!question || !hasExistingTestCase(testCaseId) || isReplying.value) {
+    const normalizedTestCaseId = normalizeTestCaseId(testCaseId)
+
+    if (!question || !normalizedTestCaseId || !matchesActiveContext(normalizedTestCaseId) || isReplying.value) {
       return false
     }
 
     const request = {
-      test_case_id: Number(testCaseId),
-      question,
-      context_fields: Array.isArray(contextFields) ? [...contextFields] : [],
+      payload: {
+        test_case_id: normalizedTestCaseId,
+        question,
+        context_fields: Array.isArray(contextFields) ? [...contextFields] : [],
+      },
+      testCaseId: normalizedTestCaseId,
+      contextVersion,
     }
 
     draft.value = ''
@@ -87,12 +136,21 @@ export const useAiChatConversation = ({ ask }) => {
     return submitRequest(request, true)
   }
 
-  const retryLastMessage = () => {
-    if (!canRetry.value) {
+  const retryLastMessage = ({ testCaseId } = {}) => {
+    const normalizedTestCaseId = normalizeTestCaseId(testCaseId)
+    const request = lastRequest.value
+
+    if (
+      !canRetry.value
+      || !request
+      || !normalizedTestCaseId
+      || normalizedTestCaseId !== request.testCaseId
+      || !matchesActiveContext(normalizedTestCaseId)
+    ) {
       return Promise.resolve(false)
     }
 
-    return submitRequest(lastRequest.value, false)
+    return submitRequest(request, false)
   }
 
   return {

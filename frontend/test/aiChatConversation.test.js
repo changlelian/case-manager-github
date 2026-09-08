@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { nextTick, ref } from 'vue'
 
 import { useAiChatConversation } from '../src/composables/useAiChatConversation.js'
 import { useAiTestCaseContext } from '../src/composables/useAiTestCaseContext.js'
@@ -123,4 +124,115 @@ test('maps timeout and permission failures to safe messages without exposing ser
   assert.equal(await forbiddenChat.sendMessage({ testCaseId: 7, contextFields: ['steps'] }), false)
   assert.equal(forbiddenChat.lastError.value, '暂时无法完成本次问答，请稍后重试')
   assert.doesNotMatch(forbiddenChat.lastError.value, /secret/i)
+})
+
+test('invalidates a timeout retry when the active test case is closed', async () => {
+  const activeTestCaseId = ref(42)
+  let requestCount = 0
+  const chat = useAiChatConversation({
+    activeTestCaseId,
+    ask: async () => {
+      requestCount += 1
+      throw { response: { data: { code: 'ai_provider_timeout' } } }
+    },
+  })
+  chat.draft.value = '检查超时重试'
+
+  assert.equal(await chat.sendMessage({ testCaseId: 42, contextFields: ['steps'] }), false)
+  assert.equal(chat.canRetry.value, true)
+
+  activeTestCaseId.value = null
+  await nextTick()
+
+  assert.equal(chat.canRetry.value, false)
+  assert.equal(chat.lastError.value, '')
+  assert.equal(await chat.retryLastMessage({ testCaseId: null }), false)
+  assert.equal(requestCount, 1)
+})
+
+test('does not retry a case 42 request after the active test case changes to case 99', async () => {
+  const activeTestCaseId = ref(42)
+  const submittedCaseIds = []
+  const chat = useAiChatConversation({
+    activeTestCaseId,
+    ask: async (payload) => {
+      submittedCaseIds.push(payload.test_case_id)
+      throw { response: { data: { code: 'ai_provider_timeout' } } }
+    },
+  })
+  chat.draft.value = '检查旧用例'
+
+  assert.equal(await chat.sendMessage({ testCaseId: 42, contextFields: ['steps'] }), false)
+  activeTestCaseId.value = 99
+  await nextTick()
+
+  assert.equal(await chat.retryLastMessage({ testCaseId: 99 }), false)
+  assert.deepEqual(submittedCaseIds, [42])
+  assert.equal(chat.messages.value.length, 0)
+})
+
+test('drops an old pending answer or error after its context is cleared', async () => {
+  const activeTestCaseId = ref(42)
+  let resolveAnswer
+  const successfulChat = useAiChatConversation({
+    activeTestCaseId,
+    ask: () => new Promise((resolve) => {
+      resolveAnswer = resolve
+    }),
+  })
+  successfulChat.draft.value = '等待旧用例回答'
+  const pendingAnswer = successfulChat.sendMessage({ testCaseId: 42, contextFields: ['steps'] })
+
+  activeTestCaseId.value = null
+  await nextTick()
+  resolveAnswer({ answer: '这是旧用例的回答', context_fields: ['steps'] })
+
+  assert.equal(await pendingAnswer, false)
+  assert.equal(successfulChat.isReplying.value, false)
+  assert.deepEqual(successfulChat.messages.value, [])
+  assert.equal(successfulChat.lastError.value, '')
+
+  activeTestCaseId.value = 42
+  let rejectAnswer
+  const failingChat = useAiChatConversation({
+    activeTestCaseId,
+    ask: () => new Promise((resolve, reject) => {
+      rejectAnswer = reject
+    }),
+  })
+  failingChat.draft.value = '等待旧用例失败'
+  const pendingError = failingChat.sendMessage({ testCaseId: 42, contextFields: ['expected'] })
+
+  activeTestCaseId.value = 99
+  await nextTick()
+  rejectAnswer({ response: { data: { code: 'ai_provider_timeout' } } })
+
+  assert.equal(await pendingError, false)
+  assert.deepEqual(failingChat.messages.value, [])
+  assert.equal(failingChat.lastError.value, '')
+  assert.equal(failingChat.canRetry.value, false)
+})
+
+test('retries a timeout while the same test case remains active', async () => {
+  const activeTestCaseId = ref(42)
+  let requestCount = 0
+  const chat = useAiChatConversation({
+    activeTestCaseId,
+    ask: async () => {
+      requestCount += 1
+      if (requestCount === 1) {
+        throw { response: { data: { code: 'ai_provider_timeout' } } }
+      }
+      return { answer: '可以补充边界值。', context_fields: ['steps'] }
+    },
+  })
+  chat.draft.value = '请重试'
+
+  assert.equal(await chat.sendMessage({ testCaseId: 42, contextFields: ['steps'] }), false)
+  assert.equal(await chat.retryLastMessage({ testCaseId: 42 }), true)
+  assert.equal(requestCount, 2)
+  assert.deepEqual(chat.messages.value, [
+    { role: 'user', content: '请重试' },
+    { role: 'assistant', content: '可以补充边界值。', contextFields: ['steps'] },
+  ])
 })
