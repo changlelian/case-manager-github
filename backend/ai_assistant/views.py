@@ -7,12 +7,19 @@ from rest_framework.views import APIView
 
 from accounts.permissions import IsPasswordChangeDone
 
+from .assistant_contracts import (
+    AiAssistantQueryRequestSerializer,
+    AiAssistantQueryResponseSerializer,
+)
+from .assistant_service import (
+    AiAssistantClarificationError,
+    AssistantFocusNotFoundError,
+    answer_assistant_question,
+)
 from .models import AiModelConfig
-from .serializers import AiChatRequestSerializer, AiModelConfigSerializer
+from .serializers import AiModelConfigSerializer
 from .services import (
     AiChatServiceError,
-    TestCaseNotFoundError,
-    answer_test_case_question,
     set_current_model,
 )
 
@@ -59,22 +66,27 @@ class AiModelConfigViewSet(viewsets.ModelViewSet):
         return Response(self.get_serializer(config).data)
 
 
-class AiChatView(APIView):
+class AiAssistantQueryView(APIView):
     permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone]
 
     def post(self, request):
-        serializer = AiChatRequestSerializer(data=request.data)
+        serializer = AiAssistantQueryRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            answer, context_fields = answer_test_case_question(
+            payload = answer_assistant_question(
                 request.user,
                 **serializer.validated_data,
             )
-        except TestCaseNotFoundError as exc:
+        except AssistantFocusNotFoundError as exc:
             raise NotFound() from exc
+        except AiAssistantClarificationError as exc:
+            return Response(
+                {'code': exc.code, 'detail': exc.detail},
+                status=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            )
         except AiChatServiceError as exc:
             return Response(
                 {'code': exc.code, 'detail': exc.detail},
                 status=exc.status_code,
             )
-        return Response({'answer': answer, 'context_fields': context_fields})
+        return Response(AiAssistantQueryResponseSerializer(payload).data)

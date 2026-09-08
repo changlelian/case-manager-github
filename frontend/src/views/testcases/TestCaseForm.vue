@@ -278,13 +278,14 @@
 
     <div v-if="isExistingTestCase" class="ai-context-section">
       <div>
-        <div class="section-title">AI 问答上下文</div>
-        <p>开启后，右下角 AI 问答只能读取你在问答卡中选择的当前用例字段，不会修改或保存用例。</p>
+        <div class="section-title">AI 智能体焦点</div>
+        <p>开启后只传用例编号、AI 仍可做全局查询；不会读取用例正文，也不会修改或保存数据。</p>
       </div>
       <el-switch
-        v-model="aiContextEnabled"
-        active-text="引用当前用例"
-        @change="handleAiContextChange"
+        v-model="aiFocusEnabled"
+        active-text="以当前用例为焦点"
+        aria-label="以当前用例为 AI 焦点（仅传用例编号）"
+        @change="handleAiFocusChange"
       />
     </div>
 
@@ -310,8 +311,9 @@ import { getTestCase, createTestCase, updateTestCase, uploadAttachment, deleteAt
 import { getProjects } from '../../api/projects'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Upload, Document, Download, Delete } from '@element-plus/icons-vue'
+import { normalizeAiAssistantId } from '@/composables/aiAssistantIdentifiers'
 import { testCaseTypeOptions } from '@/composables/testCaseTypes'
-import { useAiTestCaseContext } from '@/composables/useAiTestCaseContext'
+import { useAiAssistantFocus } from '@/composables/useAiAssistantFocus'
 
 const props = defineProps({
   visible: {
@@ -362,8 +364,8 @@ const dialogTitle = computed(() => {
 const isViewMode = computed(() => props.mode === 'view')
 const isEdit = computed(() => props.mode === 'edit' && props.testCaseId)
 const isExistingTestCase = computed(() => Boolean(props.testCaseId) && (isEdit.value || isViewMode.value))
-const { setActiveTestCase, clearActiveTestCase } = useAiTestCaseContext()
-const aiContextEnabled = ref(false)
+const { activeFocus, setTestCaseFocus, clearFocus } = useAiAssistantFocus()
+const aiFocusEnabled = ref(false)
 
 const formRef = ref(null)
 const loading = ref(false)
@@ -415,18 +417,28 @@ const handleProjectChange = () => {
   form.version = null
 }
 
-const handleAiContextChange = (enabled) => {
+const activeFocusMatchesCurrentTestCase = () => {
+  const currentTestCaseId = normalizeAiAssistantId(props.testCaseId)
+  const focusedTestCaseId = activeFocus.value?.kind === 'test_case'
+    ? normalizeAiAssistantId(activeFocus.value?.id)
+    : null
+
+  return Boolean(isExistingTestCase.value && currentTestCaseId && focusedTestCaseId === currentTestCaseId)
+}
+
+const handleAiFocusChange = (enabled) => {
   if (enabled && isExistingTestCase.value) {
-    setActiveTestCase(props.testCaseId)
+    setTestCaseFocus(props.testCaseId)
+    aiFocusEnabled.value = activeFocusMatchesCurrentTestCase()
     return
   }
 
-  clearActiveTestCase()
+  clearFocus()
 }
 
-const clearAiContext = () => {
-  aiContextEnabled.value = false
-  clearActiveTestCase()
+const clearAiFocus = () => {
+  aiFocusEnabled.value = false
+  clearFocus()
 }
 
 const fetchLogs = async () => {
@@ -678,12 +690,12 @@ const switchToEditMode = () => {
 }
 
 const handleCancel = () => {
-  clearAiContext()
+  clearAiFocus()
   dialogVisible.value = false
 }
 
 const handleClose = () => {
-  clearAiContext()
+  clearAiFocus()
   resetForm()
   if (formRef.value) {
     formRef.value.resetFields()
@@ -695,19 +707,26 @@ watch(() => props.visible, (newVal) => {
   if (newVal) {
     loadData()
   } else {
-    clearAiContext()
+    clearAiFocus()
   }
 }, { immediate: true })
 
-watch(() => props.testCaseId, () => {
-  if (aiContextEnabled.value && isExistingTestCase.value) {
-    setActiveTestCase(props.testCaseId)
-  } else if (!isExistingTestCase.value) {
-    clearAiContext()
+watch(activeFocus, () => {
+  if (!activeFocusMatchesCurrentTestCase()) {
+    aiFocusEnabled.value = false
   }
-})
+}, { flush: 'sync' })
 
-onUnmounted(clearActiveTestCase)
+watch([() => props.testCaseId, () => props.mode], () => {
+  if (aiFocusEnabled.value && isExistingTestCase.value) {
+    setTestCaseFocus(props.testCaseId)
+    aiFocusEnabled.value = activeFocusMatchesCurrentTestCase()
+  } else if (!isExistingTestCase.value) {
+    clearAiFocus()
+  }
+}, { flush: 'sync' })
+
+onUnmounted(clearFocus)
 </script>
 
 <style scoped>

@@ -6,26 +6,49 @@ import test from 'node:test'
 const widgetPath = fileURLToPath(new URL('../src/components/AiChatWidget.vue', import.meta.url))
 const layoutPath = fileURLToPath(new URL('../src/components/Layout.vue', import.meta.url))
 
-test('renders an accessible launcher and a closable AI chat panel', () => {
+test('renders an accessible, always-on-top global AI assistant launcher and panel', () => {
   const source = readFileSync(widgetPath, 'utf8')
 
-  assert.match(source, /aria-label="打开 AI 问答"/)
-  assert.match(source, /aria-label="关闭 AI 问答"/)
+  assert.match(source, /v-if="!isOpen"/)
+  assert.match(source, /aria-label="打开 AI 智能体"/)
+  assert.match(source, /z-index:\s*3000/)
   assert.match(source, /v-if="isOpen"/)
-  assert.match(source, /@click="openChat"/)
-  assert.match(source, /@keydown="handleKeydown"/)
-  assert.match(source, /<el-input[\s\S]*?@keydown="handleKeydown"[\s\S]*?\/>/)
-  assert.match(source, /@click="handleSend"/)
-  assert.match(source, /AI 正在思考…/)
+  assert.match(source, />AI 智能体</)
+  assert.match(source, /aria-label="最小化 AI 智能体"/)
+  assert.match(source, /aria-label="关闭 AI 智能体"/)
+  assert.match(source, /z-index:\s*3001/)
+  assert.match(source, /@click="minimizeAndRestoreFocus"/)
   assert.match(source, /@click="closeAndRestoreFocus"/)
   assert.match(source, /window\.addEventListener\('keydown', handleKeydown\)/)
   assert.match(source, /window\.removeEventListener\('keydown', handleKeydown\)/)
+  assert.match(source, /event\.isComposing/)
+  assert.match(source, /event\.key !== 'Enter'/)
+  assert.match(source, /event\.key === 'Escape'/)
+  assert.match(source, /chat-panel-enter-active/)
+  assert.match(source, /@media \(max-width: 480px\)/)
 })
 
-test('mounts the shared AI chat widget in the protected layout', () => {
+test('uses only the global assistant contract and presents query sources safely', () => {
+  const source = readFileSync(widgetPath, 'utf8')
+
+  assert.match(source, /askAiAssistant/)
+  assert.match(source, /useAiAssistantConversation/)
+  assert.match(source, /useAiAssistantFocus/)
+  assert.match(source, /getSourceRoute/)
+  assert.match(source, /查询测试用例、执行情况、版本统计、操作日志、人员或系统配置/)
+  assert.match(source, /当前用例焦点：#\{\{\s*activeFocus\.id\s*\}\}/)
+  assert.match(source, /统计口径/)
+  assert.match(source, />来源</)
+  assert.match(source, /router\.push\(route\)/)
+  assert.match(source, /lastErrorCode === 'ai_model_not_configured' && isAdmin/)
+  assert.doesNotMatch(source, /askAiChat|useAiChatConversation|useAiTestCaseContext/)
+  assert.doesNotMatch(source, /selectedContextFields|contextFields|context_fields|test_case_id/)
+  assert.doesNotMatch(source, /value="preconditions"|value="steps"|value="test_data"|value="expected"/)
+})
+
+test('mounts exactly one shared widget inside the protected layout', () => {
   const source = readFileSync(layoutPath, 'utf8')
 
   assert.match(source, /import AiChatWidget from '\.\/AiChatWidget\.vue'/)
-  assert.match(source, /<AiChatWidget\s*\/>/)
   assert.equal(source.match(/<AiChatWidget\s*\/>/g).length, 1)
 })

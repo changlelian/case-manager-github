@@ -3,59 +3,58 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
-const widgetPath = fileURLToPath(new URL('../src/components/AiChatWidget.vue', import.meta.url))
 const formPath = fileURLToPath(new URL('../src/views/testcases/TestCaseForm.vue', import.meta.url))
-const apiPath = fileURLToPath(new URL('../src/api/aiChat.js', import.meta.url))
+const widgetPath = fileURLToPath(new URL('../src/components/AiChatWidget.vue', import.meta.url))
 
-test('uses the real read-only chat client and retains keyboard and no-context guidance', () => {
+test('the global composer is available without a test case focus', () => {
   const source = readFileSync(widgetPath, 'utf8')
 
-  assert.match(source, /useAiChatConversation/)
-  assert.match(source, /askAiChat/)
-  assert.match(source, /useAiTestCaseContext/)
-  assert.match(source, /请在测试用例查看或编辑窗口开启引用当前用例/)
-  assert.match(source, /AI 服务尚未配置/)
-  assert.match(source, /前往模型管理/)
-  assert.match(source, /router\.push\('\/settings\/ai-models'\)/)
-  assert.match(source, /retryLastMessage\(\{\s*testCaseId:\s*activeTestCaseId\.value\s*\}\)/)
-  assert.match(source, /useAiChatConversation\(\{\s*ask:\s*askAiChat,\s*activeTestCaseId\s*\}\)/)
-  assert.match(source, /event\.isComposing/)
-  assert.match(source, /event\.key !== 'Enter'/)
-  assert.match(source, /event\.key === 'Escape'/)
-  assert.match(source, /window\.addEventListener\('keydown', handleKeydown\)/)
-  assert.doesNotMatch(source, /useAiChatDemo|本地演示回复|DEMO_AI_REPLY/)
+  assert.match(source, /:disabled="isReplying"/)
+  assert.match(source, /:disabled="isReplying \|\| !draft\.trim\(\)"/)
+  assert.match(source, /sendMessage\(\)/)
+  assert.match(source, /clearFocus\(\)/)
+  assert.doesNotMatch(source, /!hasContext|hasContext \?/)
 })
 
-test('offers only the four approved test case fields and sends their names', () => {
-  const source = readFileSync(widgetPath, 'utf8')
+test('labels the global assistant composer and exposes focus scope in the switch label', () => {
+  const widgetSource = readFileSync(widgetPath, 'utf8')
+  const formSource = readFileSync(formPath, 'utf8')
 
-  for (const field of ['preconditions', 'steps', 'test_data', 'expected']) {
-    assert.match(source, new RegExp(`value="${field}"`))
-  }
-  assert.match(source, /已选择\s*\{\{\s*selectedContextFields\.length\s*\}\}\s*个字段/)
-  assert.match(source, /contextFields:\s*selectedContextFields\.value/)
-  assert.doesNotMatch(source, /插入|替换|写回|保存到用例/)
+  assert.match(widgetSource, /<el-input[\s\S]*?aria-label="向 AI 智能体提问"/)
+  assert.match(formSource, /<p>开启后只传用例编号、AI 仍可做全局查询/)
+  assert.match(formSource, /<el-switch[\s\S]*?aria-label="以当前用例为 AI 焦点（仅传用例编号）"/)
+  assert.doesNotMatch(formSource, /aria-describedby/)
 })
 
-test('keeps only an existing open test case id in the shared context and clears it on close', () => {
+test('test case form provides an optional identifier-only assistant focus and clears it through its lifecycle', () => {
   const source = readFileSync(formPath, 'utf8')
 
-  assert.match(source, /useAiTestCaseContext/)
-  assert.match(source, /引用当前用例/)
+  assert.match(source, /useAiAssistantFocus/)
+  assert.match(source, /normalizeAiAssistantId/)
   assert.match(source, /v-if="isExistingTestCase"/)
-  assert.match(source, /@change="handleAiContextChange"/)
-  assert.match(source, /setActiveTestCase\(props\.testCaseId\)/)
-  assert.match(source, /clearActiveTestCase\(\)/)
-  assert.match(source, /onUnmounted\(clearActiveTestCase\)/)
+  assert.match(source, /AI 智能体焦点/)
+  assert.match(source, /以当前用例为焦点/)
+  assert.match(source, /只传用例编号、AI 仍可做全局查询/)
+  assert.match(source, /@change="handleAiFocusChange"/)
+  assert.match(source, /setTestCaseFocus\(props\.testCaseId\)/)
+  assert.match(source, /clearFocus\(\)/)
+  assert.match(source, /const handleCancel[\s\S]*?clearAiFocus\(\)/)
+  assert.match(source, /const handleClose[\s\S]*?clearAiFocus\(\)/)
+  assert.match(source, /watch\(\(\) => props\.visible[\s\S]*?clearAiFocus\(\)/)
+  assert.match(source, /watch\(\[\(\) => props\.testCaseId, \(\) => props\.mode\][\s\S]*?clearAiFocus\(\)/)
+  assert.match(source, /onUnmounted\(clearFocus\)/)
+  assert.doesNotMatch(source, /useAiTestCaseContext|setActiveTestCase|clearActiveTestCase|aiContextEnabled/)
 })
 
-test('posts exactly the chat contract to the AI endpoint', () => {
-  const source = readFileSync(apiPath, 'utf8')
+test('synchronously turns off the local focus switch when its shared focus is cleared or no longer matches', () => {
+  const source = readFileSync(formPath, 'utf8')
 
-  assert.match(source, /api\.post\('ai\/chat\/'/)
-  assert.match(source, /test_case_id/)
-  assert.match(source, /question/)
-  assert.match(source, /context_fields/)
-  assert.match(source, /timeout:\s*125000/)
-  assert.doesNotMatch(source, /preconditions|test_data|expected|steps/)
+  assert.match(source, /const \{ activeFocus, setTestCaseFocus, clearFocus \} = useAiAssistantFocus\(\)/)
+  assert.match(source, /const activeFocusMatchesCurrentTestCase = \(\) =>/)
+  assert.match(source, /normalizeAiAssistantId\(props\.testCaseId\)/)
+  assert.match(source, /normalizeAiAssistantId\(activeFocus\.value\?\.id\)/)
+  assert.match(source, /aiFocusEnabled\.value = activeFocusMatchesCurrentTestCase\(\)/)
+  assert.match(source, /watch\(activeFocus,[\s\S]*?\{ flush: 'sync' \}\)/)
+  assert.match(source, /watch\(\[\(\) => props\.testCaseId, \(\) => props\.mode\],[\s\S]*?\{ flush: 'sync' \}\)/)
+  assert.doesNotMatch(source, /Number\(props\.testCaseId\)|Number\(activeFocus\.value\?\.id\)/)
 })
