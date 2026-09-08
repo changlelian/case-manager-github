@@ -279,11 +279,13 @@
     <div v-if="isExistingTestCase" class="ai-context-section">
       <div>
         <div class="section-title">AI 智能体焦点</div>
-        <p>开启后只传用例编号、AI 仍可做全局查询；不会读取用例正文，也不会修改或保存数据。</p>
+        <p id="ai-assistant-focus-description">开启后只传用例编号、AI 仍可做全局查询；不会读取用例正文，也不会修改或保存数据。</p>
       </div>
       <el-switch
         v-model="aiFocusEnabled"
         active-text="以当前用例为焦点"
+        aria-label="以当前用例为 AI 焦点"
+        aria-describedby="ai-assistant-focus-description"
         @change="handleAiFocusChange"
       />
     </div>

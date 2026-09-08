@@ -92,6 +92,7 @@
           :rows="2"
           resize="none"
           placeholder="输入你的问题…"
+          aria-label="向 AI 智能体提问"
           :disabled="isReplying"
           @keydown="handleKeydown"
         />

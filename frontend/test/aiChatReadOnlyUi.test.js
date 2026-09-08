@@ -16,6 +16,16 @@ test('the global composer is available without a test case focus', () => {
   assert.doesNotMatch(source, /!hasContext|hasContext \?/)
 })
 
+test('labels the global assistant composer and associates the focus switch with its explanation', () => {
+  const widgetSource = readFileSync(widgetPath, 'utf8')
+  const formSource = readFileSync(formPath, 'utf8')
+
+  assert.match(widgetSource, /<el-input[\s\S]*?aria-label="向 AI 智能体提问"/)
+  assert.match(formSource, /<p id="ai-assistant-focus-description">/)
+  assert.match(formSource, /<el-switch[\s\S]*?aria-label="以当前用例为 AI 焦点"/)
+  assert.match(formSource, /aria-describedby="ai-assistant-focus-description"/)
+})
+
 test('test case form provides an optional identifier-only assistant focus and clears it through its lifecycle', () => {
   const source = readFileSync(formPath, 'utf8')
 
