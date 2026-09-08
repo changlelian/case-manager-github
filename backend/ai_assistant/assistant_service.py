@@ -13,7 +13,7 @@ from collections.abc import Mapping
 import requests
 from django.core.exceptions import ImproperlyConfigured
 
-from .assistant_access import accessible_test_cases_for_agent
+from .assistant_access import accessible_test_cases_for_agent, has_ai_read_access
 from .assistant_contracts import (
     AiAssistantFocusSerializer,
     AiAssistantPlanError,
@@ -34,7 +34,10 @@ CLARIFICATION_DETAIL = '请换一种更具体的问法，或缩小查询范围�
 ANSWER_URL_PATTERN = re.compile(
     r'(?:'
     r'\[[^\]\r\n]*\]\s*\([^\)\r\n]*\)'
-    r'|(?:[A-Za-z][A-Za-z0-9+.-]*://|mailto:|www\.)[^\s<>()\[\]{}]+'
+    r'|//[^\s<>()\[\]{}]+'
+    r'|(?:https?|ftp|mailto|tel|javascript|data|file):[^\s<>()\[\]{}]+'
+    r'|[A-Za-z][A-Za-z0-9+.-]*://[^\s<>()\[\]{}]+'
+    r'|www\.[^\s<>()\[\]{}]+'
     r')',
     re.IGNORECASE,
 )
@@ -44,6 +47,14 @@ class AiAssistantClarificationError(AiChatServiceError):
     code = 'ai_query_needs_clarification'
     detail = CLARIFICATION_DETAIL
     status_code = 422
+
+
+class AiAssistantReadAccessDeniedError(AiChatServiceError):
+    """Mirror the password-change gate for direct service callers."""
+
+    code = 'password_change_required'
+    detail = 'You must change your password before proceeding.'
+    status_code = 403
 
 
 class AssistantFocusNotFoundError(Exception):
@@ -317,6 +328,8 @@ def _collect_metadata(results):
 
 def answer_assistant_question(user, question, focus=None):
     """Answer a global read-only question through planned, bounded local tools."""
+    if not has_ai_read_access(user):
+        raise AiAssistantReadAccessDeniedError()
     normalized_question = _normalize_question(question)
     normalized_focus = _validate_focus(user, focus)
     config = _current_enabled_model()

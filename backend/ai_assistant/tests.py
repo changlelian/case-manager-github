@@ -52,6 +52,7 @@ from .assistant_contracts import (
 )
 from .assistant_service import (
     AiAssistantClarificationError,
+    AiAssistantReadAccessDeniedError,
     AssistantFocusNotFoundError,
     answer_assistant_question,
 )
@@ -2054,6 +2055,14 @@ class AiAssistantServiceTests(TestCase):
         url_answers = (
             '查看 https://example.invalid 获取详情。',
             '[查看详情](https://example.invalid)',
+            '查看 //example.invalid/path 获取详情。',
+            '请拨打 tel:+8613800000000。',
+            'javascript:alert(1)',
+            'data:text/plain,unsafe',
+            'file:///private/secret',
+            'ftp://example.invalid/archive',
+            '访问 www.example.invalid。',
+            '<https://example.invalid>',
         )
 
         for model_answer in url_answers:
@@ -2073,3 +2082,61 @@ class AiAssistantServiceTests(TestCase):
                 self.assertEqual(post.call_count, 2)
                 answer_request = post.call_args_list[1].kwargs['json']
                 self.assertNotIn('sources', answer_request['messages'][1]['content'])
+
+    def test_normal_status_text_is_not_rejected_as_a_link(self):
+        self.create_current_model()
+        planner = self.provider_response(self.valid_version_plan())
+        answer = self.provider_response('status: pass')
+
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[planner, answer],
+        ):
+            result = answer_assistant_question(
+                self.member,
+                '请统计当前版本的用例数量。',
+            )
+
+        self.assertEqual(result['answer'], 'status: pass')
+
+    def test_direct_call_requires_completed_password_change_before_provider_or_tools(self):
+        self.member.must_change_password = True
+        self.member.save(update_fields=['must_change_password'])
+
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+        ) as post, patch(
+            'ai_assistant.assistant_service.execute_tool',
+        ) as execute:
+            with self.assertRaises(AiAssistantReadAccessDeniedError) as raised:
+                answer_assistant_question(self.member, '请统计版本用例数量')
+
+        self.assertEqual(raised.exception.code, 'password_change_required')
+        self.assertEqual(raised.exception.status_code, 403)
+        self.assertEqual(
+            raised.exception.detail,
+            'You must change your password before proceeding.',
+        )
+        post.assert_not_called()
+        execute.assert_not_called()
+
+    def test_direct_call_rejects_unauthenticated_user_before_provider_or_tools(self):
+        unauthenticated_user = SimpleNamespace(
+            is_authenticated=False,
+            must_change_password=False,
+        )
+
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+        ) as post, patch(
+            'ai_assistant.assistant_service.execute_tool',
+        ) as execute:
+            with self.assertRaises(AiAssistantReadAccessDeniedError) as raised:
+                answer_assistant_question(
+                    unauthenticated_user,
+                    '请统计版本用例数量',
+                )
+
+        self.assertEqual(raised.exception.status_code, 403)
+        post.assert_not_called()
+        execute.assert_not_called()
