@@ -5,6 +5,41 @@ from .models import AiModelConfig
 from .services import encrypt_api_key
 
 
+AI_CHAT_CONTEXT_FIELDS = (
+    'preconditions',
+    'steps',
+    'test_data',
+    'expected',
+)
+
+
+class AiChatRequestSerializer(serializers.Serializer):
+    test_case_id = serializers.IntegerField(min_value=1)
+    question = serializers.CharField(max_length=4000, trim_whitespace=True)
+    context_fields = serializers.ListField(
+        child=serializers.CharField(),
+        required=False,
+        default=list,
+    )
+
+    def validate_context_fields(self, values):
+        allowed_values = []
+        seen_values = set()
+        for value in values:
+            if value in AI_CHAT_CONTEXT_FIELDS and value not in seen_values:
+                allowed_values.append(value)
+                seen_values.add(value)
+        return allowed_values
+
+    def validate(self, attrs):
+        unexpected_fields = set(self.initial_data) - set(self.fields)
+        if unexpected_fields:
+            raise serializers.ValidationError(
+                'Only test_case_id, question, and context_fields are allowed.'
+            )
+        return attrs
+
+
 class AiModelConfigSerializer(serializers.ModelSerializer):
     base_url = serializers.URLField(source='endpoint')
     model_identifier = serializers.CharField(source='model_name', max_length=200)

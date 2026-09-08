@@ -3,12 +3,18 @@ from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from accounts.permissions import IsPasswordChangeDone
 
 from .models import AiModelConfig
-from .serializers import AiModelConfigSerializer
-from .services import set_current_model
+from .serializers import AiChatRequestSerializer, AiModelConfigSerializer
+from .services import (
+    AiChatServiceError,
+    TestCaseNotFoundError,
+    answer_test_case_question,
+    set_current_model,
+)
 
 
 class IsAiModelAdmin(permissions.BasePermission):
@@ -51,3 +57,24 @@ class AiModelConfigViewSet(viewsets.ModelViewSet):
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         return Response(self.get_serializer(config).data)
+
+
+class AiChatView(APIView):
+    permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone]
+
+    def post(self, request):
+        serializer = AiChatRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            answer, context_fields = answer_test_case_question(
+                request.user,
+                **serializer.validated_data,
+            )
+        except TestCaseNotFoundError as exc:
+            raise NotFound() from exc
+        except AiChatServiceError as exc:
+            return Response(
+                {'code': exc.code, 'detail': exc.detail},
+                status=exc.status_code,
+            )
+        return Response({'answer': answer, 'context_fields': context_fields})
