@@ -50,6 +50,11 @@ from .assistant_contracts import (
     AiAssistantToolCallSerializer,
     AiAssistantToolPlanSerializer,
 )
+from .assistant_service import (
+    AiAssistantClarificationError,
+    AssistantFocusNotFoundError,
+    answer_assistant_question,
+)
 from .assistant_tools import execute_tool
 from .models import AiModelConfig
 from .serializers import AiChatRequestSerializer, AiModelConfigSerializer
@@ -1752,3 +1757,293 @@ class AiAssistantToolTests(TestCase):
             dict(TestCaseModel.objects.values_list('id', 'status')),
             before_statuses,
         )
+
+
+@override_settings(AI_MODEL_ENCRYPTION_KEY=Fernet.generate_key().decode())
+class AiAssistantServiceTests(TestCase):
+    """The global assistant never sends unbounded business data to a provider."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            username='assistant-owner',
+            password='Password123',
+            role=User.Roles.MANAGER,
+        )
+        self.member = User.objects.create_user(
+            username='assistant-member',
+            password='Password123',
+            role=User.Roles.TESTER,
+        )
+        self.outsider = User.objects.create_user(
+            username='assistant-outsider',
+            password='Password123',
+            role=User.Roles.MEMBER,
+        )
+        User.objects.filter(pk__in=[
+            self.owner.pk, self.member.pk, self.outsider.pk,
+        ]).update(must_change_password=False)
+        for user in (self.owner, self.member, self.outsider):
+            user.refresh_from_db()
+
+        self.project = Project.objects.create(
+            name='Assistant private project',
+            code='ASSISTANT',
+            owner=self.owner,
+        )
+        self.project.members.add(self.member)
+        self.version = Version.objects.create(
+            project=self.project,
+            name='Assistant V1',
+            category=Version.Category.DEV_LIBRARY,
+        )
+        self.case = TestCaseModel.objects.create(
+            project=self.project,
+            version=self.version,
+            title='CASE_TITLE_MUST_NOT_REACH_PLANNER',
+            steps='CASE_BODY_SECRET_MUST_NOT_REACH_PROVIDER',
+            status=TestCaseModel.Status.FAIL,
+            created_by=self.owner,
+            updated_by=self.owner,
+        )
+
+    def create_current_model(self):
+        return AiModelConfig.objects.create(
+            name='Assistant model',
+            endpoint='https://assistant-endpoint.example.test/v1/',
+            model_name='assistant-model',
+            api_key_encrypted=encrypt_api_key('assistant-provider-secret'),
+            timeout_seconds=19,
+            is_enabled=True,
+            is_current=True,
+        )
+
+    def provider_response(self, content):
+        response = Mock()
+        response.raise_for_status.return_value = None
+        response.json.return_value = {
+            'choices': [{'message': {'content': content}}],
+        }
+        return response
+
+    def valid_version_plan(self):
+        return json.dumps({
+            'calls': [{
+                'tool': 'version_case_counts',
+                'arguments': {'version_id': self.version.pk},
+            }],
+        })
+
+    def test_two_phase_orchestration_sends_only_safe_planner_and_result_payloads(self):
+        self.create_current_model()
+        planner = self.provider_response(self.valid_version_plan())
+        answer = self.provider_response('当前版本共有 1 条失败用例。')
+
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[planner, answer],
+        ) as post:
+            result = answer_assistant_question(
+                self.member,
+                '请统计当前版本的用例数量。',
+            )
+
+        self.assertEqual(result['answer'], '当前版本共有 1 条失败用例。')
+        self.assertIn('基于当前权限范围内版本', result['basis'])
+        self.assertEqual(result['sources'], [{
+            'kind': 'version',
+            'id': self.version.pk,
+            'label': f'版本 #{self.version.pk}',
+        }])
+        self.assertEqual(post.call_count, 2)
+
+        planner_body = post.call_args_list[0].kwargs['json']
+        answer_body = post.call_args_list[1].kwargs['json']
+        planner_text = '\n'.join(
+            message['content'] for message in planner_body['messages']
+        )
+        answer_text = '\n'.join(
+            message['content'] for message in answer_body['messages']
+        )
+        self.assertNotIn('CASE_TITLE_MUST_NOT_REACH_PLANNER', planner_text)
+        self.assertNotIn('CASE_BODY_SECRET_MUST_NOT_REACH_PROVIDER', planner_text)
+        self.assertNotIn('Assistant private project', planner_text)
+        self.assertNotIn('assistant-provider-secret', planner_text)
+        self.assertNotIn('assistant-endpoint.example.test', planner_text)
+        self.assertNotIn('CASE_TITLE_MUST_NOT_REACH_PLANNER', answer_text)
+        self.assertNotIn('CASE_BODY_SECRET_MUST_NOT_REACH_PROVIDER', answer_text)
+        self.assertNotIn('assistant-provider-secret', answer_text)
+        self.assertNotIn('assistant-endpoint.example.test', answer_text)
+        self.assertNotIn('sources', answer_body['messages'][1]['content'])
+        self.assertEqual(
+            post.call_args.args[0],
+            'https://assistant-endpoint.example.test/v1/chat/completions',
+        )
+        self.assertEqual(post.call_args.kwargs['timeout'], 19)
+
+    def test_invalid_or_unknown_plan_returns_clarification_without_running_tools_or_answering(self):
+        self.create_current_model()
+        invalid_plans = (
+            'not json',
+            json.dumps({'calls': [{'tool': 'unknown_tool', 'arguments': {}}]}),
+            json.dumps({'calls': [{
+                'tool': 'version_case_counts',
+                'arguments': {'unbounded_filter': 'no'},
+            }]}),
+        )
+
+        for plan in invalid_plans:
+            with self.subTest(plan=plan):
+                with patch(
+                    'ai_assistant.assistant_service.requests.post',
+                    return_value=self.provider_response(plan),
+                ) as post, patch(
+                    'ai_assistant.assistant_service.execute_tool',
+                ) as execute:
+                    with self.assertRaises(AiAssistantClarificationError) as raised:
+                        answer_assistant_question(self.member, '请统计版本用例数量')
+
+                self.assertEqual(
+                    raised.exception.code,
+                    'ai_query_needs_clarification',
+                )
+                self.assertEqual(
+                    raised.exception.detail,
+                    '请换一种更具体的问法，或缩小查询范围。',
+                )
+                self.assertIsInstance(
+                    raised.exception,
+                    services.AiChatServiceError,
+                )
+                post.assert_called_once()
+                execute.assert_not_called()
+
+    def test_tool_validation_or_plan_error_stops_before_answer_provider_call(self):
+        self.create_current_model()
+        planner = self.provider_response(self.valid_version_plan())
+
+        for tool_error in (
+            AiAssistantPlanError('bad tool call'),
+            serializers.ValidationError({'arguments': ['invalid']}),
+            RuntimeError('unexpected tool failure'),
+        ):
+            with self.subTest(tool_error=tool_error):
+                with patch(
+                    'ai_assistant.assistant_service.requests.post',
+                    return_value=planner,
+                ) as post, patch(
+                    'ai_assistant.assistant_service.execute_tool',
+                    side_effect=tool_error,
+                ) as execute:
+                    with self.assertRaises(AiAssistantClarificationError):
+                        answer_assistant_question(self.member, '请统计版本用例数量')
+
+                post.assert_called_once()
+                execute.assert_called_once()
+
+    def test_inaccessible_focus_fails_before_model_is_resolved_or_called(self):
+        with patch('ai_assistant.assistant_service.requests.post') as post:
+            with self.assertRaises(AssistantFocusNotFoundError):
+                answer_assistant_question(
+                    self.outsider,
+                    '请统计关联信息。',
+                    focus={'kind': 'test_case', 'id': self.case.pk},
+                )
+
+        post.assert_not_called()
+
+    def test_accessible_focus_only_sends_its_safe_kind_and_id_to_the_planner(self):
+        self.create_current_model()
+        planner = self.provider_response(self.valid_version_plan())
+        answer = self.provider_response('已按当前焦点执行统计。')
+
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[planner, answer],
+        ) as post:
+            answer_assistant_question(
+                self.member,
+                '请统计关联信息。',
+                focus={'kind': 'test_case', 'id': self.case.pk},
+            )
+
+        planner_payload = json.loads(post.call_args_list[0].kwargs['json']['messages'][1]['content'])
+        self.assertEqual(planner_payload['focus'], {
+            'kind': 'test_case',
+            'id': self.case.pk,
+        })
+        self.assertNotIn('title', planner_payload['focus'])
+        self.assertNotIn('steps', planner_payload['focus'])
+
+    def test_model_errors_are_safe_and_do_not_leak_provider_configuration(self):
+        with self.assertRaises(services.AiModelNotConfiguredError) as missing:
+            answer_assistant_question(self.member, '请统计版本用例数量')
+        self.assertEqual(missing.exception.status_code, 503)
+
+        self.create_current_model()
+        failure_cases = (
+            (
+                services.requests.Timeout(),
+                services.AiProviderTimeoutError,
+                504,
+            ),
+            (
+                self.provider_response(self.valid_version_plan()),
+                services.AiChatServiceError,
+                502,
+            ),
+            (
+                self.provider_response(''),
+                services.AiChatServiceError,
+                502,
+            ),
+        )
+        failure_cases[1][0].json.return_value = {'choices': []}
+
+        for provider_response, expected_error, expected_status in failure_cases:
+            with self.subTest(expected_error=expected_error):
+                with patch(
+                    'ai_assistant.assistant_service.requests.post',
+                    side_effect=provider_response,
+                ):
+                    with self.assertRaises(expected_error) as raised:
+                        answer_assistant_question(self.member, '请统计版本用例数量')
+
+                self.assertEqual(raised.exception.status_code, expected_status)
+                self.assertNotIn('assistant-provider-secret', raised.exception.detail)
+                self.assertNotIn('assistant-endpoint.example.test', raised.exception.detail)
+
+    def test_sources_are_deduplicated_and_capped_without_using_model_sources(self):
+        self.create_current_model()
+        planner = self.provider_response(json.dumps({
+            'calls': [{
+                'tool': 'version_case_counts',
+                'arguments': {},
+            }],
+        }))
+        answer = self.provider_response('已完成统计。')
+        tool_result = {
+            'tool': 'version_case_counts',
+            'basis': '固定统计口径。',
+            'records': [],
+            'metrics': {'case_count': 0},
+            'sources': [
+                {'kind': 'version', 'id': index, 'label': f'版本 #{index}'}
+                for index in list(range(1, 26)) + [1, 2]
+            ],
+        }
+
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[planner, answer],
+        ), patch(
+            'ai_assistant.assistant_service.execute_tool',
+            return_value=tool_result,
+        ):
+            result = answer_assistant_question(self.member, '请统计版本用例数量')
+
+        self.assertEqual(len(result['sources']), 20)
+        self.assertEqual(
+            [source['id'] for source in result['sources']],
+            list(range(1, 21)),
+        )
+        self.assertEqual(result['basis'], '固定统计口径。')
