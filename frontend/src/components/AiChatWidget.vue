@@ -20,8 +20,32 @@
       </header>
 
       <div ref="messagesRef" class="chat-messages" aria-live="polite">
+        <div class="chat-context" :class="{ 'chat-context--inactive': !hasContext }">
+          <template v-if="hasContext">
+            <strong>正在引用当前用例</strong>
+            <span>已选择 {{ selectedContextFields.length }} 个字段</span>
+            <el-checkbox-group v-model="selectedContextFields" class="chat-context-fields">
+              <el-checkbox value="preconditions">前置条件</el-checkbox>
+              <el-checkbox value="steps">操作步骤</el-checkbox>
+              <el-checkbox value="test_data">测试数据</el-checkbox>
+              <el-checkbox value="expected">预期结果</el-checkbox>
+            </el-checkbox-group>
+            <span v-if="selectedContextFields.length === 0" class="chat-context-hint">
+              未选择上下文字段，AI 将仅基于你的问题回答。
+            </span>
+          </template>
+          <template v-else>
+            请在测试用例查看或编辑窗口开启引用当前用例
+          </template>
+        </div>
+
         <div v-if="messages.length === 0" class="chat-empty-state">
-          你好！我可以协助你了解测试管理平台的使用方式。
+          <template v-if="hasContext">
+            已准备好当前测试用例的只读上下文，可以开始提问。
+          </template>
+          <template v-else>
+            引用用例后，AI 只会读取你选中的字段，不会修改或保存用例内容。
+          </template>
         </div>
         <div
           v-for="(message, index) in messages"
@@ -30,9 +54,26 @@
           :class="`chat-message--${message.role}`"
         >
           {{ message.content }}
+          <div v-if="message.role === 'assistant' && message.contextFields?.length" class="chat-message-context">
+            已引用：{{ formatContextFields(message.contextFields) }}
+          </div>
         </div>
         <div v-if="isReplying" class="chat-message chat-message--assistant chat-thinking">
           AI 正在思考…
+        </div>
+        <div v-if="lastError" class="chat-error" role="alert">
+          <span>{{ lastErrorCode === 'ai_model_not_configured' ? 'AI 服务尚未配置' : lastError }}</span>
+          <div class="chat-error-actions">
+            <el-button v-if="canRetry" link type="primary" @click="handleRetry">重试</el-button>
+            <el-button
+              v-if="lastErrorCode === 'ai_model_not_configured' && isAdmin"
+              link
+              type="primary"
+              @click="goToAiModelManagement"
+            >
+              前往模型管理
+            </el-button>
+          </div>
         </div>
       </div>
 
@@ -43,14 +84,14 @@
           type="textarea"
           :rows="2"
           resize="none"
-          placeholder="输入你的问题…"
-          :disabled="isReplying"
+          :placeholder="hasContext ? '输入你的问题…' : '请先在当前测试用例中开启引用'"
+          :disabled="isReplying || !hasContext"
           @keydown="handleKeydown"
         />
         <el-button
           type="primary"
           circle
-          :disabled="isReplying || !draft.trim()"
+          :disabled="isReplying || !hasContext || !draft.trim()"
           aria-label="发送问题"
           @click="handleSend"
         >
@@ -62,22 +103,46 @@
 </template>
 
 <script setup>
-import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ChatDotRound, Close, Promotion } from '@element-plus/icons-vue'
-import { useAiChatDemo } from '@/composables/useAiChatDemo'
+import { askAiChat } from '@/api/aiChat'
+import { useAiChatConversation } from '@/composables/useAiChatConversation'
+import { useAiTestCaseContext } from '@/composables/useAiTestCaseContext'
 
 const {
   isOpen,
   draft,
   messages,
   isReplying,
-  openChat: openDemoChat,
+  lastError,
+  lastErrorCode,
+  canRetry,
+  openChat: openConversationChat,
   closeChat,
   sendMessage,
-} = useAiChatDemo()
+  retryLastMessage,
+} = useAiChatConversation({ ask: askAiChat })
+const { activeTestCaseId } = useAiTestCaseContext()
+const router = useRouter()
 const inputRef = ref(null)
 const messagesRef = ref(null)
 const launcherRef = ref(null)
+const selectedContextFields = ref([])
+const contextFieldLabels = {
+  preconditions: '前置条件',
+  steps: '操作步骤',
+  test_data: '测试数据',
+  expected: '预期结果',
+}
+const defaultContextFields = Object.keys(contextFieldLabels)
+const hasContext = computed(() => Number.isInteger(Number(activeTestCaseId.value)) && Number(activeTestCaseId.value) > 0)
+const isAdmin = computed(() => localStorage.getItem('user_role') === 'admin')
+
+const formatContextFields = (fields) => fields
+  .map((field) => contextFieldLabels[field])
+  .filter(Boolean)
+  .join('、')
 
 const focusInput = async () => {
   await nextTick()
@@ -93,15 +158,30 @@ const scrollMessagesToBottom = async () => {
   }
 }
 
-const handleSend = () => {
-  if (sendMessage()) {
-    scrollMessagesToBottom()
+const handleSend = async () => {
+  if (!hasContext.value) {
+    return false
   }
+
+  const sending = sendMessage({
+    testCaseId: activeTestCaseId.value,
+    contextFields: selectedContextFields.value,
+  })
+  await scrollMessagesToBottom()
+  return sending
+}
+
+const handleRetry = async () => {
+  const retrying = retryLastMessage()
+  await scrollMessagesToBottom()
+  return retrying
 }
 
 const openChat = () => {
-  openDemoChat()
-  focusInput()
+  openConversationChat()
+  if (hasContext.value) {
+    focusInput()
+  }
 }
 
 const closeAndRestoreFocus = async () => {
@@ -128,6 +208,14 @@ const handleKeydown = (event) => {
   event.preventDefault()
   handleSend()
 }
+
+const goToAiModelManagement = () => {
+  router.push('/settings/ai-models')
+}
+
+watch(activeTestCaseId, (testCaseId) => {
+  selectedContextFields.value = testCaseId ? [...defaultContextFields] : []
+}, { immediate: true })
 
 watch(isReplying, (replying, wasReplying) => {
   if (wasReplying && !replying) {
@@ -216,6 +304,35 @@ onUnmounted(() => {
   text-align: center;
 }
 
+.chat-context {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid #d9ecff;
+  border-radius: 8px;
+  background: #ecf5ff;
+  color: #409eff;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.chat-context--inactive {
+  border-color: #f0f2f5;
+  background: #fff;
+  color: #909399;
+}
+
+.chat-context-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 8px;
+}
+
+.chat-context-hint {
+  color: #e6a23c;
+}
+
 .chat-message {
   width: fit-content;
   max-width: 82%;
@@ -243,6 +360,31 @@ onUnmounted(() => {
 
 .chat-thinking {
   color: #909399;
+}
+
+.chat-message-context {
+  margin-top: 5px;
+  color: #909399;
+  font-size: 12px;
+}
+
+.chat-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid #fde2e2;
+  border-radius: 8px;
+  background: #fef0f0;
+  color: #f56c6c;
+  font-size: 13px;
+}
+
+.chat-error-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
 }
 
 .chat-composer {

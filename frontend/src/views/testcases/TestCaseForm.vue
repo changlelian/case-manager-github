@@ -276,6 +276,18 @@
       </div>
     </el-form>
 
+    <div v-if="isExistingTestCase" class="ai-context-section">
+      <div>
+        <div class="section-title">AI 问答上下文</div>
+        <p>开启后，右下角 AI 问答只能读取你在问答卡中选择的当前用例字段，不会修改或保存用例。</p>
+      </div>
+      <el-switch
+        v-model="aiContextEnabled"
+        active-text="引用当前用例"
+        @change="handleAiContextChange"
+      />
+    </div>
+
     <template #footer>
       <div class="dialog-footer">
         <template v-if="!isViewMode">
@@ -292,13 +304,14 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch } from 'vue'
+import { ref, reactive, computed, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getTestCase, createTestCase, updateTestCase, uploadAttachment, deleteAttachment, getTestCaseLogs, getTestCaseComments, createTestCaseComment, updateTestCaseComment, deleteTestCaseComment, getModules } from '../../api/testcases'
 import { getProjects } from '../../api/projects'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Upload, Document, Download, Delete } from '@element-plus/icons-vue'
 import { testCaseTypeOptions } from '@/composables/testCaseTypes'
+import { useAiTestCaseContext } from '@/composables/useAiTestCaseContext'
 
 const props = defineProps({
   visible: {
@@ -348,6 +361,9 @@ const dialogTitle = computed(() => {
 
 const isViewMode = computed(() => props.mode === 'view')
 const isEdit = computed(() => props.mode === 'edit' && props.testCaseId)
+const isExistingTestCase = computed(() => Boolean(props.testCaseId) && (isEdit.value || isViewMode.value))
+const { setActiveTestCase, clearActiveTestCase } = useAiTestCaseContext()
+const aiContextEnabled = ref(false)
 
 const formRef = ref(null)
 const loading = ref(false)
@@ -397,6 +413,20 @@ const rules = {
 
 const handleProjectChange = () => {
   form.version = null
+}
+
+const handleAiContextChange = (enabled) => {
+  if (enabled && isExistingTestCase.value) {
+    setActiveTestCase(props.testCaseId)
+    return
+  }
+
+  clearActiveTestCase()
+}
+
+const clearAiContext = () => {
+  aiContextEnabled.value = false
+  clearActiveTestCase()
 }
 
 const fetchLogs = async () => {
@@ -648,10 +678,12 @@ const switchToEditMode = () => {
 }
 
 const handleCancel = () => {
+  clearAiContext()
   dialogVisible.value = false
 }
 
 const handleClose = () => {
+  clearAiContext()
   resetForm()
   if (formRef.value) {
     formRef.value.resetFields()
@@ -662,8 +694,20 @@ const handleClose = () => {
 watch(() => props.visible, (newVal) => {
   if (newVal) {
     loadData()
+  } else {
+    clearAiContext()
   }
 }, { immediate: true })
+
+watch(() => props.testCaseId, () => {
+  if (aiContextEnabled.value && isExistingTestCase.value) {
+    setActiveTestCase(props.testCaseId)
+  } else if (!isExistingTestCase.value) {
+    clearAiContext()
+  }
+})
+
+onUnmounted(clearActiveTestCase)
 </script>
 
 <style scoped>
@@ -678,6 +722,26 @@ watch(() => props.visible, (newVal) => {
   border-radius: 8px;
   border: 1px solid #ebeef5;
   margin-bottom: 20px;
+}
+.ai-context-section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 20px;
+  padding: 16px 24px;
+  border: 1px solid #d9ecff;
+  border-radius: 8px;
+  background: #ecf5ff;
+}
+.ai-context-section .section-title {
+  margin-bottom: 8px;
+}
+.ai-context-section p {
+  margin: 0;
+  color: #606266;
+  font-size: 13px;
+  line-height: 1.6;
 }
 .section-title {
   font-size: 15px;

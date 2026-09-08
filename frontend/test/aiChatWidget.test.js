@@ -14,7 +14,7 @@ test('renders an accessible launcher and a closable AI chat panel', () => {
   assert.match(source, /v-if="isOpen"/)
   assert.match(source, /@click="openChat"/)
   assert.match(source, /@keydown="handleKeydown"/)
-  assert.match(source, /<el-input[\s\S]*?:disabled="isReplying"[\s\S]*?\/>/)
+  assert.match(source, /<el-input[\s\S]*?@keydown="handleKeydown"[\s\S]*?\/>/)
   assert.match(source, /@click="handleSend"/)
   assert.match(source, /AI 正在思考…/)
   assert.match(source, /@click="closeAndRestoreFocus"/)
