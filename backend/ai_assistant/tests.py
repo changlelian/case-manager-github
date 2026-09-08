@@ -13,6 +13,13 @@ from accounts.models import User
 from projects.models import Project
 from testcases.models import TestCase as TestCaseModel
 from . import services
+from .assistant_contracts import (
+    AiAssistantFocusSerializer,
+    AiAssistantQueryRequestSerializer,
+    AiAssistantQueryResponseSerializer,
+    AiAssistantSourceSerializer,
+    AiAssistantToolPlanSerializer,
+)
 from .models import AiModelConfig
 from .serializers import AiChatRequestSerializer, AiModelConfigSerializer
 from .services import _fernet, decrypt_api_key, encrypt_api_key, set_current_model
@@ -30,6 +37,124 @@ def current_model_unique_constraint_error():
     cause.diag = SimpleNamespace(constraint_name='unique_current_ai_model')
     error.__cause__ = cause
     return error
+
+
+class AiAssistantContractTests(TestCase):
+    def test_assistant_request_rejects_page_body_and_accepts_optional_test_case_focus(self):
+        serializer = AiAssistantQueryRequestSerializer(data={
+            'question': 'V2 有多少失败执行？',
+            'focus': {'kind': 'test_case', 'id': 42},
+        })
+
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertEqual(
+            serializer.validated_data['focus'],
+            {'kind': 'test_case', 'id': 42},
+        )
+
+        rejected = AiAssistantQueryRequestSerializer(data={
+            'question': '查询',
+            'page_text': '不得传递的页面正文',
+        })
+        self.assertFalse(rejected.is_valid())
+
+    def test_assistant_request_rejects_blank_question_and_invalid_focus(self):
+        for payload in (
+            {'question': '   '},
+            {'question': '查询', 'focus': {'kind': 'project', 'id': 1}},
+            {'question': '查询', 'focus': {'kind': 'test_case', 'id': 0}},
+            {
+                'question': '查询',
+                'focus': {
+                    'kind': 'test_case',
+                    'id': 1,
+                    'page_text': '不得传递的页面正文',
+                },
+            },
+        ):
+            with self.subTest(payload=payload):
+                self.assertFalse(AiAssistantQueryRequestSerializer(data=payload).is_valid())
+
+    def test_tool_plan_rejects_unknown_tool_and_fourth_call(self):
+        serializer = AiAssistantToolPlanSerializer(data={'calls': [
+            {'tool': 'search_test_cases', 'arguments': {}},
+            {'tool': 'execution_summary', 'arguments': {}},
+            {'tool': 'version_case_counts', 'arguments': {}},
+            {'tool': 'people_summary', 'arguments': {}},
+        ]})
+
+        self.assertFalse(serializer.is_valid())
+        self.assertFalse(AiAssistantToolPlanSerializer(data={
+            'calls': [{'tool': 'unknown_tool', 'arguments': {}}],
+        }).is_valid())
+
+    def test_tool_plan_accepts_one_to_three_calls_and_rejects_unknown_call_fields(self):
+        for calls in (
+            [{'tool': 'search_test_cases', 'arguments': {}}],
+            [
+                {'tool': 'execution_summary', 'arguments': {}},
+                {'tool': 'version_case_counts'},
+            ],
+            [
+                {'tool': 'operation_log_search', 'arguments': {}},
+                {'tool': 'people_summary', 'arguments': {}},
+                {'tool': 'project_summary', 'arguments': {}},
+            ],
+        ):
+            with self.subTest(calls=calls):
+                serializer = AiAssistantToolPlanSerializer(data={'calls': calls})
+                self.assertTrue(serializer.is_valid(), serializer.errors)
+
+        self.assertFalse(AiAssistantToolPlanSerializer(data={
+            'calls': [{
+                'tool': 'search_test_cases',
+                'arguments': {},
+                'page_text': '不得传递的页面正文',
+            }],
+        }).is_valid())
+
+    def test_focus_and_source_reject_invalid_or_untrusted_input(self):
+        for payload in (
+            {'kind': 'unknown', 'id': 1},
+            {'kind': 'test_case', 'id': 0},
+            {'kind': 'test_case', 'id': 1, 'page_text': '不得传递的页面正文'},
+        ):
+            with self.subTest(focus=payload):
+                self.assertFalse(AiAssistantFocusSerializer(data=payload).is_valid())
+
+        for payload in (
+            {'kind': 'unknown', 'id': 1, 'label': 'Unknown'},
+            {'kind': 'test_case', 'id': 0, 'label': 'Invalid ID'},
+            {
+                'kind': 'test_case',
+                'id': 1,
+                'label': 'Case 1',
+                'page_text': '不得传递的页面正文',
+            },
+        ):
+            with self.subTest(source=payload):
+                self.assertFalse(AiAssistantSourceSerializer(data=payload).is_valid())
+
+    def test_response_validates_answer_basis_and_sources(self):
+        serializer = AiAssistantQueryResponseSerializer(data={
+            'answer': 'V2 有 2 个失败执行。',
+            'basis': '执行记录汇总。',
+            'sources': [{'kind': 'test_case', 'id': 42, 'label': '登录测试'}],
+        })
+
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertEqual(serializer.validated_data['answer'], 'V2 有 2 个失败执行。')
+        self.assertEqual(serializer.validated_data['basis'], '执行记录汇总。')
+        self.assertEqual(
+            serializer.validated_data['sources'],
+            [{'kind': 'test_case', 'id': 42, 'label': '登录测试'}],
+        )
+        self.assertFalse(AiAssistantQueryResponseSerializer(data={
+            'answer': '回答',
+            'basis': '依据',
+            'sources': [],
+            'page_text': '不得传递的页面正文',
+        }).is_valid())
 
 
 @override_settings(AI_MODEL_ENCRYPTION_KEY=Fernet.generate_key().decode())
