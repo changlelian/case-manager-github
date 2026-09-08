@@ -21,4 +21,8 @@ class AiModelConfig(models.Model):
                 fields=['is_current'],
                 name='unique_current_ai_model',
             ),
+            models.CheckConstraint(
+                condition=Q(is_current=False) | Q(is_enabled=True),
+                name='current_ai_model_must_be_enabled',
+            ),
         ]

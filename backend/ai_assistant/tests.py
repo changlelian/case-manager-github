@@ -1,8 +1,13 @@
+from unittest.mock import patch
+
 from cryptography.fernet import Fernet
+from django.core.exceptions import ImproperlyConfigured
+from django.db import IntegrityError, OperationalError, transaction
 from django.test import TestCase, override_settings
 
+from . import services
 from .models import AiModelConfig
-from .services import decrypt_api_key, encrypt_api_key, set_current_model
+from .services import _fernet, decrypt_api_key, encrypt_api_key, set_current_model
 
 
 @override_settings(AI_MODEL_ENCRYPTION_KEY=Fernet.generate_key().decode())
@@ -39,3 +44,75 @@ class AiModelConfigSecurityTests(TestCase):
 
         with self.assertRaisesRegex(ValueError, 'enabled'):
             set_current_model(disabled)
+
+    def test_database_rejects_disabled_current_model(self):
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                AiModelConfig.objects.create(
+                    name='Invalid',
+                    endpoint='https://api.example.com/v1',
+                    model_name='example-model',
+                    api_key_encrypted=encrypt_api_key('secret-token'),
+                    is_enabled=False,
+                    is_current=True,
+                )
+
+    def test_stale_disabled_model_cannot_be_current(self):
+        stale_model = self.create_model('Stale')
+        AiModelConfig.objects.filter(pk=stale_model.pk).update(is_enabled=False)
+
+        with self.assertRaisesRegex(ValueError, 'enabled'):
+            set_current_model(stale_model)
+
+        self.assertFalse(AiModelConfig.objects.filter(is_current=True).exists())
+
+    def test_retries_transient_database_conflict(self):
+        model = self.create_model('Retry')
+        original_switch = services._set_current_model_once
+        attempts = 0
+
+        def fail_once(config_pk):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise OperationalError('database is locked')
+            return original_switch(config_pk)
+
+        with patch('ai_assistant.services._set_current_model_once', side_effect=fail_once):
+            result = set_current_model(model)
+
+        self.assertIs(result, model)
+        self.assertEqual(attempts, 2)
+        self.assertEqual(AiModelConfig.objects.filter(is_current=True).count(), 1)
+        self.assertTrue(AiModelConfig.objects.get(pk=model.pk).is_current)
+
+    def test_persistent_database_conflict_raises_controlled_error(self):
+        model = self.create_model('Persistent conflict')
+
+        with patch(
+            'ai_assistant.services._set_current_model_once',
+            side_effect=OperationalError('database is locked'),
+        ):
+            with self.assertRaisesRegex(
+                ValueError,
+                'Unable to set current AI model due to a concurrent update',
+            ):
+                set_current_model(model)
+
+    @override_settings(AI_MODEL_ENCRYPTION_KEY='')
+    def test_blank_encryption_key_is_reported_as_missing(self):
+        with self.assertRaisesRegex(
+            ImproperlyConfigured,
+            'AI_MODEL_ENCRYPTION_KEY is required',
+        ):
+            _fernet()
+
+    def test_malformed_encryption_keys_are_reported_as_invalid(self):
+        for encryption_key in (b'not-a-fernet-key', 'not-a-fernet-key', 123):
+            with self.subTest(encryption_key=encryption_key):
+                with override_settings(AI_MODEL_ENCRYPTION_KEY=encryption_key):
+                    with self.assertRaisesRegex(
+                        ImproperlyConfigured,
+                        'AI_MODEL_ENCRYPTION_KEY is invalid',
+                    ):
+                        _fernet()
