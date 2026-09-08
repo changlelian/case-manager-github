@@ -4,6 +4,7 @@ from datetime import date
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import requests
 from cryptography.fernet import Fernet
 from django.core.exceptions import ImproperlyConfigured
 from django.db import IntegrityError, OperationalError, transaction
@@ -58,7 +59,7 @@ from .assistant_service import (
 )
 from .assistant_tools import execute_tool
 from .models import AiModelConfig
-from .serializers import AiChatRequestSerializer, AiModelConfigSerializer
+from .serializers import AiModelConfigSerializer
 from .services import _fernet, decrypt_api_key, encrypt_api_key, set_current_model
 
 
@@ -1077,229 +1078,148 @@ class AiModelConfigApiTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
 
-@override_settings(AI_MODEL_ENCRYPTION_KEY=Fernet.generate_key().decode())
-class AiChatApiTests(TestCase):
-    chat_url = '/api/ai/chat/'
+class AiAssistantApiTests(TestCase):
+    query_url = '/api/ai/assistant/query/'
 
     def setUp(self):
         self.owner = User.objects.create_user(
-            username='case-owner',
+            username='assistant-api-owner',
             password='Password123',
             role=User.Roles.MANAGER,
         )
         self.member = User.objects.create_user(
-            username='case-member',
+            username='assistant-api-member',
             password='Password123',
             role=User.Roles.MEMBER,
         )
-        self.outsider = User.objects.create_user(
-            username='case-outsider',
-            password='Password123',
-            role=User.Roles.MEMBER,
+        User.objects.filter(pk__in=[self.owner.pk, self.member.pk]).update(
+            must_change_password=False,
         )
-        self.admin = User.objects.create_user(
-            username='case-admin',
-            password='Password123',
-            role=User.Roles.ADMIN,
-        )
-        User.objects.filter(
-            pk__in=[
-                self.owner.pk,
-                self.member.pk,
-                self.outsider.pk,
-                self.admin.pk,
-            ]
-        ).update(must_change_password=False)
-        self.owner.refresh_from_db()
         self.member.refresh_from_db()
-        self.outsider.refresh_from_db()
-        self.admin.refresh_from_db()
-
-        self.project = Project.objects.create(name='Private project', owner=self.owner)
+        self.project = Project.objects.create(
+            name='Assistant API project',
+            owner=self.owner,
+        )
         self.project.members.add(self.member)
         self.case = TestCaseModel.objects.create(
             project=self.project,
-            title='TITLE_MUST_NOT_REACH_PROVIDER',
-            preconditions='PRECONDITIONS_MUST_NOT_REACH_PROVIDER',
-            steps='SELECTED_STEPS_REACH_PROVIDER',
-            test_data='TEST_DATA_MUST_NOT_REACH_PROVIDER',
-            expected='EXPECTED_MUST_NOT_REACH_PROVIDER',
+            title='Assistant API focus case',
             created_by=self.owner,
             updated_by=self.owner,
         )
-        self.member_client = APIClient()
-        self.member_client.force_authenticate(user=self.member)
-        self.outsider_client = APIClient()
-        self.outsider_client.force_authenticate(user=self.outsider)
-        self.admin_client = APIClient()
-        self.admin_client.force_authenticate(user=self.admin)
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.member)
 
-    def create_current_model(self):
-        return AiModelConfig.objects.create(
-            name='Current chat model',
-            endpoint='https://provider.example.com/v1/',
-            model_name='configured-model',
-            api_key_encrypted=encrypt_api_key('provider-secret'),
-            timeout_seconds=37,
-            is_enabled=True,
-            is_current=True,
-        )
+    def post_query(self, payload):
+        return self.client.post(self.query_url, payload, format='json')
 
-    def provider_response(self, content='Provider answer'):
-        response = Mock()
-        response.raise_for_status.return_value = None
-        response.json.return_value = {
-            'choices': [{'message': {'content': content}}],
+    def test_member_can_query_without_focus_and_response_uses_global_schema(self):
+        response_payload = {
+            'answer': '共有 4 条。',
+            'basis': '项目：Assistant API project',
+            'sources': [{
+                'kind': 'execution',
+                'id': self.case.pk,
+                'label': '执行：Assistant API focus case',
+            }],
         }
-        return response
-
-    def post_question(self, client, **overrides):
-        payload = {
-            'test_case_id': self.case.pk,
-            'question': '  How should I verify this?  ',
-            'context_fields': ['steps'],
-        }
-        payload.update(overrides)
-        return client.post(self.chat_url, payload, format='json')
-
-    def test_chat_uses_only_selected_database_context_with_configured_provider(self):
-        self.create_current_model()
-        provider_response = self.provider_response('Read-only answer')
-
         with patch(
-            'ai_assistant.services.requests.post',
-            return_value=provider_response,
-        ) as post:
-            response = self.post_question(self.member_client)
+            'ai_assistant.views.answer_assistant_question',
+            return_value=response_payload,
+        ) as answer:
+            response = self.post_query({'question': '我有多少用例？'})
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data, {
-            'answer': 'Read-only answer',
-            'context_fields': ['steps'],
-        })
-        post.assert_called_once()
-        self.assertEqual(
-            post.call_args.args[0],
-            'https://provider.example.com/v1/chat/completions',
-        )
-        self.assertEqual(
-            post.call_args.kwargs['headers']['Authorization'],
-            'Bearer provider-secret',
-        )
-        self.assertEqual(post.call_args.kwargs['timeout'], 37)
-        request_body = post.call_args.kwargs['json']
-        self.assertEqual(request_body['model'], 'configured-model')
-        prompt = '\n'.join(message['content'] for message in request_body['messages'])
-        self.assertIn('SELECTED_STEPS_REACH_PROVIDER', prompt)
-        self.assertNotIn('TITLE_MUST_NOT_REACH_PROVIDER', prompt)
-        self.assertNotIn('PRECONDITIONS_MUST_NOT_REACH_PROVIDER', prompt)
-        self.assertNotIn('TEST_DATA_MUST_NOT_REACH_PROVIDER', prompt)
-        self.assertNotIn('EXPECTED_MUST_NOT_REACH_PROVIDER', prompt)
-        self.assertEqual(self.case.steps, 'SELECTED_STEPS_REACH_PROVIDER')
+        self.assertEqual(response.data, response_payload)
+        answer.assert_called_once_with(self.member, question='我有多少用例？')
 
-    def test_chat_rejects_case_text_supplied_outside_the_request_contract(self):
-        response = self.post_question(
-            self.member_client,
-            preconditions='ATTACKER_CONTROLLED_CASE_TEXT',
-        )
+    def test_request_rejects_page_text_without_calling_the_service(self):
+        with patch('ai_assistant.views.answer_assistant_question') as answer:
+            response = self.post_query({
+                'question': '查询数量',
+                'page_text': '页面正文和密钥都不能传递',
+            })
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertNotIn('ATTACKER_CONTROLLED_CASE_TEXT', str(response.data))
+        self.assertNotIn('页面正文和密钥都不能传递', str(response.data))
+        answer.assert_not_called()
 
-    def test_context_fields_silently_drop_unknown_values_and_keep_first_order(self):
-        serializer = AiChatRequestSerializer(data={
-            'test_case_id': self.case.pk,
-            'question': '  question  ',
-            'context_fields': ['steps', 'unknown', 'steps', 'expected', 'title'],
-        })
+    def test_focus_is_forwarded_and_inaccessible_focus_is_not_found(self):
+        focus = {'kind': 'test_case', 'id': self.case.pk}
+        response_payload = {'answer': '已查询。', 'basis': '当前用例', 'sources': []}
+        with patch(
+            'ai_assistant.views.answer_assistant_question',
+            return_value=response_payload,
+        ) as answer:
+            response = self.post_query({'question': '查询当前用例', 'focus': focus})
 
-        self.assertTrue(serializer.is_valid(), serializer.errors)
-        self.assertEqual(serializer.validated_data['question'], 'question')
-        self.assertEqual(serializer.validated_data['context_fields'], ['steps', 'expected'])
-
-    def test_chat_returns_404_for_unavailable_or_deleted_cases(self):
-        self.create_current_model()
-
-        response = self.post_question(self.outsider_client)
-        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
-
-        self.case.is_deleted = True
-        self.case.save(update_fields=['is_deleted'])
-        response = self.post_question(self.member_client)
-        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
-
-    def test_chat_returns_safe_unconfigured_response(self):
-        response = self.post_question(self.member_client)
-
-        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
-        self.assertEqual(response.data, {
-            'code': 'ai_model_not_configured',
-            'detail': 'AI 服务尚未配置。',
-        })
-
-    def test_chat_returns_safe_timeout_response(self):
-        self.create_current_model()
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        answer.assert_called_once_with(
+            self.member,
+            question='查询当前用例',
+            focus=focus,
+        )
 
         with patch(
-            'ai_assistant.services.requests.post',
-            side_effect=services.requests.Timeout,
+            'ai_assistant.views.answer_assistant_question',
+            side_effect=AssistantFocusNotFoundError(),
         ):
-            response = self.post_question(self.member_client)
+            response = self.post_query({'question': '查询当前用例', 'focus': focus})
 
-        self.assertEqual(response.status_code, status.HTTP_504_GATEWAY_TIMEOUT)
-        self.assertEqual(response.data, {
-            'code': 'ai_provider_timeout',
-            'detail': 'AI 服务响应超时，请稍后重试。',
-        })
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
-    def test_chat_returns_safe_provider_error_for_http_and_invalid_responses(self):
-        self.create_current_model()
-        http_error_response = Mock()
-        http_error_response.raise_for_status.side_effect = services.requests.HTTPError()
-        invalid_response = self.provider_response()
-        invalid_response.json.return_value = {'choices': []}
-
-        for provider_response in (http_error_response, invalid_response):
-            with self.subTest(provider_response=provider_response):
+    def test_service_errors_have_fixed_safe_statuses(self):
+        cases = (
+            (
+                AiAssistantClarificationError(),
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                'ai_query_needs_clarification',
+            ),
+            (
+                services.AiModelNotConfiguredError(),
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                'ai_model_not_configured',
+            ),
+            (
+                services.AiProviderTimeoutError(),
+                status.HTTP_504_GATEWAY_TIMEOUT,
+                'ai_provider_timeout',
+            ),
+            (
+                services.AiChatServiceError(),
+                status.HTTP_502_BAD_GATEWAY,
+                'ai_provider_error',
+            ),
+        )
+        for error, expected_status, expected_code in cases:
+            with self.subTest(error=error):
                 with patch(
-                    'ai_assistant.services.requests.post',
-                    return_value=provider_response,
+                    'ai_assistant.views.answer_assistant_question',
+                    side_effect=error,
                 ):
-                    response = self.post_question(self.member_client)
+                    response = self.post_query({'question': '查询数量'})
 
-                self.assertEqual(response.status_code, status.HTTP_502_BAD_GATEWAY)
-                self.assertEqual(response.data, {
-                    'code': 'ai_provider_error',
-                    'detail': 'AI 服务暂时不可用，请稍后重试。',
-                })
+                self.assertEqual(response.status_code, expected_status)
+                self.assertEqual(response.data['code'], expected_code)
+                self.assertNotIn('endpoint', response.data['detail'].lower())
+                self.assertNotIn('key', response.data['detail'].lower())
 
-    def test_chat_requires_authenticated_user_and_completed_password_change(self):
-        unauthenticated = APIClient().post(
-            self.chat_url,
-            {
-                'test_case_id': self.case.pk,
-                'question': 'question',
-                'context_fields': [],
-            },
+    def test_query_requires_authentication_and_completed_password_change(self):
+        response = APIClient().post(
+            self.query_url,
+            {'question': '查询数量'},
             format='json',
         )
-        self.assertEqual(unauthenticated.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
         self.member.must_change_password = True
         self.member.save(update_fields=['must_change_password'])
-        response = self.post_question(self.member_client)
+        response = self.post_query({'question': '查询数量'})
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
-    def test_admin_can_chat_about_any_non_deleted_case(self):
-        self.create_current_model()
-
-        with patch(
-            'ai_assistant.services.requests.post',
-            return_value=self.provider_response(),
-        ):
-            response = self.post_question(self.admin_client)
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+    def test_legacy_chat_path_is_not_exposed(self):
+        response = self.client.post('/api/ai/chat/', {'question': '旧接口'}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
 
 class AiAssistantToolTests(TestCase):
@@ -1983,7 +1903,7 @@ class AiAssistantServiceTests(TestCase):
         self.create_current_model()
         failure_cases = (
             (
-                services.requests.Timeout(),
+                requests.Timeout(),
                 services.AiProviderTimeoutError,
                 504,
             ),
