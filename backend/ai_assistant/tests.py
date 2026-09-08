@@ -1,4 +1,5 @@
 import sqlite3
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -41,6 +42,157 @@ def current_model_unique_constraint_error():
 
 
 class AiAssistantContractTests(TestCase):
+    def test_tool_plan_normalizes_valid_bounded_arguments_for_each_tool(self):
+        cases = (
+            (
+                'search_test_cases',
+                {
+                    'query': '登录',
+                    'project_id': 1,
+                    'version_id': 2,
+                    'status': 'pass',
+                },
+                {
+                    'query': '登录',
+                    'project_id': 1,
+                    'version_id': 2,
+                    'status': 'pass',
+                    'limit': 20,
+                },
+            ),
+            (
+                'execution_summary',
+                {
+                    'project_id': 1,
+                    'version_id': 2,
+                    'assignee_id': 3,
+                    'status': 'fail',
+                    'group_by': 'assignee',
+                },
+                {
+                    'project_id': 1,
+                    'version_id': 2,
+                    'assignee_id': 3,
+                    'status': 'fail',
+                    'group_by': 'assignee',
+                },
+            ),
+            (
+                'version_case_counts',
+                {
+                    'project_id': 1,
+                    'version_id': 2,
+                    'category': 'dev_library',
+                },
+                {
+                    'project_id': 1,
+                    'version_id': 2,
+                    'category': 'dev_library',
+                },
+            ),
+            (
+                'operation_log_search',
+                {
+                    'query': '执行',
+                    'project_id': 1,
+                    'test_case_id': 2,
+                    'action': 'updated',
+                    'since': '2026-01-01',
+                    'until': '2026-01-31',
+                },
+                {
+                    'query': '执行',
+                    'project_id': 1,
+                    'test_case_id': 2,
+                    'action': 'updated',
+                    'since': date(2026, 1, 1),
+                    'until': date(2026, 1, 31),
+                    'limit': 20,
+                },
+            ),
+            (
+                'people_summary',
+                {
+                    'role': 'tester',
+                    'department_id': 1,
+                    'is_active': True,
+                },
+                {
+                    'role': 'tester',
+                    'department_id': 1,
+                    'is_active': True,
+                    'limit': 20,
+                },
+            ),
+            (
+                'project_summary',
+                {'project_id': 1, 'status': 'active'},
+                {'project_id': 1, 'status': 'active', 'limit': 20},
+            ),
+            (
+                'notification_summary',
+                {},
+                {'include_user_notifications': False},
+            ),
+            (
+                'ai_model_summary',
+                {'enabled': True, 'current_only': False},
+                {'enabled': True, 'current_only': False},
+            ),
+        )
+
+        for tool, arguments, expected_arguments in cases:
+            with self.subTest(tool=tool):
+                serializer = AiAssistantToolPlanSerializer(data={'calls': [{
+                    'tool': tool,
+                    'arguments': arguments,
+                }]})
+
+                self.assertTrue(serializer.is_valid(), serializer.errors)
+                self.assertEqual(
+                    serializer.validated_data['calls'][0]['arguments'],
+                    expected_arguments,
+                )
+
+    def test_tool_plan_rejects_malformed_arguments_for_each_tool(self):
+        cases = (
+            ('search_test_cases', {'limit': 21}),
+            ('execution_summary', {'status': 'unknown'}),
+            ('version_case_counts', {'project_id': 0}),
+            ('operation_log_search', {
+                'since': '2026-02-01',
+                'until': '2026-01-01',
+            }),
+            ('people_summary', {'role': 'owner'}),
+            ('project_summary', {'status': 'deleted'}),
+            ('notification_summary', {'include_user_notifications': None}),
+            ('ai_model_summary', {'enabled': 'not-a-boolean'}),
+        )
+
+        for tool, arguments in cases:
+            with self.subTest(tool=tool):
+                serializer = AiAssistantToolPlanSerializer(data={'calls': [{
+                    'tool': tool,
+                    'arguments': arguments,
+                }]})
+
+                self.assertFalse(serializer.is_valid())
+                self.assertIsInstance(serializer.errors, dict)
+
+    def test_search_test_cases_rejects_unbounded_or_arbitrary_filters(self):
+        for arguments in (
+            {'page_size': 1000000000},
+            {'arbitrary_filter': 'all'},
+        ):
+            with self.subTest(arguments=arguments):
+                serializer = AiAssistantToolPlanSerializer(data={'calls': [{
+                    'tool': 'search_test_cases',
+                    'arguments': arguments,
+                }]})
+
+                self.assertFalse(serializer.is_valid())
+                self.assertIsInstance(serializer.errors, dict)
+
     def test_unknown_fields_return_readable_serializer_errors(self):
         cases = (
             (
@@ -187,6 +339,13 @@ class AiAssistantContractTests(TestCase):
         ):
             with self.subTest(source=payload):
                 self.assertFalse(AiAssistantSourceSerializer(data=payload).is_valid())
+
+        execution_source = AiAssistantSourceSerializer(data={
+            'kind': 'execution',
+            'id': 1,
+            'label': '登录测试执行',
+        })
+        self.assertTrue(execution_source.is_valid(), execution_source.errors)
 
     def test_response_validates_answer_basis_and_sources(self):
         serializer = AiAssistantQueryResponseSerializer(data={

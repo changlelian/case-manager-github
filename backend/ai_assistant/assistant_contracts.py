@@ -61,9 +61,107 @@ class AiAssistantQueryRequestSerializer(StrictFieldsSerializer):
         return attrs
 
 
+class SearchTestCasesArgumentsSerializer(StrictFieldsSerializer):
+    query = serializers.CharField(max_length=100, required=False)
+    project_id = serializers.IntegerField(min_value=1, required=False)
+    version_id = serializers.IntegerField(min_value=1, required=False)
+    status = serializers.ChoiceField(
+        choices=['pass', 'fail', 'na', 'pending'],
+        required=False,
+    )
+    limit = serializers.IntegerField(min_value=1, max_value=20, required=False, default=20)
+
+
+class ExecutionSummaryArgumentsSerializer(StrictFieldsSerializer):
+    project_id = serializers.IntegerField(min_value=1, required=False)
+    version_id = serializers.IntegerField(min_value=1, required=False)
+    assignee_id = serializers.IntegerField(min_value=1, required=False)
+    status = serializers.ChoiceField(
+        choices=['pass', 'fail', 'na', 'pending'],
+        required=False,
+    )
+    group_by = serializers.ChoiceField(
+        choices=['project', 'version', 'status', 'assignee'],
+        required=False,
+    )
+
+
+class VersionCaseCountsArgumentsSerializer(StrictFieldsSerializer):
+    project_id = serializers.IntegerField(min_value=1, required=False)
+    version_id = serializers.IntegerField(min_value=1, required=False)
+    category = serializers.ChoiceField(
+        choices=['dev_library', 'case_library'],
+        required=False,
+    )
+
+
+class OperationLogSearchArgumentsSerializer(StrictFieldsSerializer):
+    query = serializers.CharField(max_length=100, required=False)
+    project_id = serializers.IntegerField(min_value=1, required=False)
+    test_case_id = serializers.IntegerField(min_value=1, required=False)
+    action = serializers.CharField(max_length=50, required=False)
+    since = serializers.DateField(required=False)
+    until = serializers.DateField(required=False)
+    limit = serializers.IntegerField(min_value=1, max_value=20, required=False, default=20)
+
+    def validate(self, attrs):
+        since = attrs.get('since')
+        until = attrs.get('until')
+        if since and until and since > until:
+            raise serializers.ValidationError({
+                'non_field_errors': ['since must be on or before until.'],
+            })
+        return attrs
+
+
+class PeopleSummaryArgumentsSerializer(StrictFieldsSerializer):
+    role = serializers.ChoiceField(
+        choices=['admin', 'manager', 'tester', 'member'],
+        required=False,
+    )
+    department_id = serializers.IntegerField(min_value=1, required=False)
+    is_active = serializers.BooleanField(required=False)
+    limit = serializers.IntegerField(min_value=1, max_value=20, required=False, default=20)
+
+
+class ProjectSummaryArgumentsSerializer(StrictFieldsSerializer):
+    project_id = serializers.IntegerField(min_value=1, required=False)
+    status = serializers.ChoiceField(choices=['active', 'archived'], required=False)
+    limit = serializers.IntegerField(min_value=1, max_value=20, required=False, default=20)
+
+
+class NotificationSummaryArgumentsSerializer(StrictFieldsSerializer):
+    include_user_notifications = serializers.BooleanField(required=False, default=False)
+
+
+class AiModelSummaryArgumentsSerializer(StrictFieldsSerializer):
+    enabled = serializers.BooleanField(required=False)
+    current_only = serializers.BooleanField(required=False)
+
+
+TOOL_ARGUMENT_SERIALIZERS = {
+    'search_test_cases': SearchTestCasesArgumentsSerializer,
+    'execution_summary': ExecutionSummaryArgumentsSerializer,
+    'version_case_counts': VersionCaseCountsArgumentsSerializer,
+    'operation_log_search': OperationLogSearchArgumentsSerializer,
+    'people_summary': PeopleSummaryArgumentsSerializer,
+    'project_summary': ProjectSummaryArgumentsSerializer,
+    'notification_summary': NotificationSummaryArgumentsSerializer,
+    'ai_model_summary': AiModelSummaryArgumentsSerializer,
+}
+
+
 class AiAssistantToolCallSerializer(StrictFieldsSerializer):
     tool = serializers.ChoiceField(choices=sorted(ALLOWED_TOOL_NAMES))
     arguments = serializers.DictField(required=False, default=dict)
+
+    def validate(self, attrs):
+        arguments_serializer = TOOL_ARGUMENT_SERIALIZERS[attrs['tool']](
+            data=attrs['arguments']
+        )
+        arguments_serializer.is_valid(raise_exception=True)
+        attrs['arguments'] = arguments_serializer.validated_data
+        return attrs
 
 
 class AiAssistantToolPlanSerializer(StrictFieldsSerializer):
@@ -76,6 +174,7 @@ class AiAssistantSourceSerializer(StrictFieldsSerializer):
         'project',
         'version',
         'activity_log',
+        'execution',
         'user',
         'notification_setting',
         'ai_model',
