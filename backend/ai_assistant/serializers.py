@@ -1,0 +1,75 @@
+from django.db import transaction
+from rest_framework import serializers
+
+from .models import AiModelConfig
+from .services import encrypt_api_key
+
+
+class AiModelConfigSerializer(serializers.ModelSerializer):
+    base_url = serializers.URLField(source='endpoint')
+    model_identifier = serializers.CharField(source='model_name', max_length=200)
+    api_key = serializers.CharField(
+        write_only=True,
+        required=True,
+        allow_blank=True,
+        trim_whitespace=True,
+    )
+    api_key_configured = serializers.SerializerMethodField()
+    timeout_seconds = serializers.IntegerField(min_value=1, max_value=120)
+
+    class Meta:
+        model = AiModelConfig
+        fields = [
+            'id',
+            'name',
+            'base_url',
+            'model_identifier',
+            'api_key',
+            'api_key_configured',
+            'timeout_seconds',
+            'is_enabled',
+            'is_current',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = [
+            'id',
+            'api_key_configured',
+            'is_current',
+            'created_at',
+            'updated_at',
+        ]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance is not None:
+            self.fields['api_key'].required = False
+
+    def get_api_key_configured(self, instance):
+        return bool(instance.api_key_encrypted)
+
+    def validate_api_key(self, value):
+        if value:
+            return value
+        if self.instance is None:
+            raise serializers.ValidationError('API key is required.')
+        return None
+
+    def create(self, validated_data):
+        api_key = validated_data.pop('api_key')
+        return AiModelConfig.objects.create(
+            **validated_data,
+            api_key_encrypted=encrypt_api_key(api_key),
+        )
+
+    def update(self, instance, validated_data):
+        api_key = validated_data.pop('api_key', None)
+        with transaction.atomic():
+            for field, value in validated_data.items():
+                setattr(instance, field, value)
+            if api_key:
+                instance.api_key_encrypted = encrypt_api_key(api_key)
+            if not instance.is_enabled:
+                instance.is_current = False
+            instance.save()
+        return instance

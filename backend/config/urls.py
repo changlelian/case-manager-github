@@ -44,5 +44,6 @@ urlpatterns = [
     path('api/auth/token/', TokenObtainPairView.as_view(), name='token_obtain_pair'),
     path('api/auth/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
     path('api/system/', include('system_settings.urls')),
+    path('api/ai/', include('ai_assistant.urls')),
     path('api/', include(router.urls)),
 ]

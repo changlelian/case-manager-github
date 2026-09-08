@@ -6,7 +6,10 @@ from cryptography.fernet import Fernet
 from django.core.exceptions import ImproperlyConfigured
 from django.db import IntegrityError, OperationalError, transaction
 from django.test import TestCase, override_settings
+from rest_framework import status
+from rest_framework.test import APIClient
 
+from accounts.models import User
 from . import services
 from .models import AiModelConfig
 from .services import _fernet, decrypt_api_key, encrypt_api_key, set_current_model
@@ -191,3 +194,157 @@ class AiModelConfigSecurityTests(TestCase):
                         'AI_MODEL_ENCRYPTION_KEY is invalid',
                     ):
                         _fernet()
+
+
+@override_settings(AI_MODEL_ENCRYPTION_KEY=Fernet.generate_key().decode())
+class AiModelConfigApiTests(TestCase):
+    list_url = '/api/ai/models/'
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username='ai-model-admin',
+            password='Password123',
+            role=User.Roles.ADMIN,
+        )
+        self.member = User.objects.create_user(
+            username='ai-model-member',
+            password='Password123',
+            role=User.Roles.MEMBER,
+        )
+        User.objects.filter(pk__in=[self.admin.pk, self.member.pk]).update(
+            must_change_password=False,
+        )
+        self.admin.refresh_from_db()
+        self.member.refresh_from_db()
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(user=self.admin)
+        self.member_client = APIClient()
+        self.member_client.force_authenticate(user=self.member)
+
+    def create_model(self, name, **kwargs):
+        defaults = {
+            'endpoint': 'https://api.example.com/v1',
+            'model_name': 'example-model',
+            'api_key_encrypted': encrypt_api_key('secret-token'),
+        }
+        defaults.update(kwargs)
+        return AiModelConfig.objects.create(name=name, **defaults)
+
+    def create_payload(self, **overrides):
+        payload = {
+            'name': 'Primary model',
+            'base_url': 'https://api.example.com/v1',
+            'model_identifier': 'example-model',
+            'api_key': 'secret-token',
+            'timeout_seconds': 30,
+            'is_enabled': True,
+        }
+        payload.update(overrides)
+        return payload
+
+    def detail_url(self, config):
+        return f'{self.list_url}{config.pk}/'
+
+    def set_current_url(self, config):
+        return f'{self.detail_url(config)}set-current/'
+
+    def test_admin_create_returns_a_redacted_model(self):
+        response = self.admin_client.post(
+            self.list_url,
+            self.create_payload(),
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data['name'], 'Primary model')
+        self.assertEqual(response.data['base_url'], 'https://api.example.com/v1')
+        self.assertEqual(response.data['model_identifier'], 'example-model')
+        self.assertTrue(response.data['api_key_configured'])
+        self.assertNotIn('api_key', response.data)
+        self.assertNotIn('api_key_encrypted', response.data)
+        self.assertEqual(
+            decrypt_api_key(AiModelConfig.objects.get().api_key_encrypted),
+            'secret-token',
+        )
+
+    def test_non_admin_cannot_list_or_create_models(self):
+        list_response = self.member_client.get(self.list_url)
+        create_response = self.member_client.post(
+            self.list_url,
+            self.create_payload(),
+            format='json',
+        )
+
+        self.assertEqual(list_response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(create_response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_create_requires_an_api_key(self):
+        response = self.admin_client.post(
+            self.list_url,
+            self.create_payload(api_key=None),
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('api_key', response.data)
+
+    def test_blank_api_key_on_update_preserves_the_existing_key(self):
+        config = self.create_model('Existing model')
+
+        response = self.admin_client.patch(
+            self.detail_url(config),
+            {'name': 'Renamed model', 'api_key': ''},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertNotIn('api_key', response.data)
+        config.refresh_from_db()
+        self.assertEqual(config.name, 'Renamed model')
+        self.assertEqual(decrypt_api_key(config.api_key_encrypted), 'secret-token')
+
+    def test_setting_current_model_keeps_exactly_one_current_model(self):
+        first = self.create_model('First')
+        second = self.create_model('Second')
+
+        first_response = self.admin_client.post(self.set_current_url(first), format='json')
+        second_response = self.admin_client.post(self.set_current_url(second), format='json')
+
+        self.assertEqual(first_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(second_response.status_code, status.HTTP_200_OK)
+        self.assertTrue(second_response.data['is_current'])
+        self.assertEqual(AiModelConfig.objects.filter(is_current=True).count(), 1)
+        self.assertEqual(AiModelConfig.objects.get(is_current=True).pk, second.pk)
+
+    def test_disabling_the_current_model_clears_its_current_flag(self):
+        config = self.create_model('Current model')
+        set_current_model(config)
+
+        response = self.admin_client.patch(
+            self.detail_url(config),
+            {'is_enabled': False},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(response.data['is_enabled'])
+        self.assertFalse(response.data['is_current'])
+        config.refresh_from_db()
+        self.assertFalse(config.is_current)
+
+    def test_deleting_the_current_model_leaves_no_current_model(self):
+        config = self.create_model('Current model')
+        set_current_model(config)
+
+        response = self.admin_client.delete(self.detail_url(config))
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(AiModelConfig.objects.filter(is_current=True).exists())
+
+    def test_admin_with_pending_password_change_is_blocked(self):
+        self.admin.must_change_password = True
+        self.admin.save(update_fields=['must_change_password'])
+
+        response = self.admin_client.get(self.list_url)
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
