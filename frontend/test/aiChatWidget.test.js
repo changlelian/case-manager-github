@@ -12,9 +12,14 @@ test('renders an accessible launcher and a closable AI chat panel', () => {
   assert.match(source, /aria-label="打开 AI 问答"/)
   assert.match(source, /aria-label="关闭 AI 问答"/)
   assert.match(source, /v-if="isOpen"/)
-  assert.match(source, /@keydown\.enter\.prevent="handleSend"/)
+  assert.match(source, /@click="openChat"/)
+  assert.match(source, /@keydown="handleKeydown"/)
+  assert.match(source, /<el-input[\s\S]*?:disabled="isReplying"[\s\S]*?\/>/)
+  assert.match(source, /@click="handleSend"/)
   assert.match(source, /AI 正在思考…/)
-  assert.match(source, /@click="closeChat"/)
+  assert.match(source, /@click="closeAndRestoreFocus"/)
+  assert.match(source, /window\.addEventListener\('keydown', handleKeydown\)/)
+  assert.match(source, /window\.removeEventListener\('keydown', handleKeydown\)/)
 })
 
 test('mounts the shared AI chat widget in the protected layout', () => {
@@ -22,4 +27,5 @@ test('mounts the shared AI chat widget in the protected layout', () => {
 
   assert.match(source, /import AiChatWidget from '\.\/AiChatWidget\.vue'/)
   assert.match(source, /<AiChatWidget\s*\/>/)
+  assert.equal(source.match(/<AiChatWidget\s*\/>/g).length, 1)
 })

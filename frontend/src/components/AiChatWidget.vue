@@ -1,6 +1,7 @@
 <template>
   <button
     v-if="!isOpen"
+    ref="launcherRef"
     class="chat-launcher"
     type="button"
     aria-label="打开 AI 问答"
@@ -13,7 +14,7 @@
     <section v-if="isOpen" class="chat-panel" role="dialog" aria-modal="false" aria-labelledby="ai-chat-title">
       <header class="chat-header">
         <h2 id="ai-chat-title">AI 问答</h2>
-        <el-button text circle aria-label="关闭 AI 问答" @click="closeChat">
+        <el-button text circle aria-label="关闭 AI 问答" @click="closeAndRestoreFocus">
           <el-icon><Close /></el-icon>
         </el-button>
       </header>
@@ -43,7 +44,8 @@
           :rows="2"
           resize="none"
           placeholder="输入你的问题…"
-          @keydown.enter.prevent="handleSend"
+          :disabled="isReplying"
+          @keydown="handleKeydown"
         />
         <el-button
           type="primary"
@@ -64,9 +66,18 @@ import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ChatDotRound, Close, Promotion } from '@element-plus/icons-vue'
 import { useAiChatDemo } from '@/composables/useAiChatDemo'
 
-const { isOpen, draft, messages, isReplying, openChat, closeChat, sendMessage } = useAiChatDemo()
+const {
+  isOpen,
+  draft,
+  messages,
+  isReplying,
+  openChat: openDemoChat,
+  closeChat,
+  sendMessage,
+} = useAiChatDemo()
 const inputRef = ref(null)
 const messagesRef = ref(null)
+const launcherRef = ref(null)
 
 const focusInput = async () => {
   await nextTick()
@@ -88,17 +99,35 @@ const handleSend = () => {
   }
 }
 
-const handleKeydown = (event) => {
-  if (event.key === 'Escape' && isOpen.value) {
-    closeChat()
-  }
+const openChat = () => {
+  openDemoChat()
+  focusInput()
 }
 
-watch(isOpen, (opened) => {
-  if (opened) {
-    focusInput()
+const closeAndRestoreFocus = async () => {
+  closeChat()
+  await nextTick()
+  launcherRef.value?.focus?.()
+}
+
+const handleKeydown = (event) => {
+  if (event.key === 'Escape' && isOpen.value) {
+    closeAndRestoreFocus()
+    return
   }
-})
+
+  if (
+    event.currentTarget === window
+    || event.isComposing
+    || event.shiftKey
+    || event.key !== 'Enter'
+  ) {
+    return
+  }
+
+  event.preventDefault()
+  handleSend()
+}
 
 watch(isReplying, (replying, wasReplying) => {
   if (wasReplying && !replying) {
