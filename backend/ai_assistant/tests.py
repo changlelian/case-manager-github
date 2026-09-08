@@ -86,12 +86,14 @@ class AiAssistantContractTests(TestCase):
                     'query': '登录',
                     'project_id': 1,
                     'version_id': 2,
+                    'test_case_id': 3,
                     'status': 'pass',
                 },
                 {
                     'query': '登录',
                     'project_id': 1,
                     'version_id': 2,
+                    'test_case_id': 3,
                     'status': 'pass',
                     'limit': 20,
                 },
@@ -101,6 +103,7 @@ class AiAssistantContractTests(TestCase):
                 {
                     'project_id': 1,
                     'version_id': 2,
+                    'test_case_id': 4,
                     'assignee_id': 3,
                     'status': 'fail',
                     'group_by': 'assignee',
@@ -108,6 +111,7 @@ class AiAssistantContractTests(TestCase):
                 {
                     'project_id': 1,
                     'version_id': 2,
+                    'test_case_id': 4,
                     'assignee_id': 3,
                     'status': 'fail',
                     'group_by': 'assignee',
@@ -1533,6 +1537,68 @@ class AiAssistantToolTests(TestCase):
         self.assertEqual(blocked_admin['records'], [])
         self.assertEqual(blocked_admin['sources'], [])
 
+    def test_member_can_scope_case_and_execution_queries_to_one_accessible_case(self):
+        case_result = execute_tool(
+            self.member,
+            'search_test_cases',
+            {'test_case_id': self.visible_fail.pk},
+        )
+        execution_result = execute_tool(
+            self.member,
+            'execution_summary',
+            {'test_case_id': self.visible_fail.pk},
+        )
+
+        self.assertEqual(case_result['metrics'], {'total': 1, 'returned': 1})
+        self.assertEqual(
+            [record['id'] for record in case_result['records']],
+            [self.visible_fail.pk],
+        )
+        self.assertEqual(execution_result['metrics']['total'], 1)
+        self.assertEqual(execution_result['metrics']['status_counts'], {
+            'pass': 0, 'fail': 1, 'na': 0, 'pending': 0,
+        })
+        self.assertEqual(execution_result['sources'], [{
+            'kind': 'execution',
+            'id': self.visible_fail.pk,
+            'label': f'测试执行 #{self.visible_fail.pk}',
+        }])
+
+    def test_version_case_counts_excludes_cross_project_case_for_member(self):
+        cross_project_case = TestCaseModel.objects.create(
+            project=self.hidden_project,
+            version=self.dev_version,
+            title='Hidden project case on visible version',
+            status=TestCaseModel.Status.FAIL,
+            created_by=self.outsider,
+            updated_by=self.outsider,
+        )
+
+        member_result = execute_tool(
+            self.member,
+            'version_case_counts',
+            {'version_id': self.dev_version.pk},
+        )
+        admin_result = execute_tool(
+            self.admin,
+            'version_case_counts',
+            {'version_id': self.dev_version.pk},
+        )
+        member_record = member_result['records'][0]
+        admin_record = admin_result['records'][0]
+
+        self.assertEqual(member_result['metrics']['case_count'], 2)
+        self.assertEqual(member_record['case_count'], 2)
+        self.assertEqual(member_record['status_counts'], {
+            'pass': 1, 'fail': 1, 'na': 0, 'pending': 0,
+        })
+        self.assertEqual(admin_result['metrics']['case_count'], 3)
+        self.assertEqual(admin_record['case_count'], 3)
+        self.assertEqual(admin_record['status_counts'], {
+            'pass': 1, 'fail': 2, 'na': 0, 'pending': 0,
+        })
+        self.assertEqual(cross_project_case.version_id, self.dev_version.pk)
+
     def test_notification_summary_only_reads_personal_statistics_when_enabled(self):
         with patch('ai_assistant.assistant_tools.accessible_notifications') as scoped:
             admin_default = execute_tool(
@@ -1894,6 +1960,67 @@ class AiAssistantServiceTests(TestCase):
         })
         self.assertNotIn('title', planner_payload['focus'])
         self.assertNotIn('steps', planner_payload['focus'])
+
+    def test_focused_plan_can_query_only_the_current_dev_case(self):
+        self.create_current_model()
+        planner = self.provider_response(json.dumps({
+            'calls': [
+                {
+                    'tool': 'search_test_cases',
+                    'arguments': {'test_case_id': self.case.pk},
+                },
+                {
+                    'tool': 'execution_summary',
+                    'arguments': {'test_case_id': self.case.pk},
+                },
+            ],
+        }))
+        answer = self.provider_response('当前用例执行状态为失败。')
+
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[planner, answer],
+        ) as post:
+            result = answer_assistant_question(
+                self.member,
+                '当前这个用例的执行状态是什么？',
+                focus={'kind': 'test_case', 'id': self.case.pk},
+            )
+
+        self.assertEqual(result['sources'], [
+            {
+                'kind': 'test_case',
+                'id': self.case.pk,
+                'label': f'测试用例 #{self.case.pk}',
+            },
+            {
+                'kind': 'execution',
+                'id': self.case.pk,
+                'label': f'测试执行 #{self.case.pk}',
+            },
+        ])
+        planner_body = post.call_args_list[0].kwargs['json']
+        planner_payload = json.loads(planner_body['messages'][1]['content'])
+        described_tools = {
+            tool['tool']: tool['arguments'] for tool in planner_payload['tools']
+        }
+        self.assertIn('test_case_id', described_tools['search_test_cases'])
+        self.assertIn('test_case_id', described_tools['execution_summary'])
+        self.assertIn('当前/这个用例', planner_body['messages'][0]['content'])
+
+        answer_payload = json.loads(
+            post.call_args_list[1].kwargs['json']['messages'][1]['content']
+        )
+        tool_results = answer_payload['tool_results']
+        self.assertEqual(tool_results[0]['metrics'], {'total': 1, 'returned': 1})
+        self.assertEqual(
+            [record['id'] for record in tool_results[0]['records']],
+            [self.case.pk],
+        )
+        self.assertEqual(tool_results[1]['metrics']['total'], 1)
+        self.assertEqual(tool_results[1]['metrics']['status_counts'], {
+            'pass': 0, 'fail': 1, 'na': 0, 'pending': 0,
+        })
 
     def test_model_errors_are_safe_and_do_not_leak_provider_configuration(self):
         with self.assertRaises(services.AiModelNotConfiguredError) as missing:

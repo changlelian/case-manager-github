@@ -65,6 +65,7 @@ class SearchTestCasesArgumentsSerializer(StrictFieldsSerializer):
     query = serializers.CharField(max_length=100, required=False)
     project_id = serializers.IntegerField(min_value=1, required=False)
     version_id = serializers.IntegerField(min_value=1, required=False)
+    test_case_id = serializers.IntegerField(min_value=1, required=False)
     status = serializers.ChoiceField(
         choices=['pass', 'fail', 'na', 'pending'],
         required=False,
@@ -75,6 +76,7 @@ class SearchTestCasesArgumentsSerializer(StrictFieldsSerializer):
 class ExecutionSummaryArgumentsSerializer(StrictFieldsSerializer):
     project_id = serializers.IntegerField(min_value=1, required=False)
     version_id = serializers.IntegerField(min_value=1, required=False)
+    test_case_id = serializers.IntegerField(min_value=1, required=False)
     assignee_id = serializers.IntegerField(min_value=1, required=False)
     status = serializers.ChoiceField(
         choices=['pass', 'fail', 'na', 'pending'],

@@ -134,9 +134,10 @@ def search_test_cases(user, arguments):
             | Q(module__icontains=query)
             | Q(test_item__icontains=query)
         )
-    for key in ('project_id', 'version_id', 'status'):
+    for key in ('project_id', 'version_id', 'test_case_id', 'status'):
         if key in arguments:
-            queryset = queryset.filter(**{key: arguments[key]})
+            lookup = 'id' if key == 'test_case_id' else key
+            queryset = queryset.filter(**{lookup: arguments[key]})
 
     total = queryset.count()
     rows = queryset.values(
@@ -175,6 +176,7 @@ def execution_summary(user, arguments):
     for argument_key, lookup in (
         ('project_id', 'project_id'),
         ('version_id', 'version_id'),
+        ('test_case_id', 'id'),
         ('assignee_id', 'assigned_to_id'),
         ('status', 'status'),
     ):
@@ -239,26 +241,28 @@ def version_case_counts(user, arguments):
         lookup = 'id' if key == 'version_id' else key
         if key in arguments:
             queryset = queryset.filter(**{lookup: arguments[key]})
-    total_case_count = accessible_test_cases_for_agent(user).filter(
+    accessible_test_cases = accessible_test_cases_for_agent(user)
+    total_case_count = accessible_test_cases.filter(
         version__in=queryset,
     ).count()
+    accessible_case_filter = Q(testcases__in=accessible_test_cases)
     rows = queryset.annotate(
-        case_count=Count('testcases', filter=Q(testcases__is_deleted=False)),
+        case_count=Count('testcases', filter=accessible_case_filter),
         pass_count=Count(
             'testcases',
-            filter=Q(testcases__is_deleted=False, testcases__status='pass'),
+            filter=accessible_case_filter & Q(testcases__status='pass'),
         ),
         fail_count=Count(
             'testcases',
-            filter=Q(testcases__is_deleted=False, testcases__status='fail'),
+            filter=accessible_case_filter & Q(testcases__status='fail'),
         ),
         na_count=Count(
             'testcases',
-            filter=Q(testcases__is_deleted=False, testcases__status='na'),
+            filter=accessible_case_filter & Q(testcases__status='na'),
         ),
         pending_count=Count(
             'testcases',
-            filter=Q(testcases__is_deleted=False, testcases__status='pending'),
+            filter=accessible_case_filter & Q(testcases__status='pending'),
         ),
     ).values(
         'id', 'name', 'category', 'project_id', 'project__name', 'case_count',

@@ -71,6 +71,9 @@ PLANNER_SYSTEM_PROMPT = (
     'calls 数量必须为 1 到 3。只能使用下方列出的只读工具和参数；'
     '不得生成 SQL、URL、链接、写操作、密钥、令牌或任何秘密。'
     '如果问题无法用受控工具明确回答，仍只能选择最小范围的相关查询。'
+    '当请求提供 focus 且问题明确指“当前/这个用例”时，应为 '
+    'search_test_cases 或 execution_summary 传入该焦点 id 作为 test_case_id。'
+    '焦点不会限制其他全局问题；问题未明确指当前用例时，不得自动传入 test_case_id。'
 )
 
 ANSWER_SYSTEM_PROMPT = (
@@ -89,6 +92,7 @@ TOOL_DESCRIPTIONS = (
             'query': 'string, optional, max 100 characters',
             'project_id': 'positive integer, optional',
             'version_id': 'positive integer, optional',
+            'test_case_id': 'positive integer, optional',
             'status': 'pass|fail|na|pending, optional',
             'limit': 'integer 1..20, optional',
         },
@@ -98,6 +102,7 @@ TOOL_DESCRIPTIONS = (
         'arguments': {
             'project_id': 'positive integer, optional',
             'version_id': 'positive integer, optional',
+            'test_case_id': 'positive integer, optional',
             'assignee_id': 'positive integer, optional',
             'status': 'pass|fail|na|pending, optional',
             'group_by': 'project|version|status|assignee, optional',
