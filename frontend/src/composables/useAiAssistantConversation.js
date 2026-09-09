@@ -34,14 +34,40 @@ const getErrorCode = (error) => error?.response?.data?.code || error?.code || ''
 const getSafeErrorMessage = (errorCode) => safeErrorMessages[errorCode]
   || '暂时无法完成本次问答，请稍后重试'
 
-const defaultAsk = async (payload) => {
-  const { askAiAssistant } = await import('../api/aiAssistant.js')
-  return askAiAssistant(payload)
+const defaultAskStream = async (payload, handlers, signal) => {
+  const { askAiAssistantStream } = await import('../api/aiAssistant.js')
+  return askAiAssistantStream(payload, handlers, signal)
 }
 
-export const useAiAssistantConversation = ({ ask = defaultAsk, activeFocus } = {}) => {
+const stageMessages = {
+  planning: '正在识别问题…',
+  querying: '正在查询数据…',
+  answering: '正在生成回答…',
+}
+
+const isAbortError = (error) => error?.name === 'AbortError'
+
+export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {}) => {
   const sharedFocus = useAiAssistantFocus()
   const focusRef = activeFocus || sharedFocus.activeFocus
+  const streamAsk = askStream || (ask
+    ? async (payload, handlers, signal) => {
+      const response = await ask(payload, { signal })
+      if (signal?.aborted) {
+        const error = new Error('The request was aborted')
+        error.name = 'AbortError'
+        throw error
+      }
+      handlers.onMetadata?.({ basis: response?.basis, sources: response?.sources })
+      if (signal?.aborted) {
+        const error = new Error('The request was aborted')
+        error.name = 'AbortError'
+        throw error
+      }
+      handlers.onChunk?.(typeof response?.answer === 'string' ? response.answer : '')
+      return response
+    }
+    : defaultAskStream)
   const isOpen = ref(false)
   const draft = ref('')
   const messages = ref([])
@@ -49,7 +75,9 @@ export const useAiAssistantConversation = ({ ask = defaultAsk, activeFocus } = {
   const lastError = ref('')
   const lastErrorCode = ref('')
   const lastRequest = ref(null)
+  const replyStage = ref('')
   let requestVersion = 0
+  let activeRequest = null
 
   const isCurrentRequest = (request) => request.version === requestVersion
     && sameFocus(request.focus, normalizeFocus(focusRef.value))
@@ -61,13 +89,18 @@ export const useAiAssistantConversation = ({ ask = defaultAsk, activeFocus } = {
   ))
 
   const invalidateConversation = () => {
+    if (activeRequest?.version === requestVersion) {
+      activeRequest.controller.abort()
+    }
     requestVersion += 1
+    activeRequest = null
     draft.value = ''
     messages.value = []
     isReplying.value = false
     lastError.value = ''
     lastErrorCode.value = ''
     lastRequest.value = null
+    replyStage.value = ''
   }
 
   watch(focusRef, (nextFocus, previousFocus) => {
@@ -102,9 +135,52 @@ export const useAiAssistantConversation = ({ ask = defaultAsk, activeFocus } = {
       messages.value.push({ role: 'user', content: request.payload.question })
     }
 
+    const controller = new AbortController()
+    activeRequest = { ...request, controller }
+    let assistantIndex = -1
+    let metadata = { basis: '', sources: [] }
+    const getAssistantMessage = () => assistantIndex >= 0 ? messages.value[assistantIndex] : null
+    const ensureAssistantMessage = () => {
+      let assistantMessage = getAssistantMessage()
+      if (!assistantMessage && isCurrentRequest(request)) {
+        messages.value.push({
+          role: 'assistant',
+          content: '',
+          basis: metadata.basis,
+          sources: metadata.sources,
+        })
+        assistantIndex = messages.value.length - 1
+        assistantMessage = getAssistantMessage()
+      }
+      return assistantMessage
+    }
+
     try {
-      const response = await ask(request.payload)
-      const answer = typeof response?.answer === 'string' ? response.answer.trim() : ''
+      await streamAsk(request.payload, {
+        onStatus: (stage) => {
+          if (!isCurrentRequest(request)) return
+          replyStage.value = stageMessages[stage] || ''
+          if (stage === 'answering') ensureAssistantMessage()
+        },
+        onMetadata: (nextMetadata) => {
+          if (!isCurrentRequest(request)) return
+          metadata = {
+            basis: typeof nextMetadata?.basis === 'string' ? nextMetadata.basis.trim() : '',
+            sources: normalizeSources(nextMetadata?.sources),
+          }
+          const assistantMessage = getAssistantMessage()
+          if (assistantMessage) {
+            assistantMessage.basis = metadata.basis
+            assistantMessage.sources = metadata.sources
+          }
+        },
+        onChunk: (text) => {
+          if (!isCurrentRequest(request) || typeof text !== 'string') return
+          ensureAssistantMessage().content += text
+        },
+      }, controller.signal)
+
+      const answer = getAssistantMessage()?.content.trim() || ''
       if (!answer) {
         throw new Error('AI returned an empty answer')
       }
@@ -113,26 +189,33 @@ export const useAiAssistantConversation = ({ ask = defaultAsk, activeFocus } = {
         return false
       }
 
-      messages.value.push({
-        role: 'assistant',
-        content: answer,
-        basis: typeof response?.basis === 'string' ? response.basis.trim() : '',
-        sources: normalizeSources(response?.sources),
-      })
       lastRequest.value = null
+      replyStage.value = ''
       return true
     } catch (error) {
       if (!isCurrentRequest(request)) {
         return false
       }
 
+      if (isAbortError(error) || controller.signal.aborted) {
+        return false
+      }
+
+      const assistantMessage = getAssistantMessage()
+      if (assistantMessage && !assistantMessage.content.trim()) {
+        messages.value = messages.value.filter((message) => message !== assistantMessage)
+      }
+
       const errorCode = getErrorCode(error)
       lastErrorCode.value = errorCode
       lastError.value = getSafeErrorMessage(errorCode)
+      replyStage.value = ''
       return false
     } finally {
       if (isCurrentRequest(request)) {
         isReplying.value = false
+        replyStage.value = ''
+        if (activeRequest?.version === request.version) activeRequest = null
       }
     }
   }
@@ -169,6 +252,7 @@ export const useAiAssistantConversation = ({ ask = defaultAsk, activeFocus } = {
     isReplying,
     lastError,
     lastErrorCode,
+    replyStage,
     canRetry,
     openChat,
     closeChat,

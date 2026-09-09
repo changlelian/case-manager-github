@@ -6,9 +6,15 @@ results are fetched locally by bounded tool handlers, then projected into a
 separate answer request.
 """
 
+import hashlib
 import json
+import logging
 import re
+import time
+from collections import OrderedDict
 from collections.abc import Mapping
+from copy import deepcopy
+from threading import Event, RLock
 
 import requests
 from django.core.exceptions import ImproperlyConfigured
@@ -28,6 +34,15 @@ from .services import (
     _current_enabled_model,
     decrypt_api_key,
 )
+
+
+logger = logging.getLogger(__name__)
+PLAN_CACHE_CAPACITY = 128
+PLAN_CACHE_TTL_SECONDS = 60
+STREAM_SAFETY_TAIL_LIMIT = 128
+_plan_cache = OrderedDict()
+_plan_cache_lock = RLock()
+_plan_inflight = {}
 
 
 CLARIFICATION_DETAIL = '请换一种更具体的问法，或缩小查询范围。'
@@ -200,11 +215,12 @@ def _validate_focus(user, focus):
     return normalized_focus
 
 
-def _post_model_messages(config, messages):
+def _post_model_messages(config, messages, session=None):
     """Call the configured OpenAI-compatible endpoint without exposing errors."""
     try:
         api_key = decrypt_api_key(config.api_key_encrypted)
-        response = requests.post(
+        client = requests.post if session is None else session.post
+        response = client(
             f'{config.endpoint.rstrip("/")}/chat/completions',
             headers={
                 'Authorization': f'Bearer {api_key}',
@@ -253,6 +269,164 @@ def parse_plan(content):
         return serializer.validated_data
     except Exception as exc:
         raise _clarification_error() from exc
+
+
+def _direct_plan(normalized_question, normalized_focus):
+    calls_by_question = {
+        '版本用例统计': {'tool': 'version_case_counts', 'arguments': {}},
+        '版本对应的用例数': {'tool': 'version_case_counts', 'arguments': {}},
+        '查看操作日志': {'tool': 'operation_log_search', 'arguments': {}},
+    }
+    call = calls_by_question.get(normalized_question)
+    if call is None and (
+        normalized_question in ('当前用例执行情况', '当前这个用例的执行状态')
+        and normalized_focus is not None
+        and normalized_focus['kind'] == 'test_case'
+    ):
+        call = {
+            'tool': 'execution_summary',
+            'arguments': {
+                'test_case_id': normalized_focus['id'],
+                'group_by': 'status',
+            },
+        }
+    if call is None:
+        return None
+    return {'calls': [call]}
+
+
+def _plan_cache_key(user, config, normalized_question, normalized_focus):
+    updated_at = getattr(config, 'updated_at', None)
+    return (
+        getattr(user, 'pk', None),
+        config.pk,
+        (
+            updated_at.isoformat() if updated_at is not None else None,
+            config.model_name,
+            config.endpoint,
+            config.timeout_seconds,
+            config.is_enabled,
+            config.is_current,
+            hashlib.sha256(
+                config.api_key_encrypted.encode('utf-8'),
+            ).digest(),
+        ),
+        normalized_question,
+        tuple(sorted(normalized_focus.items())) if normalized_focus else None,
+    )
+
+
+def _cached_plan(cache_key):
+    now = time.monotonic()
+    with _plan_cache_lock:
+        cached = _plan_cache.get(cache_key)
+        if cached is None:
+            return None
+        expires_at, plan = cached
+        if expires_at <= now:
+            del _plan_cache[cache_key]
+            return None
+        _plan_cache.move_to_end(cache_key)
+        return deepcopy(plan)
+
+
+def _cache_plan(cache_key, plan):
+    with _plan_cache_lock:
+        _plan_cache[cache_key] = (time.monotonic() + PLAN_CACHE_TTL_SECONDS, deepcopy(plan))
+        _plan_cache.move_to_end(cache_key)
+        while len(_plan_cache) > PLAN_CACHE_CAPACITY:
+            _plan_cache.popitem(last=False)
+
+
+def _clear_plan_cache():
+    """Clear the process-local cache, primarily for deterministic tests."""
+    with _plan_cache_lock:
+        _plan_cache.clear()
+
+
+class _PlanFlight:
+    def __init__(self):
+        self.ready = Event()
+        self.error = None
+
+
+def _acquire_plan_flight(cache_key):
+    with _plan_cache_lock:
+        cached_plan = _cached_plan(cache_key)
+        if cached_plan is not None:
+            return cached_plan, None, False
+        flight = _plan_inflight.get(cache_key)
+        if flight is None:
+            flight = _PlanFlight()
+            _plan_inflight[cache_key] = flight
+            return None, flight, True
+        return None, flight, False
+
+
+def _complete_plan_flight(cache_key, flight, error=None):
+    with _plan_cache_lock:
+        if error is not None:
+            flight.error = error
+        _plan_inflight.pop(cache_key, None)
+        flight.ready.set()
+
+
+def _clone_flight_error(error):
+    safe_error_types = (
+        AiAssistantClarificationError,
+        AiProviderTimeoutError,
+        AiModelNotConfiguredError,
+        AiChatServiceError,
+    )
+    if type(error) in safe_error_types:
+        return type(error)()
+    return AiChatServiceError()
+
+
+def resolve_plan(user, config, normalized_question, normalized_focus, session=None):
+    """Return a validated plan and its non-sensitive resolution route."""
+    direct_plan = _direct_plan(normalized_question, normalized_focus)
+    if direct_plan is not None:
+        return parse_plan(_json_message(direct_plan)), 'direct'
+
+    cache_key = _plan_cache_key(
+        user, config, normalized_question, normalized_focus,
+    )
+    cached_plan, flight, owns_flight = _acquire_plan_flight(cache_key)
+    if cached_plan is not None:
+        return cached_plan, 'planner_cache'
+    if not owns_flight:
+        flight.ready.wait()
+        if flight.error is not None:
+            raise _clone_flight_error(flight.error) from None
+        cached_plan = _cached_plan(cache_key)
+        if cached_plan is not None:
+            return cached_plan, 'planner_cache'
+        return resolve_plan(
+            user,
+            config,
+            normalized_question,
+            normalized_focus,
+            session=session,
+        )
+
+    try:
+        planner_payload = {
+            'question': normalized_question,
+            'focus': normalized_focus,
+            'tools': TOOL_DESCRIPTIONS,
+        }
+        planner_content = _post_model_messages(config, [
+            {'role': 'system', 'content': PLANNER_SYSTEM_PROMPT},
+            {'role': 'user', 'content': _json_message(planner_payload)},
+        ], session=session)
+        plan = parse_plan(planner_content)
+        _cache_plan(cache_key, plan)
+    except BaseException as exc:
+        _complete_plan_flight(cache_key, flight, error=exc)
+        raise
+    _complete_plan_flight(cache_key, flight)
+    return deepcopy(plan), 'planner'
 
 
 def _execute_plan(user, plan):
@@ -331,34 +505,432 @@ def _collect_metadata(results):
     return '；'.join(basis_parts), sources
 
 
+def _safe_outcome(error):
+    if isinstance(error, AssistantFocusNotFoundError):
+        return error.code
+    if isinstance(error, AiChatServiceError):
+        return error.code
+    return 'unexpected_error'
+
+
 def answer_assistant_question(user, question, focus=None):
     """Answer a global read-only question through planned, bounded local tools."""
+    started_at = time.perf_counter()
+    route = 'preflight'
+    outcome = 'success'
+    plan = None
+    planned_at = None
+    tools_finished_at = None
+    finished_at = None
+    planner_ms = tools_ms = answer_ms = 0
+    try:
+        normalized_question, normalized_focus, config = _prepare_assistant_request(
+            user, question, focus,
+        )
+        route = 'planner'
+        plan, route = resolve_plan(
+            user, config, normalized_question, normalized_focus,
+        )
+        planned_at = time.perf_counter()
+        results = _execute_plan(user, plan)
+        projected_results = _project_tool_results(results)
+        basis, sources = _collect_metadata(results)
+        tools_finished_at = time.perf_counter()
+
+        answer_payload = {
+            'question': normalized_question,
+            'tool_results': projected_results,
+        }
+        answer = _validate_answer_content(_post_model_messages(config, [
+            {'role': 'system', 'content': ANSWER_SYSTEM_PROMPT},
+            {'role': 'user', 'content': _json_message(answer_payload)},
+        ]))
+        finished_at = time.perf_counter()
+        return {'answer': answer, 'basis': basis, 'sources': sources}
+    except Exception as exc:
+        outcome = _safe_outcome(exc)
+        raise
+    finally:
+        if finished_at is None:
+            finished_at = time.perf_counter()
+        if route == 'preflight':
+            planner_ms = tools_ms = answer_ms = 0
+        else:
+            planner_finished_at = (
+                planned_at if planned_at is not None else finished_at
+            )
+            tools_started_at = (
+                planned_at if planned_at is not None else finished_at
+            )
+            tools_ended_at = (
+                tools_finished_at if tools_finished_at is not None else finished_at
+            )
+            answer_started_at = (
+                tools_finished_at if tools_finished_at is not None else finished_at
+            )
+            planner_ms = round((planner_finished_at - started_at) * 1000)
+            tools_ms = round((tools_ended_at - tools_started_at) * 1000)
+            answer_ms = round((finished_at - answer_started_at) * 1000)
+        logger.info(
+            'ai_assistant_query_latency route=%s outcome=%s planner_ms=%d tools_ms=%d answer_ms=%d total_ms=%d tool_count=%d',
+            route,
+            outcome,
+            planner_ms,
+            tools_ms,
+            answer_ms,
+            round((finished_at - started_at) * 1000),
+            len(plan['calls']) if plan is not None else 0,
+        )
+
+
+def _prepare_assistant_request(user, question, focus):
+    """Run every validation that must happen before an SSE response starts."""
     if not has_ai_read_access(user):
         raise AiAssistantReadAccessDeniedError()
-    normalized_question = _normalize_question(question)
-    normalized_focus = _validate_focus(user, focus)
-    config = _current_enabled_model()
+    return (
+        _normalize_question(question),
+        _validate_focus(user, focus),
+        _current_enabled_model(),
+    )
 
-    planner_payload = {
-        'question': normalized_question,
-        'focus': normalized_focus,
-        'tools': TOOL_DESCRIPTIONS,
-    }
-    planner_content = _post_model_messages(config, [
-        {'role': 'system', 'content': PLANNER_SYSTEM_PROMPT},
-        {'role': 'user', 'content': _json_message(planner_payload)},
-    ])
-    plan = parse_plan(planner_content)
-    results = _execute_plan(user, plan)
-    projected_results = _project_tool_results(results)
-    basis, sources = _collect_metadata(results)
 
-    answer_payload = {
-        'question': normalized_question,
-        'tool_results': projected_results,
-    }
-    answer = _validate_answer_content(_post_model_messages(config, [
-        {'role': 'system', 'content': ANSWER_SYSTEM_PROMPT},
-        {'role': 'user', 'content': _json_message(answer_payload)},
-    ]))
-    return {'answer': answer, 'basis': basis, 'sources': sources}
+def _stream_model_messages(config, messages, session):
+    """Yield OpenAI-compatible answer deltas without exposing provider errors."""
+    response = None
+    try:
+        api_key = decrypt_api_key(config.api_key_encrypted)
+        response = session.post(
+            f'{config.endpoint.rstrip("/")}/chat/completions',
+            headers={
+                'Authorization': f'Bearer {api_key}',
+                'Content-Type': 'application/json',
+            },
+            json={
+                'model': config.model_name,
+                'messages': messages,
+                'stream': True,
+            },
+            timeout=config.timeout_seconds,
+            stream=True,
+        )
+        response.raise_for_status()
+        headers = getattr(response, 'headers', {})
+        content_type = (
+            headers.get('Content-Type', '') if isinstance(headers, Mapping) else ''
+        ).lower()
+        if 'text/event-stream' not in content_type:
+            content = response.json()['choices'][0]['message']['content']
+            if not isinstance(content, str) or not content:
+                raise AiChatServiceError()
+            yield content
+            return
+
+        completed = False
+        for line in response.iter_lines(decode_unicode=True):
+            if isinstance(line, bytes):
+                line = line.decode('utf-8')
+            if not isinstance(line, str) or not line.startswith('data:'):
+                continue
+            payload = line[5:].strip()
+            if payload == '[DONE]':
+                completed = True
+                break
+            if not payload:
+                raise AiChatServiceError()
+            try:
+                content = json.loads(payload)['choices'][0]['delta'].get(
+                    'content'
+                )
+            except (KeyError, IndexError, TypeError, ValueError) as exc:
+                raise AiChatServiceError() from exc
+            if content is None:
+                continue
+            if not isinstance(content, str):
+                raise AiChatServiceError()
+            if content:
+                yield content
+        if not completed:
+            raise AiChatServiceError()
+    except requests.Timeout as exc:
+        raise AiProviderTimeoutError() from exc
+    except (
+        ImproperlyConfigured,
+        UnicodeError,
+        requests.RequestException,
+        KeyError,
+        IndexError,
+        TypeError,
+        ValueError,
+        AttributeError,
+    ) as exc:
+        raise AiChatServiceError() from exc
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except (AttributeError, requests.RequestException):
+                pass
+
+
+class _SafeStreamingAnswerBuffer:
+    """Incrementally release text while retaining only a fixed-risk tail."""
+
+    _FORBIDDEN_SCHEMES = (
+        'https', 'http', 'ftp', 'mailto', 'tel', 'javascript', 'data', 'file',
+    )
+
+    def __init__(self):
+        self._tail = ''
+        self._mode = 'text'
+        self._pending_slash = False
+        self._bracket_state = 'text'
+        self._emitted_backslashes = 0
+        self._has_non_whitespace = False
+
+    def feed(self, text):
+        if not isinstance(text, str):
+            raise AiChatServiceError()
+        released = []
+        for char in text:
+            if not char.isspace():
+                self._has_non_whitespace = True
+            self._consume(char, released)
+        return ''.join(released)
+
+    def finalize(self):
+        if not self._has_non_whitespace:
+            raise AiChatServiceError()
+        if self._mode in ('explicit_colon', 'generic_double_slash', 'relative'):
+            raise AiChatServiceError()
+        released = []
+        if self._pending_slash:
+            self._emit('/', released)
+            self._pending_slash = False
+        self._flush_tail(released)
+        return ''.join(released)
+
+    def _consume(self, char, released):
+        if self._mode == 'token':
+            self._consume_token(char, released)
+            return
+        if self._mode == 'explicit_colon':
+            if char.isspace():
+                self._flush_tail(released)
+                self._mode = 'text'
+                self._emit(char, released)
+                return
+            raise AiChatServiceError()
+        if self._mode == 'generic_colon':
+            if char == '/':
+                self._append_tail(char)
+                self._mode = 'generic_one_slash'
+                return
+            self._flush_tail(released)
+            self._mode = 'text'
+            self._consume(char, released)
+            return
+        if self._mode == 'generic_one_slash':
+            if char == '/':
+                self._append_tail(char)
+                self._mode = 'generic_double_slash'
+                return
+            self._flush_tail(released)
+            self._mode = 'text'
+            self._consume(char, released)
+            return
+        if self._mode in ('generic_double_slash', 'relative'):
+            if char.isspace():
+                self._flush_tail(released)
+                self._mode = 'text'
+                self._emit(char, released)
+                return
+            raise AiChatServiceError()
+
+        if self._pending_slash:
+            if char == '/':
+                self._tail = '//'
+                self._pending_slash = False
+                self._mode = 'relative'
+                return
+            self._emit('/', released)
+            self._pending_slash = False
+        if self._is_scheme_start(char):
+            self._tail = char
+            self._mode = 'token'
+            return
+        if char == '/':
+            self._pending_slash = True
+            return
+        self._emit(char, released)
+
+    def _consume_token(self, char, released):
+        if self._is_scheme_char(char):
+            self._append_tail(char)
+            return
+        if char == ':':
+            self._append_tail(char)
+            scheme = self._tail[:-1].lower()
+            self._mode = (
+                'explicit_colon'
+                if any(scheme.endswith(value) for value in self._FORBIDDEN_SCHEMES)
+                else 'generic_colon'
+            )
+            return
+        self._flush_tail(released)
+        self._mode = 'text'
+        self._consume(char, released)
+
+    def _append_tail(self, char):
+        if len(self._tail) >= STREAM_SAFETY_TAIL_LIMIT:
+            raise AiChatServiceError()
+        self._tail += char
+        marker = self._tail.lower().find('www.')
+        if marker >= 0 and len(self._tail) > marker + 4:
+            raise AiChatServiceError()
+
+    def _flush_tail(self, released):
+        if self._tail:
+            for char in self._tail:
+                self._emit(char, released)
+            self._tail = ''
+
+    @staticmethod
+    def _is_scheme_start(char):
+        return char.isascii() and char.isalpha()
+
+    @staticmethod
+    def _is_scheme_char(char):
+        return char.isascii() and (char.isalnum() or char in '+.-')
+
+    def _emit(self, char, released):
+        if self._bracket_state == 'after_close':
+            if char == '(':
+                raise AiChatServiceError()
+            if not char.isspace():
+                self._bracket_state = 'text'
+
+        if char == '[':
+            self._bracket_state = 'open'
+            escape_count = 1 if self._emitted_backslashes % 2 == 0 else 2
+            for _ in range(escape_count):
+                self._append_released('\\', released)
+            self._append_released('[', released)
+            return
+        if self._bracket_state == 'open' and char == ']':
+            self._bracket_state = 'after_close'
+        self._append_released(char, released)
+
+    def _append_released(self, char, released):
+        released.append(char)
+        if char == '\\':
+            self._emitted_backslashes += 1
+        else:
+            self._emitted_backslashes = 0
+
+
+def _log_stream_latency(
+    route, outcome, started_at, planned_at, tools_finished_at, plan,
+):
+    finished_at = time.perf_counter()
+    if route == 'preflight':
+        planner_ms = tools_ms = answer_ms = 0
+    else:
+        planner_finished_at = planned_at if planned_at is not None else finished_at
+        tools_started_at = planned_at if planned_at is not None else finished_at
+        tools_ended_at = (
+            tools_finished_at if tools_finished_at is not None else finished_at
+        )
+        answer_started_at = (
+            tools_finished_at if tools_finished_at is not None else finished_at
+        )
+        planner_ms = round((planner_finished_at - started_at) * 1000)
+        tools_ms = round((tools_ended_at - tools_started_at) * 1000)
+        answer_ms = round((finished_at - answer_started_at) * 1000)
+    logger.info(
+        'ai_assistant_stream_latency route=%s outcome=%s planner_ms=%d tools_ms=%d answer_ms=%d total_ms=%d tool_count=%d',
+        route,
+        outcome,
+        planner_ms,
+        tools_ms,
+        answer_ms,
+        round((finished_at - started_at) * 1000),
+        len(plan['calls']) if plan is not None else 0,
+    )
+
+
+def stream_assistant_question(user, question, focus=None):
+    """Return an SSE-event iterator after completing all HTTP preflight work."""
+    started_at = time.perf_counter()
+    try:
+        normalized_question, normalized_focus, config = _prepare_assistant_request(
+            user, question, focus,
+        )
+    except Exception as exc:
+        _log_stream_latency('preflight', _safe_outcome(exc), started_at, None, None, None)
+        raise
+
+    def events():
+        session = None
+        route = 'planner'
+        outcome = 'success'
+        plan = None
+        planned_at = None
+        tools_finished_at = None
+        try:
+            session = requests.Session()
+            yield 'status', {'phase': 'planning'}
+            plan, route = resolve_plan(
+                user,
+                config,
+                normalized_question,
+                normalized_focus,
+                session=session,
+            )
+            planned_at = time.perf_counter()
+            yield 'status', {'phase': 'querying'}
+            results = _execute_plan(user, plan)
+            projected_results = _project_tool_results(results)
+            basis, sources = _collect_metadata(results)
+            tools_finished_at = time.perf_counter()
+            yield 'status', {'phase': 'answering'}
+            yield 'metadata', {'basis': basis, 'sources': sources}
+
+            answer_payload = {
+                'question': normalized_question,
+                'tool_results': projected_results,
+            }
+            buffer = _SafeStreamingAnswerBuffer()
+            for provider_chunk in _stream_model_messages(config, [
+                {'role': 'system', 'content': ANSWER_SYSTEM_PROMPT},
+                {'role': 'user', 'content': _json_message(answer_payload)},
+            ], session):
+                safe_text = buffer.feed(provider_chunk)
+                if safe_text:
+                    yield 'chunk', {'text': safe_text}
+            safe_tail = buffer.finalize()
+            if safe_tail:
+                yield 'chunk', {'text': safe_tail}
+            yield 'complete', {}
+        except GeneratorExit:
+            outcome = 'cancelled'
+            raise
+        except Exception as exc:
+            outcome = _safe_outcome(exc)
+            yield 'error', {'code': outcome}
+        finally:
+            try:
+                if session is not None:
+                    session.close()
+            except Exception:
+                pass
+            finally:
+                _log_stream_latency(
+                    route,
+                    outcome,
+                    started_at,
+                    planned_at,
+                    tools_finished_at,
+                    plan,
+                )
+
+    return events()

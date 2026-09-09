@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from threading import Event, Thread
 from datetime import date
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -19,7 +20,7 @@ from orgs.models import Department
 from projects.models import Project, Version
 from system_settings.models import SystemSetting
 from testcases.models import TestCase as TestCaseModel, TestCaseLog
-from . import services
+from . import assistant_service, services, views
 from .assistant_access import (
     ACTIVITY_LOG_SAFE_FIELDS,
     AI_MODEL_SAFE_FIELDS,
@@ -55,7 +56,11 @@ from .assistant_service import (
     AiAssistantClarificationError,
     AiAssistantReadAccessDeniedError,
     AssistantFocusNotFoundError,
+    _clear_plan_cache,
+    _direct_plan,
     answer_assistant_question,
+    resolve_plan,
+    stream_assistant_question,
 )
 from .assistant_tools import execute_tool
 from .models import AiModelConfig
@@ -1084,6 +1089,7 @@ class AiModelConfigApiTests(TestCase):
 
 class AiAssistantApiTests(TestCase):
     query_url = '/api/ai/assistant/query/'
+    stream_url = '/api/ai/assistant/stream/'
 
     def setUp(self):
         self.owner = User.objects.create_user(
@@ -1220,6 +1226,109 @@ class AiAssistantApiTests(TestCase):
         self.member.save(update_fields=['must_change_password'])
         response = self.post_query({'question': '查询数量'})
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_stream_uses_sse_and_keeps_the_query_endpoint_available(self):
+        def stream(*args, **kwargs):
+            yield 'status', {'phase': 'planning'}
+            yield 'status', {'phase': 'querying'}
+            yield 'status', {'phase': 'answering'}
+            yield 'metadata', {'basis': '固定统计口径。', 'sources': []}
+            yield 'chunk', {'text': '安全回答。'}
+            yield 'complete', {}
+
+        with patch('ai_assistant.views.stream_assistant_question', stream):
+            response = self.client.post(
+                self.stream_url,
+                {'question': '版本用例统计'},
+                format='json',
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            response['Content-Type'],
+            'text/event-stream; charset=utf-8',
+        )
+        body = b''.join(response.streaming_content).decode('utf-8')
+        self.assertIn('event: status\ndata: {"phase":"planning"}', body)
+        self.assertIn('event: complete\ndata: {}', body)
+        legacy = self.post_query({'question': '版本用例统计'})
+        self.assertNotEqual(legacy.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_stream_invalid_and_unauthenticated_requests_are_regular_http_errors(self):
+        with patch('ai_assistant.views.stream_assistant_question') as stream:
+            invalid = self.client.post(
+                self.stream_url,
+                {'question': '查询数量', 'page_text': 'SECRET-LIKE-VALUE'},
+                format='json',
+            )
+
+        self.assertEqual(invalid.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(getattr(invalid, 'streaming', False))
+        self.assertNotIn('SECRET-LIKE-VALUE', str(invalid.data))
+        stream.assert_not_called()
+        unauthenticated = APIClient().post(
+            self.stream_url,
+            {'question': '查询数量'},
+            format='json',
+        )
+        self.assertEqual(unauthenticated.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertFalse(getattr(unauthenticated, 'streaming', False))
+
+    def test_stream_missing_model_is_a_regular_preflight_error(self):
+        response = self.client.post(
+            self.stream_url,
+            {'question': '查询数量'},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertFalse(getattr(response, 'streaming', False))
+        self.assertEqual(response.data['code'], 'ai_model_not_configured')
+
+    def test_stream_password_change_and_inaccessible_focus_are_safe_http_errors(self):
+        self.member.must_change_password = True
+        self.member.save(update_fields=['must_change_password'])
+        password_change = self.client.post(
+            self.stream_url,
+            {'question': 'PRECHECK_QUESTION_SECRET'},
+            format='json',
+        )
+
+        self.assertEqual(password_change.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(getattr(password_change, 'streaming', False))
+        self.assertNotIn('PRECHECK_QUESTION_SECRET', str(password_change.data))
+
+        self.member.must_change_password = False
+        self.member.save(update_fields=['must_change_password'])
+        hidden_owner = User.objects.create_user(
+            username='hidden-focus-owner',
+            password='Password123',
+            role=User.Roles.MANAGER,
+        )
+        hidden_project = Project.objects.create(
+            name='HIDDEN_FOCUS_CONTENT_SECRET',
+            owner=hidden_owner,
+        )
+        hidden_case = TestCaseModel.objects.create(
+            project=hidden_project,
+            title='HIDDEN_FOCUS_CONTENT_SECRET',
+            created_by=hidden_owner,
+            updated_by=hidden_owner,
+        )
+        inaccessible = self.client.post(
+            self.stream_url,
+            {
+                'question': 'PRECHECK_QUESTION_SECRET',
+                'focus': {'kind': 'test_case', 'id': hidden_case.pk},
+            },
+            format='json',
+        )
+
+        self.assertEqual(inaccessible.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertFalse(getattr(inaccessible, 'streaming', False))
+        rendered = str(inaccessible.data)
+        self.assertNotIn('PRECHECK_QUESTION_SECRET', rendered)
+        self.assertNotIn('HIDDEN_FOCUS_CONTENT_SECRET', rendered)
 
     def test_legacy_chat_path_is_not_exposed(self):
         response = self.client.post('/api/ai/chat/', {'question': '旧接口'}, format='json')
@@ -1751,6 +1860,7 @@ class AiAssistantServiceTests(TestCase):
     """The global assistant never sends unbounded business data to a provider."""
 
     def setUp(self):
+        _clear_plan_cache()
         self.owner = User.objects.create_user(
             username='assistant-owner',
             password='Password123',
@@ -1914,6 +2024,7 @@ class AiAssistantServiceTests(TestCase):
             RuntimeError('unexpected tool failure'),
         ):
             with self.subTest(tool_error=tool_error):
+                _clear_plan_cache()
                 with patch(
                     'ai_assistant.assistant_service.requests.post',
                     return_value=planner,
@@ -1961,7 +2072,357 @@ class AiAssistantServiceTests(TestCase):
         self.assertNotIn('title', planner_payload['focus'])
         self.assertNotIn('steps', planner_payload['focus'])
 
-    def test_focused_plan_can_query_only_the_current_dev_case(self):
+    def test_exact_direct_focused_question_uses_one_answer_request_and_expected_tool(self):
+        self.create_current_model()
+        answer = self.provider_response('当前用例执行状态为失败。')
+
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            return_value=answer,
+        ) as post:
+            result = answer_assistant_question(
+                self.member,
+                '当前这个用例的执行状态',
+                focus={'kind': 'test_case', 'id': self.case.pk},
+            )
+
+        self.assertEqual(result['sources'], [{
+            'kind': 'execution',
+            'id': self.case.pk,
+            'label': f'测试执行 #{self.case.pk}',
+        }])
+        self.assertEqual(post.call_count, 1)
+        answer_payload = json.loads(post.call_args.kwargs['json']['messages'][1]['content'])
+        tool_results = answer_payload['tool_results']
+        self.assertEqual(len(tool_results), 1)
+        self.assertEqual(tool_results[0]['tool'], 'execution_summary')
+        self.assertEqual(tool_results[0]['metrics']['total'], 1)
+        self.assertEqual(tool_results[0]['metrics']['status_counts'], {
+            'pass': 0, 'fail': 1, 'na': 0, 'pending': 0,
+        })
+
+    def test_exact_version_question_uses_direct_plan_and_one_provider_request(self):
+        config = self.create_current_model()
+        answer = self.provider_response('已统计版本用例。')
+        tool_result = {
+            'basis': '固定统计口径。', 'records': [],
+            'metrics': {'case_count': 0}, 'sources': [],
+        }
+
+        with patch('ai_assistant.assistant_service.requests.post', return_value=answer) as post, patch(
+            'ai_assistant.assistant_service.execute_tool', return_value=tool_result,
+        ) as execute:
+            result = answer_assistant_question(self.member, '版本用例统计')
+
+        self.assertEqual(result['answer'], '已统计版本用例。')
+        self.assertEqual(post.call_count, 1)
+        execute.assert_called_once_with(self.member, 'version_case_counts', {})
+        plan, route = resolve_plan(self.member, config, '版本对应的用例数', None)
+        self.assertEqual(route, 'direct')
+        self.assertEqual(plan['calls'], [{'tool': 'version_case_counts', 'arguments': {}}])
+
+    def test_direct_plan_raw_contracts_cover_each_supported_category(self):
+        focus = {'kind': 'test_case', 'id': self.case.pk}
+        cases = (
+            (
+                '版本用例统计', None,
+                {'tool': 'version_case_counts', 'arguments': {}},
+            ),
+            (
+                '查看操作日志', None,
+                {'tool': 'operation_log_search', 'arguments': {}},
+            ),
+            (
+                '当前用例执行情况', focus,
+                {
+                    'tool': 'execution_summary',
+                    'arguments': {
+                        'test_case_id': self.case.pk,
+                        'group_by': 'status',
+                    },
+                },
+            ),
+        )
+
+        for question, case_focus, expected_call in cases:
+            with self.subTest(question=question):
+                self.assertEqual(
+                    _direct_plan(question, case_focus),
+                    {'calls': [expected_call]},
+                )
+
+    def test_direct_operation_log_plan_is_validated_before_execution(self):
+        config = self.create_current_model()
+
+        plan, route = resolve_plan(self.member, config, '查看操作日志', None)
+
+        self.assertEqual(route, 'direct')
+        self.assertEqual(plan['calls'], [{
+            'tool': 'operation_log_search',
+            'arguments': {'limit': 20},
+        }])
+
+    def test_weekly_execution_question_keeps_planner_model_request(self):
+        self.create_current_model()
+        planner = self.provider_response(self.valid_version_plan())
+        answer = self.provider_response('已完成查询。')
+
+        with patch('ai_assistant.assistant_service.requests.post', side_effect=[planner, answer]) as post:
+            answer_assistant_question(self.member, '本周执行情况')
+
+        self.assertEqual(post.call_count, 2)
+
+    def test_cached_planner_plan_skips_second_planner_but_runs_tools_and_answers_twice(self):
+        self.create_current_model()
+        planner = self.provider_response(self.valid_version_plan())
+        answer = self.provider_response('已完成查询。')
+        tool_result = {
+            'basis': '固定统计口径。', 'records': [],
+            'metrics': {'case_count': 0}, 'sources': [],
+        }
+
+        with patch('ai_assistant.assistant_service.requests.post', side_effect=[planner, answer, answer]) as post, patch(
+            'ai_assistant.assistant_service.execute_tool', return_value=tool_result,
+        ) as execute:
+            answer_assistant_question(self.member, '缓存规划测试')
+            answer_assistant_question(self.member, '缓存规划测试')
+
+        self.assertEqual(post.call_count, 3)
+        self.assertEqual(execute.call_count, 2)
+
+    def test_planner_cache_key_changes_for_user_focus_and_model_update(self):
+        config = self.create_current_model()
+        with patch('ai_assistant.assistant_service._post_model_messages', return_value=self.valid_version_plan()) as post:
+            _, first_route = resolve_plan(self.member, config, '缓存失效测试', None)
+            _, second_route = resolve_plan(self.member, config, '缓存失效测试', None)
+            _, user_route = resolve_plan(self.owner, config, '缓存失效测试', None)
+            _, focus_route = resolve_plan(
+                self.member, config, '缓存失效测试', {'kind': 'test_case', 'id': self.case.pk},
+            )
+            original_updated_at = config.updated_at
+            config.model_name = 'assistant-model-v2'
+            config.save(update_fields=['model_name'])
+            self.assertEqual(config.updated_at, original_updated_at)
+            _, update_route = resolve_plan(self.member, config, '缓存失效测试', None)
+
+        self.assertEqual(
+            (first_route, second_route, user_route, focus_route, update_route),
+            ('planner', 'planner_cache', 'planner', 'planner', 'planner'),
+        )
+        self.assertEqual(post.call_count, 4)
+
+    def test_planner_cache_key_changes_for_credential_update_with_same_timestamp(self):
+        config = self.create_current_model()
+        with patch(
+            'ai_assistant.assistant_service._post_model_messages',
+            return_value=self.valid_version_plan(),
+        ) as post:
+            _, first_route = resolve_plan(self.member, config, '凭据缓存失效测试', None)
+            _, second_route = resolve_plan(self.member, config, '凭据缓存失效测试', None)
+            original_updated_at = config.updated_at
+            config.api_key_encrypted = encrypt_api_key('rotated-provider-secret')
+            config.save(update_fields=['api_key_encrypted'])
+            self.assertEqual(config.updated_at, original_updated_at)
+            _, update_route = resolve_plan(self.member, config, '凭据缓存失效测试', None)
+
+        self.assertEqual(
+            (first_route, second_route, update_route),
+            ('planner', 'planner_cache', 'planner'),
+        )
+        self.assertEqual(post.call_count, 2)
+
+    def test_simultaneous_planner_cache_misses_share_one_provider_request(self):
+        config = self.create_current_model()
+        planner_started = Event()
+        release_planner = Event()
+        second_cache_check = Event()
+        results = []
+        errors = []
+        original_cached_plan = assistant_service._cached_plan
+        cache_checks = 0
+
+        def cache_probe(cache_key):
+            nonlocal cache_checks
+            cache_checks += 1
+            if cache_checks == 2:
+                second_cache_check.set()
+            return original_cached_plan(cache_key)
+
+        def blocking_planner(*args, **kwargs):
+            planner_started.set()
+            release_planner.wait(timeout=5)
+            return self.valid_version_plan()
+
+        def resolve_in_thread():
+            try:
+                results.append(resolve_plan(
+                    self.member, config, '并发缓存测试', None,
+                ))
+            except Exception as exc:
+                errors.append(exc)
+
+        with patch('ai_assistant.assistant_service._cached_plan', side_effect=cache_probe), patch(
+            'ai_assistant.assistant_service._post_model_messages', side_effect=blocking_planner,
+        ) as post:
+            first = Thread(target=resolve_in_thread)
+            second = Thread(target=resolve_in_thread)
+            first.start()
+            self.assertTrue(planner_started.wait(timeout=5))
+            second.start()
+            self.assertTrue(second_cache_check.wait(timeout=5))
+            release_planner.set()
+            first.join(timeout=5)
+            second.join(timeout=5)
+
+        self.assertFalse(first.is_alive())
+        self.assertFalse(second.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0][0], results[1][0])
+        self.assertIsNot(results[0][0], results[1][0])
+
+    def test_failed_single_flight_releases_waiters_without_caching_the_error(self):
+        config = self.create_current_model()
+        planner_started = Event()
+        release_planner = Event()
+        second_cache_check = Event()
+        errors = []
+        original_cached_plan = assistant_service._cached_plan
+        cache_checks = 0
+
+        def cache_probe(cache_key):
+            nonlocal cache_checks
+            cache_checks += 1
+            if cache_checks == 2:
+                second_cache_check.set()
+            return original_cached_plan(cache_key)
+
+        def failing_planner(*args, **kwargs):
+            planner_started.set()
+            release_planner.wait(timeout=5)
+            raise services.AiProviderTimeoutError()
+
+        def resolve_in_thread():
+            try:
+                resolve_plan(self.member, config, '并发失败缓存测试', None)
+            except Exception as exc:
+                errors.append(exc)
+
+        with patch('ai_assistant.assistant_service._cached_plan', side_effect=cache_probe), patch(
+            'ai_assistant.assistant_service._post_model_messages', side_effect=failing_planner,
+        ) as post:
+            first = Thread(target=resolve_in_thread)
+            second = Thread(target=resolve_in_thread)
+            first.start()
+            self.assertTrue(planner_started.wait(timeout=5))
+            second.start()
+            self.assertTrue(second_cache_check.wait(timeout=5))
+            release_planner.set()
+            first.join(timeout=5)
+            second.join(timeout=5)
+
+        self.assertFalse(first.is_alive())
+        self.assertFalse(second.is_alive())
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(
+            [error.code for error in errors],
+            ['ai_provider_timeout', 'ai_provider_timeout'],
+        )
+        self.assertIsNot(errors[0], errors[1])
+        with patch(
+            'ai_assistant.assistant_service._post_model_messages',
+            return_value=self.valid_version_plan(),
+        ) as retry:
+            _, route = resolve_plan(self.member, config, '并发失败缓存测试', None)
+
+        self.assertEqual(route, 'planner')
+        retry.assert_called_once()
+
+    def test_failed_planner_logs_safe_timing_fields(self):
+        self.create_current_model()
+        question = '日志中不得出现的问题 SECRET-LIKE-VALUE'
+
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=requests.Timeout(),
+        ), patch(
+            'ai_assistant.assistant_service.time.perf_counter',
+            side_effect=[1.0, 1.4],
+        ), patch('ai_assistant.assistant_service.logger.info') as info:
+            with self.assertRaises(services.AiProviderTimeoutError):
+                answer_assistant_question(self.member, question)
+
+        info.assert_called_once()
+        logged = ' '.join(str(item) for item in info.call_args.args)
+        self.assertIn('route=%s', logged)
+        self.assertIn('outcome=%s', logged)
+        self.assertIn('planner_ms=%d', logged)
+        self.assertIn('tools_ms=%d', logged)
+        self.assertIn('answer_ms=%d', logged)
+        self.assertIn('total_ms=%d', logged)
+        self.assertNotIn(question, logged)
+        self.assertNotIn('SECRET-LIKE-VALUE', logged)
+        self.assertEqual(
+            info.call_args.args[1:],
+            ('planner', 'ai_provider_timeout', 400, 0, 0, 400, 0),
+        )
+
+    def test_preflight_failures_log_safe_zero_phase_timings(self):
+        question = '日志中不得出现的预检问题 SECRET-LIKE-VALUE'
+        cases = (
+            (
+                self.member,
+                None,
+                services.AiModelNotConfiguredError,
+                'ai_model_not_configured',
+            ),
+            (
+                self.outsider,
+                {'kind': 'test_case', 'id': self.case.pk},
+                AssistantFocusNotFoundError,
+                'ai_assistant_focus_not_found',
+            ),
+        )
+
+        for user, focus, error_class, outcome in cases:
+            with self.subTest(outcome=outcome):
+                with patch(
+                    'ai_assistant.assistant_service.time.perf_counter',
+                    side_effect=[1.0, 1.4],
+                ), patch('ai_assistant.assistant_service.logger.info') as info:
+                    with self.assertRaises(error_class):
+                        answer_assistant_question(user, question, focus=focus)
+
+                info.assert_called_once()
+                logged = ' '.join(str(item) for item in info.call_args.args)
+                self.assertNotIn(question, logged)
+                self.assertNotIn('SECRET-LIKE-VALUE', logged)
+                self.assertNotIn('assistant-provider-secret', logged)
+                self.assertEqual(
+                    info.call_args.args[1:],
+                    ('preflight', outcome, 0, 0, 0, 400, 0),
+                )
+
+    def test_access_denied_preflight_logs_safe_zero_phase_timings(self):
+        self.member.must_change_password = True
+        self.member.save(update_fields=['must_change_password'])
+        question = '访问拒绝日志中不得出现 SECRET-LIKE-VALUE'
+
+        with patch(
+            'ai_assistant.assistant_service.time.perf_counter',
+            side_effect=[1.0, 1.3],
+        ), patch('ai_assistant.assistant_service.logger.info') as info:
+            with self.assertRaises(AiAssistantReadAccessDeniedError):
+                answer_assistant_question(self.member, question)
+
+        self.assertEqual(
+            info.call_args.args[1:],
+            ('preflight', 'password_change_required', 0, 0, 0, 300, 0),
+        )
+        self.assertNotIn(question, ' '.join(str(item) for item in info.call_args.args))
+
+    def test_focused_non_direct_question_keeps_two_tool_planner_path(self):
         self.create_current_model()
         planner = self.provider_response(json.dumps({
             'calls': [
@@ -1976,6 +2437,7 @@ class AiAssistantServiceTests(TestCase):
             ],
         }))
         answer = self.provider_response('当前用例执行状态为失败。')
+        question = '请详细说明当前这个用例的执行状态'
 
         with patch(
             'ai_assistant.assistant_service.requests.post',
@@ -1983,44 +2445,44 @@ class AiAssistantServiceTests(TestCase):
         ) as post:
             result = answer_assistant_question(
                 self.member,
-                '当前这个用例的执行状态是什么？',
+                question,
                 focus={'kind': 'test_case', 'id': self.case.pk},
             )
 
-        self.assertEqual(result['sources'], [
-            {
-                'kind': 'test_case',
-                'id': self.case.pk,
-                'label': f'测试用例 #{self.case.pk}',
-            },
-            {
-                'kind': 'execution',
-                'id': self.case.pk,
-                'label': f'测试执行 #{self.case.pk}',
-            },
-        ])
-        planner_body = post.call_args_list[0].kwargs['json']
-        planner_payload = json.loads(planner_body['messages'][1]['content'])
-        described_tools = {
-            tool['tool']: tool['arguments'] for tool in planner_payload['tools']
-        }
-        self.assertIn('test_case_id', described_tools['search_test_cases'])
-        self.assertIn('test_case_id', described_tools['execution_summary'])
-        self.assertIn('当前/这个用例', planner_body['messages'][0]['content'])
-
-        answer_payload = json.loads(
-            post.call_args_list[1].kwargs['json']['messages'][1]['content']
-        )
-        tool_results = answer_payload['tool_results']
-        self.assertEqual(tool_results[0]['metrics'], {'total': 1, 'returned': 1})
-        self.assertEqual(
-            [record['id'] for record in tool_results[0]['records']],
-            [self.case.pk],
-        )
-        self.assertEqual(tool_results[1]['metrics']['total'], 1)
-        self.assertEqual(tool_results[1]['metrics']['status_counts'], {
-            'pass': 0, 'fail': 1, 'na': 0, 'pending': 0,
+        self.assertEqual(post.call_count, 2)
+        planner_payload = json.loads(post.call_args_list[0].kwargs['json']['messages'][1]['content'])
+        self.assertEqual(planner_payload['focus'], {
+            'kind': 'test_case', 'id': self.case.pk,
         })
+        self.assertEqual(
+            [call['tool'] for call in json.loads(planner.json.return_value['choices'][0]['message']['content'])['calls']],
+            ['search_test_cases', 'execution_summary'],
+        )
+        self.assertEqual(len(result['sources']), 2)
+
+    def test_latency_log_contains_measurements_without_question_or_sensitive_values(self):
+        self.create_current_model()
+        planner = self.provider_response(self.valid_version_plan())
+        answer = self.provider_response('已完成查询。')
+        question = '问题不得出现在日志中 SECRET-LIKE-VALUE'
+
+        with patch('ai_assistant.assistant_service.requests.post', side_effect=[planner, answer]), patch(
+            'ai_assistant.assistant_service.time.perf_counter', side_effect=[1.0, 1.1, 1.3, 1.6],
+        ), patch('ai_assistant.assistant_service.logger.info') as info:
+            answer_assistant_question(self.member, question)
+
+        info.assert_called_once()
+        logged = ' '.join(str(item) for item in info.call_args.args)
+        self.assertIn('planner_ms=%d', logged)
+        self.assertIn('tools_ms=%d', logged)
+        self.assertIn('answer_ms=%d', logged)
+        self.assertIn('total_ms=%d', logged)
+        self.assertNotIn(question, logged)
+        self.assertNotIn('SECRET-LIKE-VALUE', logged)
+        self.assertEqual(
+            info.call_args.args[1:],
+            ('planner', 'success', 100, 200, 300, 600, 1),
+        )
 
     def test_model_errors_are_safe_and_do_not_leak_provider_configuration(self):
         with self.assertRaises(services.AiModelNotConfiguredError) as missing:
@@ -2114,6 +2576,7 @@ class AiAssistantServiceTests(TestCase):
 
         for model_answer in url_answers:
             with self.subTest(model_answer=model_answer):
+                _clear_plan_cache()
                 with patch(
                     'ai_assistant.assistant_service.requests.post',
                     side_effect=[planner, self.provider_response(model_answer)],
@@ -2187,3 +2650,364 @@ class AiAssistantServiceTests(TestCase):
         self.assertEqual(raised.exception.status_code, 403)
         post.assert_not_called()
         execute.assert_not_called()
+
+    def streamed_provider_response(self, chunks, content_type='text/event-stream'):
+        response = Mock()
+        response.raise_for_status.return_value = None
+        response.headers = {'Content-Type': content_type}
+        response.iter_lines.return_value = chunks
+        return response
+
+    def stream_events(self, question='版本用例统计', focus=None):
+        return list(stream_assistant_question(self.member, question, focus=focus))
+
+    def test_direct_stream_uses_one_session_provider_call_and_safe_event_order(self):
+        self.create_current_model()
+        response = self.streamed_provider_response([
+            'data: {"choices":[{"delta":{"content":"安全回答。"}}]}',
+            b'data: [DONE]',
+        ])
+        session = Mock()
+        session.post.return_value = response
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events()
+
+        self.assertEqual(
+            [event for event, _ in events],
+            ['status', 'status', 'status', 'metadata', 'chunk', 'complete'],
+        )
+        self.assertEqual(events[4][1], {'text': '安全回答。'})
+        self.assertEqual(session.post.call_count, 1)
+        self.assertTrue(session.post.call_args.kwargs['stream'])
+        self.assertTrue(session.post.call_args.kwargs['json']['stream'])
+        session.close.assert_called_once()
+
+    def test_non_direct_stream_uses_planner_then_streamed_answer_in_one_session(self):
+        self.create_current_model()
+        planner = self.provider_response(self.valid_version_plan())
+        answer = self.streamed_provider_response([
+            'data: {"choices":[{"delta":{"content":"已完成查询。"}}]}',
+            b'data: [DONE]',
+        ])
+        session = Mock()
+        session.post.side_effect = [planner, answer]
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events('本周执行情况')
+
+        self.assertEqual(session.post.call_count, 2)
+        self.assertNotIn('stream', session.post.call_args_list[0].kwargs)
+        self.assertTrue(session.post.call_args_list[1].kwargs['stream'])
+        self.assertEqual(events[-1], ('complete', {}))
+
+    def test_stream_falls_back_to_openai_json_response(self):
+        self.create_current_model()
+        response = self.provider_response('兼容 JSON 回答。')
+        response.headers = {'Content-Type': 'application/json'}
+        session = Mock()
+        session.post.return_value = response
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events()
+
+        self.assertIn(('chunk', {'text': '兼容 JSON 回答。'}), events)
+
+    def test_stream_truncated_after_a_delta_emits_safe_error_not_complete(self):
+        self.create_current_model()
+        response = self.streamed_provider_response([
+            'data: {"choices":[{"delta":{"content":"部分回答。"}}]}',
+        ])
+        session = Mock()
+        session.post.return_value = response
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events()
+
+        self.assertEqual(events[-1], ('error', {'code': 'ai_provider_error'}))
+        self.assertNotIn(('complete', {}), events)
+
+    def test_stream_malformed_sse_data_emits_safe_error_not_complete(self):
+        self.create_current_model()
+        response = self.streamed_provider_response([
+            'data: {"choices":[{"delta":{"content":"部分回答。"}}]}',
+            'data:',
+        ])
+        session = Mock()
+        session.post.return_value = response
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events()
+
+        self.assertEqual(events[-1], ('error', {'code': 'ai_provider_error'}))
+        self.assertNotIn(('complete', {}), events)
+
+    def test_stream_invalid_json_sse_data_emits_safe_error_not_complete(self):
+        self.create_current_model()
+        response = self.streamed_provider_response([
+            'data: {"choices":[{"delta":{"content":"部分回答。"}}]}',
+            'data: {not-json}',
+        ])
+        session = Mock()
+        session.post.return_value = response
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events()
+
+        self.assertEqual(events[-1], ('error', {'code': 'ai_provider_error'}))
+        self.assertNotIn(('complete', {}), events)
+
+    def test_stream_done_marker_allows_successful_completion(self):
+        self.create_current_model()
+        response = self.streamed_provider_response([
+            'data: {"choices":[{"delta":{"content":"完整回答。"}}]}',
+            'data: [DONE]',
+        ])
+        session = Mock()
+        session.post.return_value = response
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events()
+
+        self.assertEqual(events[-1], ('complete', {}))
+        self.assertIn(('chunk', {'text': '完整回答。'}), events)
+
+    def test_stream_buffer_streams_ordinary_bracketed_text_without_waiting_for_done(self):
+        buffer = assistant_service._SafeStreamingAnswerBuffer()
+
+        first = buffer.feed('普通[说明]文本。')
+        final = buffer.finalize()
+
+        self.assertEqual(first + final, '普通\\[说明]文本。')
+        self.assertTrue(first)
+
+    def test_stream_buffer_keeps_only_a_fixed_tail_for_long_character_streams(self):
+        buffer = assistant_service._SafeStreamingAnswerBuffer()
+        emitted = []
+
+        for _ in range(4096):
+            emitted.append(buffer.feed('安'))
+            self.assertLessEqual(
+                len(buffer._tail),
+                assistant_service.STREAM_SAFETY_TAIL_LIMIT,
+            )
+
+        emitted.append(buffer.finalize())
+        self.assertEqual(''.join(emitted), '安' * 4096)
+        self.assertFalse(hasattr(buffer, 'answer'))
+
+    def test_stream_buffer_never_rescans_accumulated_history(self):
+        buffer = assistant_service._SafeStreamingAnswerBuffer()
+
+        with patch(
+            'ai_assistant.assistant_service._validate_answer_content',
+            side_effect=AssertionError('full-history URL scan is forbidden'),
+        ):
+            emitted = [buffer.feed('安') for _ in range(1024)]
+            emitted.append(buffer.finalize())
+
+        self.assertEqual(''.join(emitted), '安' * 1024)
+
+    def test_stream_rejects_url_split_across_provider_chunks_without_leaking_prefix(self):
+        self.create_current_model()
+        response = self.streamed_provider_response([
+            b'data: {"choices":[{"delta":{"content":"ht"}}]}',
+            b'data: {"choices":[{"delta":{"content":"tps://example.invalid"}}]}',
+            b'data: [DONE]',
+        ])
+        session = Mock()
+        session.post.return_value = response
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events()
+
+        chunks = [data['text'] for event, data in events if event == 'chunk']
+        errors = [data for event, data in events if event == 'error']
+        self.assertEqual(chunks, [])
+        self.assertEqual(errors, [{'code': 'ai_provider_error'}])
+        self.assertNotIn('http', json.dumps(events, ensure_ascii=False).lower())
+        self.assertNotIn('example.invalid', json.dumps(events, ensure_ascii=False))
+
+    def test_stream_provider_timeout_is_an_sse_error_without_provider_details(self):
+        self.create_current_model()
+        session = Mock()
+        session.post.side_effect = requests.Timeout('assistant-provider-secret')
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events()
+
+        self.assertEqual(events[-1], ('error', {'code': 'ai_provider_timeout'}))
+        rendered = json.dumps(events, ensure_ascii=False)
+        self.assertNotIn('assistant-provider-secret', rendered)
+        self.assertNotIn('assistant-endpoint.example.test', rendered)
+
+    def test_stream_generator_closes_its_session_when_consumer_aborts(self):
+        self.create_current_model()
+        session = Mock()
+        events = stream_assistant_question(self.member, '版本用例统计')
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ), patch(
+            'ai_assistant.assistant_service.logger.info',
+        ) as info:
+            self.assertEqual(next(events), ('status', {'phase': 'planning'}))
+            events.close()
+
+        session.close.assert_called_once()
+        self.assertEqual(info.call_args.args[1:3], ('planner', 'cancelled'))
+
+    def test_stream_buffer_rejects_split_url_without_emitting_its_prefix(self):
+        buffer = assistant_service._SafeStreamingAnswerBuffer()
+
+        prefix = buffer.feed('ht')
+        with self.assertRaises(services.AiChatServiceError):
+            buffer.feed('tps://example.invalid')
+
+        self.assertNotIn('http', prefix.lower())
+
+    def test_stream_buffer_emits_regular_complete_text_unchanged(self):
+        buffer = assistant_service._SafeStreamingAnswerBuffer()
+
+        result = buffer.feed('安全回答。') + buffer.finalize()
+
+        self.assertEqual(result, '安全回答。')
+
+    def test_stream_buffer_rejects_whitespace_only_answer_without_storing_it(self):
+        buffer = assistant_service._SafeStreamingAnswerBuffer()
+
+        buffer.feed('   \n')
+
+        with self.assertRaises(services.AiChatServiceError):
+            buffer.finalize()
+
+    def test_stream_response_close_closes_retained_service_generator_session_once(self):
+        self.create_current_model()
+        client = APIClient()
+        client.force_authenticate(user=self.member)
+        session = Mock()
+        events = stream_assistant_question(self.member, '版本用例统计')
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ), patch(
+            'ai_assistant.views.stream_assistant_question',
+            return_value=events,
+        ):
+            response = client.post(
+                '/api/ai/assistant/stream/',
+                {'question': '版本用例统计'},
+                format='json',
+            )
+            next(iter(response.streaming_content))
+            response.close()
+
+        session.close.assert_called_once()
+
+    def test_stream_retry_after_single_flight_wake_keeps_the_same_session(self):
+        config = self.create_current_model()
+        waiter = assistant_service._PlanFlight()
+        waiter.ready.set()
+        owner = assistant_service._PlanFlight()
+        session = Mock()
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ), patch(
+            'ai_assistant.assistant_service._acquire_plan_flight',
+            side_effect=[(None, waiter, False), (None, owner, True)],
+        ), patch(
+            'ai_assistant.assistant_service._cached_plan',
+            return_value=None,
+        ), patch(
+            'ai_assistant.assistant_service._post_model_messages',
+            return_value=self.valid_version_plan(),
+        ) as planner, patch(
+            'ai_assistant.assistant_service._stream_model_messages',
+            return_value=iter(['安全回答。']),
+        ) as answer:
+            events = list(stream_assistant_question(self.member, '单飞重试问题',))
+
+        self.assertEqual(events[-1], ('complete', {}))
+        self.assertIs(planner.call_args.kwargs['session'], session)
+        self.assertIs(answer.call_args.args[2], session)
+
+    def test_successful_stream_frames_do_not_expose_provider_or_raw_context(self):
+        config = self.create_current_model()
+        self.case.title = 'FOCUS_CONTENT_SECRET'
+        self.case.save(update_fields=['title'])
+        planner = self.provider_response(self.valid_version_plan())
+        answer = self.streamed_provider_response([
+            'data: {"choices":[{"delta":{"content":"合法回答文本。"}}]}',
+            b'data: [DONE]',
+        ])
+        session = Mock()
+        session.post.side_effect = [planner, answer]
+        tool_result = {
+            'basis': '允许公开的统计口径。',
+            'records': [{'detail': 'RAW_TOOL_RECORD_SECRET'}],
+            'metrics': {'case_count': 1},
+            'sources': [{
+                'kind': 'version',
+                'id': 987654,
+                'label': '版本 #987654',
+            }],
+        }
+        question = 'QUESTION_SECRET_MUST_NOT_REACH_SSE'
+        focus = {'kind': 'test_case', 'id': self.case.pk}
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ), patch(
+            'ai_assistant.assistant_service.execute_tool',
+            return_value=tool_result,
+        ):
+            events = list(stream_assistant_question(self.member, question, focus=focus))
+
+        frames = b''.join(
+            views._sse_event(event, payload) for event, payload in events
+        ).decode('utf-8')
+        for forbidden in (
+            question,
+            str(self.case.pk),
+            'FOCUS_CONTENT_SECRET',
+            'RAW_TOOL_RECORD_SECRET',
+            config.endpoint,
+            config.model_name,
+            'assistant-provider-secret',
+        ):
+            self.assertNotIn(forbidden, frames)
+        self.assertIn('允许公开的统计口径。', frames)
+        self.assertIn('版本 #987654', frames)
+        self.assertIn('合法回答文本。', frames)

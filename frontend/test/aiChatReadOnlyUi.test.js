@@ -16,6 +16,17 @@ test('the global composer is available without a test case focus', () => {
   assert.doesNotMatch(source, /!hasContext|hasContext \?/)
 })
 
+test('keeps streamed progress live and preserves safe read-only rendering boundaries', () => {
+  const source = readFileSync(widgetPath, 'utf8')
+
+  assert.match(source, /aria-live="polite"/)
+  assert.match(source, /replyStage \|\| 'AI 正在思考…'/)
+  assert.match(source, /v-if="message\.role === 'assistant'"[\s\S]*v-html="renderAiAssistantMarkdown\(message\.content\)"/)
+  assert.match(source, /v-else class="chat-message-content">\{\{ message\.content \}\}/)
+  assert.match(source, /<p>\{\{ message\.basis \}\}<\/p>/)
+  assert.match(source, /\{\{ item\.source\.label \}\}/)
+})
+
 test('quick question handler only fills draft and focuses input while idle', () => {
   const source = readFileSync(widgetPath, 'utf8')
 

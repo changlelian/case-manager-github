@@ -1,7 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
-from .views import AiAssistantQueryView, AiModelConfigViewSet
+from .views import AiAssistantQueryView, AiAssistantStreamView, AiModelConfigViewSet
 
 
 router = DefaultRouter()
@@ -12,6 +12,11 @@ urlpatterns = [
         'assistant/query/',
         AiAssistantQueryView.as_view(),
         name='ai-assistant-query',
+    ),
+    path(
+        'assistant/stream/',
+        AiAssistantStreamView.as_view(),
+        name='ai-assistant-stream',
     ),
     path('', include(router.urls)),
 ]
