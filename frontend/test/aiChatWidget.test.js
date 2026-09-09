@@ -72,3 +72,15 @@ test('presents the Xiaoao assistant welcome area and quick questions', () => {
   assert.match(source, /@click="fillQuickQuestion\(question\)"/)
   assert.match(source, /linear-gradient\(135deg, #163d71, #265fae\)/)
 })
+
+test('keeps header controls legible and composer states visually distinct', () => {
+  const source = readFileSync(widgetPath, 'utf8')
+
+  assert.match(source, /\.chat-header-actions \.el-button\s*\{[\s\S]*?color:\s*#fff[;\s]*[\s\S]*?background:\s*transparent/)
+  assert.match(source, /\.chat-header-actions \.el-button:focus-visible\s*\{[\s\S]*?outline:\s*2px solid/)
+  assert.match(source, /\.chat-composer \.el-button:not\(\.is-disabled\)\s*\{[\s\S]*?background:\s*#2f70b4[;\s]*[\s\S]*?border-color:\s*#2f70b4/)
+  const disabledComposerStyles = source.match(/\.chat-composer \.el-button\.is-disabled\s*\{[\s\S]*?\}/)?.[0] || ''
+  assert.match(disabledComposerStyles, /background:\s*#eef2f6/)
+  assert.match(disabledComposerStyles, /border-color:\s*#d8e0e8/)
+  assert.match(disabledComposerStyles, /cursor:\s*not-allowed/)
+})

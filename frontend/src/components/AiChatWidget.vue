@@ -335,6 +335,22 @@ onUnmounted(() => {
   gap: 2px;
 }
 
+.chat-header-actions .el-button {
+  color: #fff;
+  background: transparent;
+}
+
+.chat-header-actions .el-button:hover,
+.chat-header-actions .el-button:focus-visible {
+  color: #fff;
+  background: rgb(255 255 255 / 16%);
+}
+
+.chat-header-actions .el-button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
 .chat-messages {
   display: flex;
   min-height: 0;
@@ -574,10 +590,18 @@ onUnmounted(() => {
   box-shadow: 0 0 0 2px rgb(65 132 198 / 14%);
 }
 
-.chat-composer .el-button {
+.chat-composer .el-button:not(.is-disabled) {
   flex: none;
   background: #2f70b4;
   border-color: #2f70b4;
+}
+
+.chat-composer .el-button.is-disabled {
+  flex: none;
+  border-color: #d8e0e8;
+  background: #eef2f6;
+  color: #9aaabd;
+  cursor: not-allowed;
 }
 
 .chat-panel-enter-active,
