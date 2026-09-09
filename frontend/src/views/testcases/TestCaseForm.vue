@@ -206,6 +206,18 @@
         <el-tabs type="border-card">
           <el-tab-pane label="成员备注">
             <div class="comments-section">
+              <div class="add-comment" v-if="canComment">
+                <el-input
+                  v-model="newComment"
+                  type="textarea"
+                  :rows="3"
+                  placeholder="发表您的备注..."
+                />
+                <div style="margin-top: 10px; text-align: right;">
+                  <el-button type="primary" @click="submitComment" :loading="commentLoading">发布备注</el-button>
+                </div>
+              </div>
+
               <div v-if="comments.length === 0" class="no-comments">
                 暂无备注
               </div>
@@ -237,18 +249,6 @@
                   </div>
                 </div>
               </div>
-
-              <div class="add-comment" v-if="canComment">
-                <el-input
-                  v-model="newComment"
-                  type="textarea"
-                  :rows="3"
-                  placeholder="发表您的备注..."
-                />
-                <div style="margin-top: 10px; text-align: right;">
-                  <el-button type="primary" @click="submitComment" :loading="commentLoading">发布备注</el-button>
-                </div>
-              </div>
             </div>
           </el-tab-pane>
 
@@ -270,6 +270,9 @@
                  <el-timeline-item v-if="logs.length === 0" timestamp="暂无日志" placement="top">
                  </el-timeline-item>
                </el-timeline>
+               <div v-if="hasMoreLogs" class="log-load-more">
+                 <el-button link type="primary" :loading="logsLoading" @click="loadMoreLogs">加载更多记录</el-button>
+               </div>
              </div>
           </el-tab-pane>
         </el-tabs>
@@ -373,16 +376,17 @@ const moduleOptions = ref([])
 const projects = ref([])
 const attachments = ref([])
 const logs = ref([])
+const logsTotal = ref(0)
+const logsLoading = ref(false)
+const logsPageSize = 20
 const comments = ref([])
 const commentLoading = ref(false)
 const newComment = ref('')
 const editingCommentId = ref(null)
 const editingContent = ref('')
 
-const canComment = computed(() => {
-  if (isViewMode.value) return false
-  return true
-})
+const canComment = computed(() => Boolean(isExistingTestCase.value))
+const hasMoreLogs = computed(() => logs.value.length < logsTotal.value)
 
 const form = reactive({
   project: null,
@@ -441,15 +445,25 @@ const clearAiFocus = () => {
   clearFocus()
 }
 
-const fetchLogs = async () => {
+const fetchLogs = async ({ append = false } = {}) => {
   if (!props.testCaseId) return
+  if (append && !hasMoreLogs.value) return
+
+  const offset = append ? logs.value.length : 0
+  logsLoading.value = true
   try {
-    const res = await getTestCaseLogs(props.testCaseId)
-    logs.value = res
+    const res = await getTestCaseLogs(props.testCaseId, { limit: logsPageSize, offset })
+    const page = Array.isArray(res) ? res : (res.results || [])
+    logs.value = append ? [...logs.value, ...page] : page
+    logsTotal.value = Number.isFinite(res?.count) ? res.count : logs.value.length
   } catch (error) {
     console.error('Failed to fetch logs', error)
+  } finally {
+    logsLoading.value = false
   }
 }
+
+const loadMoreLogs = () => fetchLogs({ append: true })
 
 const fetchComments = async () => {
   if (!props.testCaseId) return
@@ -625,6 +639,8 @@ const resetForm = () => {
   attachments.value = []
   moduleOptions.value = []
   logs.value = []
+  logsTotal.value = 0
+  logsLoading.value = false
   comments.value = []
   newComment.value = ''
   editingCommentId.value = null

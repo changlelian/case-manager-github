@@ -28,8 +28,8 @@ export const batchUpdateTestCases = (ids, data) => {
   return api.post('testcases/batch-update/', { ids, data })
 }
 
-export const getTestCaseLogs = (id) => {
-  return api.get(`testcases/${id}/logs/`)
+export const getTestCaseLogs = (id, params = {}) => {
+  return api.get(`testcases/${id}/logs/`, { params })
 }
 
 export const importTestCases = (data) => {
