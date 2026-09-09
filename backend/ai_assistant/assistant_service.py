@@ -298,13 +298,11 @@ def _direct_prompt_skill(candidates):
 
 
 def _planner_candidates(candidates):
-    """Expose one deterministic highest-priority scenario to the planner."""
-    if not candidates:
-        return []
-    return [min(
+    """Expose every nominated scenario in deterministic priority order."""
+    return sorted(
         candidates,
         key=lambda candidate: (-candidate[0].priority, candidate[0].slug),
-    )]
+    )
 
 
 def _global_prompt_constraints(skills):
@@ -601,7 +599,8 @@ def resolve_plan(
                 'role': 'system',
                 'content': _system_prompt(
                     PLANNER_SYSTEM_PROMPT
-                    + '仅当候选技能确实在语义上适用时选择其 skill_slug；否则省略或设为 null。',
+                    + '仅当候选技能确实在语义上适用时选择其 skill_slug；否则省略或设为 null。'
+                    + '若多个候选都适用，选择 priority 更高的候选。',
                     _global_prompt_constraints(skills),
                 ),
             },

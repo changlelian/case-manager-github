@@ -3099,7 +3099,7 @@ class AiAssistantServiceTests(TestCase):
 
         self.assertEqual(normalize.call_count, 4)
 
-    def test_planner_uses_only_the_deterministic_highest_priority_candidate(self):
+    def test_planner_orders_candidates_by_priority_and_applies_the_selected_rule(self):
         self.write_skill(
             name='Low priority',
             slug='low-priority',
@@ -3134,16 +3134,55 @@ class AiAssistantServiceTests(TestCase):
             answer_assistant_question(self.member, '优先级冲突')
 
         planner_payload = json.loads(post.call_args_list[0].kwargs['json']['messages'][1]['content'])
-        self.assertEqual(planner_payload['skill_candidates'], [{
-            'skill_slug': 'high-priority',
-            'priority': 400,
-            'keyword_match': True,
-            'keywords': ['优先级冲突'],
-            'semantic_intent': '高优先级规则。',
-        }])
+        self.assertEqual(
+            [candidate['skill_slug'] for candidate in planner_payload['skill_candidates']],
+            ['high-priority', 'low-priority'],
+        )
         answer_prompt = post.call_args_list[1].kwargs['json']['messages'][0]['content']
         self.assertIn('HIGH_PRIORITY_CONSTRAINT', answer_prompt)
         self.assertNotIn('LOW_PRIORITY_CONSTRAINT', answer_prompt)
+
+    def test_keyword_candidate_remains_selectable_beside_unrelated_higher_semantic_rule(self):
+        self.write_skill(
+            name='Unrelated semantic rule',
+            slug='unrelated-semantic-rule',
+            priority=400,
+            semantic_intent='仅适用于用户请求风险评估。',
+            body='UNRELATED_SEMANTIC_CONSTRAINT',
+        )
+        self.write_skill(
+            name='Release rule',
+            slug='release-rule',
+            priority=200,
+            keywords=['发布说明'],
+            semantic_intent='适用于发布说明。',
+            body='RELEASE_CONSTRAINT',
+        )
+        self.create_current_model()
+        selected_plan = json.dumps({
+            'calls': [{
+                'tool': 'version_case_counts',
+                'arguments': {'version_id': self.version.pk},
+            }],
+            'skill_slug': 'release-rule',
+        })
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[
+                self.provider_response(selected_plan),
+                self.provider_response('模型回答。'),
+            ],
+        ) as post:
+            answer_assistant_question(self.member, '请给出发布说明。')
+
+        planner_payload = json.loads(post.call_args_list[0].kwargs['json']['messages'][1]['content'])
+        self.assertEqual(
+            [candidate['skill_slug'] for candidate in planner_payload['skill_candidates']],
+            ['unrelated-semantic-rule', 'release-rule'],
+        )
+        answer_prompt = post.call_args_list[1].kwargs['json']['messages'][0]['content']
+        self.assertIn('RELEASE_CONSTRAINT', answer_prompt)
+        self.assertNotIn('UNRELATED_SEMANTIC_CONSTRAINT', answer_prompt)
 
     def test_fixed_reply_stream_preserves_the_prevalidated_original_body(self):
         fixed_body = '[保留原始方括号内容]'
@@ -3209,11 +3248,55 @@ class AiAssistantServiceTests(TestCase):
         planner_payload = json.loads(session.post.call_args_list[0].kwargs['json']['messages'][1]['content'])
         self.assertEqual(
             [candidate['skill_slug'] for candidate in planner_payload['skill_candidates']],
-            ['high-priority'],
+            ['high-priority', 'low-priority'],
         )
         answer_prompt = session.post.call_args_list[1].kwargs['json']['messages'][0]['content']
         self.assertIn('HIGH_STREAM_CONSTRAINT', answer_prompt)
         self.assertNotIn('LOW_STREAM_CONSTRAINT', answer_prompt)
+
+    def test_stream_keyword_candidate_remains_selectable_beside_unrelated_higher_semantic_rule(self):
+        self.write_skill(
+            name='Unrelated semantic rule',
+            slug='unrelated-semantic-rule',
+            priority=400,
+            semantic_intent='仅适用于用户请求风险评估。',
+            body='UNRELATED_STREAM_CONSTRAINT',
+        )
+        self.write_skill(
+            name='Release rule',
+            slug='release-rule',
+            priority=200,
+            keywords=['发布说明'],
+            semantic_intent='适用于发布说明。',
+            body='RELEASE_STREAM_CONSTRAINT',
+        )
+        self.create_current_model()
+        planner = self.provider_response(json.dumps({
+            'calls': [{
+                'tool': 'version_case_counts',
+                'arguments': {'version_id': self.version.pk},
+            }],
+            'skill_slug': 'release-rule',
+        }))
+        answer = self.streamed_provider_response([
+            'data: {"choices":[{"delta":{"content":"模型回答。"}}]}',
+            'data: [DONE]',
+        ])
+        session = Mock()
+        session.post.side_effect = [planner, answer]
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session', return_value=session):
+            self.stream_events('请给出发布说明。')
+
+        planner_payload = json.loads(session.post.call_args_list[0].kwargs['json']['messages'][1]['content'])
+        self.assertEqual(
+            [candidate['skill_slug'] for candidate in planner_payload['skill_candidates']],
+            ['unrelated-semantic-rule', 'release-rule'],
+        )
+        answer_prompt = session.post.call_args_list[1].kwargs['json']['messages'][0]['content']
+        self.assertIn('RELEASE_STREAM_CONSTRAINT', answer_prompt)
+        self.assertNotIn('UNRELATED_STREAM_CONSTRAINT', answer_prompt)
 
     def test_fixed_reply_body_with_url_is_rejected_before_normal_response(self):
         self.write_skill(
