@@ -45,6 +45,15 @@ test('sanitizes unsafe links and raw HTML', () => {
   assert.match(html, /javascript:alert\(1\)/);
 });
 
+test('preserves safe link attributes after sanitization', () => {
+  const render = setup();
+  const html = render('[安全](https://example.com)');
+
+  assert.match(html, /href="https:\/\/example\.com"/);
+  assert.match(html, /target="_blank"/);
+  assert.match(html, /rel="noopener noreferrer"/);
+});
+
 test('escapes source text when sanitizer throws', () => {
   const render = createAiAssistantMarkdownRenderer({ sanitizer: { sanitize() { throw new Error('boom'); } } });
   assert.equal(render('<b>原始内容</b>'), '&lt;b&gt;原始内容&lt;/b&gt;');

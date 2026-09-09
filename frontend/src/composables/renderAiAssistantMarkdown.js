@@ -40,6 +40,15 @@ export function createAiAssistantMarkdownRenderer({ sanitizer } = {}) {
     return defaultRenderLink(tokens, index, options, env, self);
   };
 
+  if (sanitizer && typeof sanitizer.addHook === 'function') {
+    sanitizer.addHook('afterSanitizeAttributes', (node) => {
+      if (node.tagName === 'A' && HTTP_URI.test(node.getAttribute('href') || '')) {
+        node.setAttribute('target', '_blank');
+        node.setAttribute('rel', 'noopener noreferrer');
+      }
+    });
+  }
+
   const sanitize = getSanitizeFunction(sanitizer);
   return (input) => {
     const source = typeof input === 'string' ? input : '';
@@ -49,6 +58,7 @@ export function createAiAssistantMarkdownRenderer({ sanitizer } = {}) {
       return sanitize(rendered, {
         ALLOWED_TAGS,
         ALLOWED_ATTR,
+        ADD_ATTR: ['target', 'rel'],
         ALLOWED_URI_REGEXP: HTTP_URI,
       });
     } catch {
