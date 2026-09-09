@@ -37,8 +37,8 @@
         <div class="form-grid">
           <el-form-item label="作用域" prop="scope">
             <el-radio-group v-model="form.scope">
-              <el-radio value="global">全局</el-radio>
-              <el-radio value="scenario">场景</el-radio>
+              <el-radio value="global">全局约束</el-radio>
+              <el-radio value="scenario">场景规则</el-radio>
             </el-radio-group>
             <div class="field-help">全局技能始终应用；场景技能仅在触发条件匹配时应用。</div>
           </el-form-item>
@@ -51,7 +51,7 @@
         <div class="form-grid">
           <el-form-item label="动作" prop="action">
             <el-radio-group v-model="form.action">
-              <el-radio value="prompt_constraint">提示约束</el-radio>
+              <el-radio value="prompt_constraint">附加约束</el-radio>
               <el-radio v-if="form.scope === 'scenario'" value="fixed_reply">固定回复</el-radio>
             </el-radio-group>
             <div class="field-help">
@@ -150,6 +150,7 @@ const bodyPreview = computed(() => renderAiAssistantMarkdown(form.body))
 const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 const parseKeywords = value => value.split(/\r?\n/).map(keyword => keyword.trim()).filter(Boolean)
+const isChineseMessage = value => typeof value === 'string' && /[\u4e00-\u9fff]/.test(value)
 const validateSlug = (rule, value, callback) => {
   if (!isCreateMode.value || slugPattern.test(value)) return callback()
   return callback(new Error('Slug 仅支持小写字母、数字和单个连字符。'))
@@ -175,11 +176,11 @@ const rules = computed(() => ({
 
 const readErrorMessage = (error, fallback) => {
   const responseData = error?.response?.data
-  if (typeof responseData?.detail === 'string') return responseData.detail
-  if (typeof responseData?.message === 'string') return responseData.message
-  if (typeof responseData === 'string') return responseData
+  if (isChineseMessage(responseData?.detail)) return responseData.detail
+  if (isChineseMessage(responseData?.message)) return responseData.message
+  if (isChineseMessage(responseData)) return responseData
   if (responseData && typeof responseData === 'object') {
-    const message = Object.values(responseData).flat().find(value => typeof value === 'string')
+    const message = Object.values(responseData).flat().find(isChineseMessage)
     if (message) return message
   }
   return fallback
@@ -233,6 +234,7 @@ const handleSubmit = async () => {
 
   saving.value = true
   try {
+    const isGlobal = form.scope === 'global'
     const payload = {
       name: form.name.trim(),
       slug: form.slug.trim(),
@@ -240,17 +242,16 @@ const handleSubmit = async () => {
       action: form.action,
       priority: form.priority,
       enabled: form.enabled,
-      keywords: form.keywords,
-      semantic_intent: form.semantic_intent.trim(),
+      keywords: isGlobal ? [] : form.keywords,
+      semantic_intent: isGlobal ? '' : form.semantic_intent.trim(),
       body: form.body.trim(),
     }
     if (isCreateMode.value) {
       await createAiSkill(payload)
-      ElMessage.success('AI 技能已添加')
     } else {
       await updateAiSkill(route.params.slug, payload)
-      ElMessage.success('AI 技能已更新')
     }
+    ElMessage.success('AI Skill 已保存')
     goBack()
   } catch (error) {
     ElMessage.error(readErrorMessage(error, '保存 AI 技能失败，请稍后重试。'))
@@ -260,7 +261,12 @@ const handleSubmit = async () => {
 }
 
 watch(() => form.scope, scope => {
-  if (scope === 'global') form.action = 'prompt_constraint'
+  if (scope === 'global') {
+    form.action = 'prompt_constraint'
+    form.keywordsText = ''
+    form.keywords = []
+    form.semantic_intent = ''
+  }
 })
 watch(() => route.params.slug, loadSkill)
 onMounted(loadSkill)

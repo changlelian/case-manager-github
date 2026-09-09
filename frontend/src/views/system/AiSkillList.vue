@@ -92,13 +92,15 @@ const pageSize = ref(20)
 const total = ref(0)
 const pageSizes = [20, 50, 100]
 
+const isChineseMessage = value => typeof value === 'string' && /[\u4e00-\u9fff]/.test(value)
+
 const readErrorMessage = (error, fallback) => {
   const responseData = error?.response?.data
-  if (typeof responseData?.detail === 'string') return responseData.detail
-  if (typeof responseData?.message === 'string') return responseData.message
-  if (typeof responseData === 'string') return responseData
+  if (isChineseMessage(responseData?.detail)) return responseData.detail
+  if (isChineseMessage(responseData?.message)) return responseData.message
+  if (isChineseMessage(responseData)) return responseData
   if (responseData && typeof responseData === 'object') {
-    const message = Object.values(responseData).flat().find(value => typeof value === 'string')
+    const message = Object.values(responseData).flat().find(isChineseMessage)
     if (message) return message
   }
   return fallback
@@ -160,8 +162,8 @@ const handleDelete = async row => {
   }
 }
 
-const scopeLabel = scope => scope === 'global' ? '全局' : '场景'
-const actionLabel = action => action === 'fixed_reply' ? '固定回复' : '提示约束'
+const scopeLabel = scope => scope === 'global' ? '全局约束' : '场景规则'
+const actionLabel = action => action === 'fixed_reply' ? '固定回复' : '附加约束'
 const formatDate = value => value ? new Date(value).toLocaleString() : '—'
 
 onMounted(fetchSkills)

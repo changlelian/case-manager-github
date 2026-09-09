@@ -31,7 +31,7 @@ test('AI skill routes and system navigation are administrator-only', () => {
   assert.match(layoutSource, /'AiSkillEdit': '编辑 AI 技能'/)
 })
 
-test('AI skill list uses API records and warns that SKILL.md is deleted', () => {
+test('AI skill list uses API records, Chinese labels, and warns that SKILL.md is deleted', () => {
   const source = readSource('src/views/system/AiSkillList.vue')
 
   assert.match(source, /getAiSkills\(/)
@@ -41,6 +41,9 @@ test('AI skill list uses API records and warns that SKILL.md is deleted', () => 
   assert.match(source, /updated_by/)
   assert.match(source, /priority/)
   assert.match(source, /enabled/)
+  assert.match(source, /scope === 'global' \? '全局约束' : '场景规则'/)
+  assert.match(source, /action === 'fixed_reply' \? '固定回复' : '附加约束'/)
+  assert.match(source, /const isChineseMessage = value => typeof value === 'string' && \/\[\\u4e00-\\u9fff\]\/.test\(value\)/)
 })
 
 test('AI skill form enforces scope constraints and uses the existing sanitized markdown renderer', () => {
@@ -53,6 +56,11 @@ test('AI skill form enforces scope constraints and uses the existing sanitized m
   assert.match(source, /场景技能至少填写一个触发关键词或语义意图/)
   assert.match(source, /\^\[a-z0-9\]\+\(\?:-\[a-z0-9\]\+\)\*\$/)
   assert.match(source, /:disabled="!isCreateMode"/)
-  assert.match(source, /keywords: form\.keywords/)
-  assert.match(source, /semantic_intent: form\.semantic_intent\.trim\(\)/)
+  assert.match(source, /form\.keywordsText = ''/)
+  assert.match(source, /form\.keywords = \[\]/)
+  assert.match(source, /form\.semantic_intent = ''/)
+  assert.match(source, /keywords: isGlobal \? \[\] : form\.keywords/)
+  assert.match(source, /semantic_intent: isGlobal \? '' : form\.semantic_intent\.trim\(\)/)
+  assert.match(source, /AI Skill 已保存/)
+  assert.match(source, /const isChineseMessage = value => typeof value === 'string' && \/\[\\u4e00-\\u9fff\]\/.test\(value\)/)
 })
