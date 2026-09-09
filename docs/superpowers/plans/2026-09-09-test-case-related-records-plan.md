@@ -18,13 +18,14 @@
 
 - [ ] **Step 1: 写入失败的日志分页 API 测试**
 
-在 `backend/testcases/tests.py` 新增 `TestCaseLogPaginationTest`：创建管理员、项目、版本和一个用例，再创建 25 条 `TestCaseLog`。测试请求 `/api/testcases/<id>/logs/?limit=20&offset=0` 和 `offset=20`：
+在 `backend/testcases/tests.py` 新增 `TestCaseLogPaginationTest`：创建管理员、项目、版本和一个用例，再创建 55 条 `TestCaseLog`。测试请求 `/api/testcases/<id>/logs/?limit=20&offset=0`、`offset=20` 和 `offset=40`：
 
 ```python
 self.assertEqual(response.status_code, status.HTTP_200_OK)
-self.assertEqual(response.data['count'], 25)
+self.assertEqual(response.data['count'], 55)
 self.assertEqual(len(response.data['results']), 20)
-self.assertEqual(len(next_response.data['results']), 5)
+self.assertEqual(len(next_response.data['results']), 20)
+self.assertEqual(len(last_response.data['results']), 15)
 ```
 
 再请求 `limit=100`，断言最多返回 50 条，确保客户端不能请求无上限日志。
