@@ -3,6 +3,7 @@ from rest_framework import serializers
 
 from .models import AiModelConfig
 from .services import encrypt_api_key
+from .skill_store import AiSkill, AiSkillValidationError
 
 
 class AiModelConfigSerializer(serializers.ModelSerializer):
@@ -100,3 +101,57 @@ class AiModelConfigSerializer(serializers.ModelSerializer):
                 update_fields.append('updated_at')
                 instance.save(update_fields=update_fields)
         return instance
+
+
+class AiSkillSerializer(serializers.Serializer):
+    name = serializers.CharField()
+    slug = serializers.CharField()
+    enabled = serializers.BooleanField()
+    priority = serializers.IntegerField()
+    scope = serializers.CharField()
+    keywords = serializers.ListField(child=serializers.CharField())
+    semantic_intent = serializers.CharField(allow_blank=True)
+    action = serializers.CharField()
+    body = serializers.CharField()
+    updated_by = serializers.CharField(allow_null=True)
+    updated_at = serializers.DateTimeField(allow_null=True)
+
+
+class AiSkillWriteSerializer(serializers.Serializer):
+    name = serializers.CharField()
+    slug = serializers.CharField(max_length=80)
+    enabled = serializers.BooleanField()
+    priority = serializers.IntegerField()
+    scope = serializers.CharField()
+    keywords = serializers.ListField(
+        child=serializers.CharField(max_length=80),
+        max_length=20,
+    )
+    semantic_intent = serializers.CharField(allow_blank=True)
+    action = serializers.CharField()
+    body = serializers.CharField(max_length=12000)
+
+    def validate(self, attrs):
+        unexpected_fields = set(self.initial_data) - set(self.fields)
+        if unexpected_fields:
+            raise serializers.ValidationError('Skill request fields are invalid.')
+
+        values = {}
+        if self.instance is not None:
+            values = {
+                'name': self.instance.name,
+                'slug': self.instance.slug,
+                'enabled': self.instance.enabled,
+                'priority': self.instance.priority,
+                'scope': self.instance.scope,
+                'keywords': list(self.instance.keywords),
+                'semantic_intent': self.instance.semantic_intent,
+                'action': self.instance.action,
+                'body': self.instance.body,
+            }
+        values.update(attrs)
+        try:
+            self.skill = AiSkill(**values)
+        except AiSkillValidationError as error:
+            raise serializers.ValidationError(str(error)) from error
+        return attrs

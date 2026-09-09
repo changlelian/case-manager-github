@@ -1379,6 +1379,153 @@ class AiModelConfigApiTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
 
+class AiSkillApiTests(TestCase):
+    list_url = '/api/ai/skills/'
+
+    def setUp(self):
+        self.skill_directory = TemporaryDirectory()
+        self.settings_override = override_settings(
+            AI_SKILL_DIRECTORY=self.skill_directory.name,
+        )
+        self.settings_override.enable()
+        self.admin = User.objects.create_user(
+            username='ai-skill-admin',
+            password='Password123',
+            role=User.Roles.ADMIN,
+        )
+        self.member = User.objects.create_user(
+            username='ai-skill-member',
+            password='Password123',
+            role=User.Roles.MEMBER,
+        )
+        User.objects.filter(pk__in=[self.admin.pk, self.member.pk]).update(
+            must_change_password=False,
+        )
+        self.admin.refresh_from_db()
+        self.member.refresh_from_db()
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(user=self.admin)
+        self.member_client = APIClient()
+        self.member_client.force_authenticate(user=self.member)
+
+    def tearDown(self):
+        self.settings_override.disable()
+        self.skill_directory.cleanup()
+
+    def payload(self, **overrides):
+        values = {
+            'name': 'Example skill',
+            'slug': 'example-skill',
+            'enabled': True,
+            'priority': 100,
+            'scope': 'scenario',
+            'keywords': ['example'],
+            'semantic_intent': 'Handle example requests.',
+            'action': 'prompt_constraint',
+            'body': 'Use the example response rules.',
+        }
+        values.update(overrides)
+        return values
+
+    def detail_url(self, slug='example-skill'):
+        return f'{self.list_url}{slug}/'
+
+    def test_admin_can_create_list_patch_and_delete_file_backed_skill(self):
+        create_response = self.admin_client.post(
+            self.list_url,
+            self.payload(),
+            format='json',
+        )
+
+        self.assertEqual(create_response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(create_response.data['slug'], 'example-skill')
+        self.assertEqual(create_response.data['body'], 'Use the example response rules.')
+        self.assertEqual(create_response.data['updated_by'], self.admin.username)
+        self.assertIsNotNone(create_response.data['updated_at'])
+        self.assertTrue(
+            (Path(self.skill_directory.name) / 'example-skill' / 'SKILL.md').is_file(),
+        )
+
+        list_response = self.admin_client.get(self.list_url)
+        self.assertEqual(list_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(list_response.data['count'], 1)
+        self.assertEqual(list_response.data['results'][0]['slug'], 'example-skill')
+
+        patch_response = self.admin_client.patch(
+            self.detail_url(),
+            {'body': 'Use the revised example response rules.'},
+            format='json',
+        )
+        self.assertEqual(patch_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            patch_response.data['body'],
+            'Use the revised example response rules.',
+        )
+        self.assertEqual(patch_response.data['updated_by'], self.admin.username)
+
+        from .models import AiSkillAudit
+        from .skill_store import load_skill
+
+        self.assertEqual(
+            load_skill('example-skill').body,
+            'Use the revised example response rules.',
+        )
+        self.assertEqual(AiSkillAudit.objects.get(slug='example-skill').updated_by, self.admin)
+
+        delete_response = self.admin_client.delete(self.detail_url())
+        self.assertEqual(delete_response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse((Path(self.skill_directory.name) / 'example-skill').exists())
+        self.assertFalse(AiSkillAudit.objects.filter(slug='example-skill').exists())
+
+    def test_non_admin_is_forbidden_for_every_skill_verb(self):
+        from .skill_store import write_skill
+
+        write_skill(self.payload())
+        responses = (
+            self.member_client.get(self.list_url),
+            self.member_client.post(self.list_url, self.payload(), format='json'),
+            self.member_client.get(self.detail_url()),
+            self.member_client.patch(self.detail_url(), {'body': 'Changed.'}, format='json'),
+            self.member_client.delete(self.detail_url()),
+        )
+
+        self.assertTrue(all(
+            response.status_code == status.HTTP_403_FORBIDDEN
+            for response in responses
+        ))
+
+    def test_invalid_and_unexpected_skill_fields_return_safe_bad_request(self):
+        response = self.admin_client.post(
+            self.list_url,
+            self.payload(slug='../escape', extra_field='not allowed'),
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertNotIn(self.skill_directory.name, str(response.data))
+        self.assertNotIn('extra_field', str(response.data))
+
+    def test_duplicate_slug_returns_a_safe_bad_request_without_overwriting_file(self):
+        self.admin_client.post(self.list_url, self.payload(), format='json')
+
+        response = self.admin_client.post(
+            self.list_url,
+            self.payload(body='Attempted replacement.'),
+            format='json',
+        )
+
+        from .skill_store import load_skill
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(load_skill('example-skill').body, 'Use the example response rules.')
+        self.assertNotIn(self.skill_directory.name, str(response.data))
+
+    def test_missing_skill_returns_not_found(self):
+        response = self.admin_client.get(self.detail_url('missing-skill'))
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+
 class AiAssistantApiTests(TestCase):
     query_url = '/api/ai/assistant/query/'
     stream_url = '/api/ai/assistant/stream/'

@@ -20,11 +20,20 @@ from .assistant_service import (
     answer_assistant_question,
     stream_assistant_question,
 )
-from .models import AiModelConfig
-from .serializers import AiModelConfigSerializer
+from .models import AiModelConfig, AiSkillAudit
+from .serializers import AiModelConfigSerializer, AiSkillSerializer, AiSkillWriteSerializer
 from .services import (
     AiChatServiceError,
     set_current_model,
+)
+from .skill_store import (
+    AiSkillNotFoundError,
+    AiSkillStorageError,
+    AiSkillValidationError,
+    delete_skill,
+    list_skills,
+    load_skill,
+    write_skill,
 )
 
 
@@ -68,6 +77,142 @@ class AiModelConfigViewSet(viewsets.ModelViewSet):
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         return Response(self.get_serializer(config).data)
+
+
+class AiSkillViewSet(viewsets.GenericViewSet):
+    serializer_class = AiSkillSerializer
+    permission_classes = [
+        permissions.IsAuthenticated,
+        IsPasswordChangeDone,
+        IsAiModelAdmin,
+    ]
+    http_method_names = ['get', 'post', 'patch', 'delete', 'head', 'options']
+
+    def _storage_error_response(self, error):
+        if isinstance(error, AiSkillNotFoundError):
+            raise NotFound('AI skill was not found.')
+        if isinstance(error, AiSkillValidationError):
+            return Response(
+                {'detail': 'The stored skill is invalid.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(
+            {'detail': 'Skill storage is unavailable.'},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    @staticmethod
+    def _serialized_skill(skill, audit=None):
+        return {
+            'name': skill.name,
+            'slug': skill.slug,
+            'enabled': skill.enabled,
+            'priority': skill.priority,
+            'scope': skill.scope,
+            'keywords': list(skill.keywords),
+            'semantic_intent': skill.semantic_intent,
+            'action': skill.action,
+            'body': skill.body,
+            'updated_by': audit.updated_by.username if audit and audit.updated_by else None,
+            'updated_at': audit.updated_at if audit else None,
+        }
+
+    def _response_for_skill(self, skill, audit=None, status_code=status.HTTP_200_OK):
+        return Response(
+            AiSkillSerializer(self._serialized_skill(skill, audit)).data,
+            status=status_code,
+        )
+
+    def _load_skill(self, slug):
+        try:
+            return load_skill(slug)
+        except (AiSkillNotFoundError, AiSkillValidationError, AiSkillStorageError) as error:
+            return self._storage_error_response(error)
+
+    def list(self, request):
+        try:
+            skills = list_skills()
+        except (AiSkillNotFoundError, AiSkillValidationError, AiSkillStorageError) as error:
+            return self._storage_error_response(error)
+        audits = {
+            audit.slug: audit
+            for audit in AiSkillAudit.objects.filter(
+                slug__in=[skill.slug for skill in skills],
+            ).select_related('updated_by')
+        }
+        payload = [self._serialized_skill(skill, audits.get(skill.slug)) for skill in skills]
+        page = self.paginate_queryset(payload)
+        if page is not None:
+            return self.get_paginated_response(AiSkillSerializer(page, many=True).data)
+        return Response(AiSkillSerializer(payload, many=True).data)
+
+    def retrieve(self, request, pk=None):
+        skill = self._load_skill(pk)
+        if isinstance(skill, Response):
+            return skill
+        audit = AiSkillAudit.objects.filter(slug=skill.slug).select_related(
+            'updated_by',
+        ).first()
+        return self._response_for_skill(skill, audit)
+
+    def create(self, request):
+        serializer = AiSkillWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            load_skill(serializer.skill.slug)
+        except AiSkillNotFoundError:
+            pass
+        except (AiSkillValidationError, AiSkillStorageError) as error:
+            return self._storage_error_response(error)
+        else:
+            return Response(
+                {'detail': 'A skill with this slug already exists.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            skill = write_skill(serializer.skill)
+        except (AiSkillValidationError, AiSkillStorageError) as error:
+            return self._storage_error_response(error)
+        with transaction.atomic():
+            audit, _ = AiSkillAudit.objects.update_or_create(
+                slug=skill.slug,
+                defaults={'updated_by': request.user},
+            )
+        return self._response_for_skill(skill, audit, status.HTTP_201_CREATED)
+
+    def partial_update(self, request, pk=None):
+        current_skill = self._load_skill(pk)
+        if isinstance(current_skill, Response):
+            return current_skill
+        serializer = AiSkillWriteSerializer(
+            current_skill,
+            data=request.data,
+            partial=True,
+        )
+        serializer.is_valid(raise_exception=True)
+        if serializer.skill.slug != pk:
+            return Response(
+                {'detail': 'A skill slug cannot be changed.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            skill = write_skill(serializer.skill)
+        except (AiSkillValidationError, AiSkillStorageError) as error:
+            return self._storage_error_response(error)
+        with transaction.atomic():
+            audit, _ = AiSkillAudit.objects.update_or_create(
+                slug=skill.slug,
+                defaults={'updated_by': request.user},
+            )
+        return self._response_for_skill(skill, audit)
+
+    def destroy(self, request, pk=None):
+        try:
+            delete_skill(pk)
+        except (AiSkillNotFoundError, AiSkillValidationError, AiSkillStorageError) as error:
+            return self._storage_error_response(error)
+        AiSkillAudit.objects.filter(slug=pk).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class AiAssistantQueryView(APIView):

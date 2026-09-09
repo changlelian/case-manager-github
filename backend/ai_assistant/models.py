@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 from django.db.models import Q
 
@@ -26,3 +27,14 @@ class AiModelConfig(models.Model):
                 name='current_ai_model_must_be_enabled',
             ),
         ]
+
+
+class AiSkillAudit(models.Model):
+    slug = models.CharField(max_length=80, unique=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        on_delete=models.SET_NULL,
+        related_name='updated_ai_skills',
+    )
+    updated_at = models.DateTimeField(auto_now=True)
