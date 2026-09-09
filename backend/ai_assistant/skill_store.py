@@ -303,6 +303,8 @@ def _parse_skill(path: Path) -> AiSkill:
     body = ''.join(lines[closing_index + 1:]).strip()
     try:
         skill = AiSkill(body=body, **metadata)
+    except AiSkillValidationError:
+        raise
     except (TypeError, ValueError) as error:
         raise AiSkillValidationError('Skill metadata is invalid.') from error
     if skill.slug != path.parent.name:

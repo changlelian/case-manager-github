@@ -237,6 +237,25 @@ class AiSkillStoreTests(TestCase):
         with self.assertRaises(AiSkillValidationError):
             load_skill('duplicate-key')
 
+    def test_file_metadata_validation_error_keeps_its_specific_message(self):
+        from .skill_store import AiSkillValidationError, load_skill, write_skill
+
+        write_skill(self.skill(slug='invalid-scope'))
+        path = Path(self.skill_directory.name) / 'invalid-scope' / 'SKILL.md'
+        path.write_text(
+            path.read_text(encoding='utf-8').replace(
+                'scope: scenario',
+                'scope: invalid',
+            ),
+            encoding='utf-8',
+        )
+
+        with self.assertRaisesRegex(
+            AiSkillValidationError,
+            'Skill scope is invalid.',
+        ):
+            load_skill('invalid-scope')
+
     def test_atomic_write_failure_preserves_the_existing_skill_body(self):
         from .skill_store import AiSkillStorageError, load_skill, write_skill
 
