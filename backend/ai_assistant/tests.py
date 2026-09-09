@@ -2793,6 +2793,42 @@ class AiAssistantServiceTests(TestCase):
         self.assertEqual(events[-1], ('complete', {}))
         self.assertIn(('chunk', {'text': '完整回答。'}), events)
 
+    def test_stream_buffer_streams_ordinary_bracketed_text_without_waiting_for_done(self):
+        buffer = assistant_service._SafeStreamingAnswerBuffer()
+
+        first = buffer.feed('普通[说明]文本。')
+        final = buffer.finalize()
+
+        self.assertEqual(first + final, '普通\\[说明]文本。')
+        self.assertTrue(first)
+
+    def test_stream_buffer_keeps_only_a_fixed_tail_for_long_character_streams(self):
+        buffer = assistant_service._SafeStreamingAnswerBuffer()
+        emitted = []
+
+        for _ in range(4096):
+            emitted.append(buffer.feed('安'))
+            self.assertLessEqual(
+                len(buffer._tail),
+                assistant_service.STREAM_SAFETY_TAIL_LIMIT,
+            )
+
+        emitted.append(buffer.finalize())
+        self.assertEqual(''.join(emitted), '安' * 4096)
+        self.assertFalse(hasattr(buffer, 'answer'))
+
+    def test_stream_buffer_never_rescans_accumulated_history(self):
+        buffer = assistant_service._SafeStreamingAnswerBuffer()
+
+        with patch(
+            'ai_assistant.assistant_service._validate_answer_content',
+            side_effect=AssertionError('full-history URL scan is forbidden'),
+        ):
+            emitted = [buffer.feed('安') for _ in range(1024)]
+            emitted.append(buffer.finalize())
+
+        self.assertEqual(''.join(emitted), '安' * 1024)
+
     def test_stream_rejects_url_split_across_provider_chunks_without_leaking_prefix(self):
         self.create_current_model()
         response = self.streamed_provider_response([
@@ -2840,11 +2876,38 @@ class AiAssistantServiceTests(TestCase):
         with patch(
             'ai_assistant.assistant_service.requests.Session',
             return_value=session,
-        ):
+        ), patch(
+            'ai_assistant.assistant_service.logger.info',
+        ) as info:
             self.assertEqual(next(events), ('status', {'phase': 'planning'}))
             events.close()
 
         session.close.assert_called_once()
+        self.assertEqual(info.call_args.args[1:3], ('planner', 'cancelled'))
+
+    def test_stream_buffer_rejects_split_url_without_emitting_its_prefix(self):
+        buffer = assistant_service._SafeStreamingAnswerBuffer()
+
+        prefix = buffer.feed('ht')
+        with self.assertRaises(services.AiChatServiceError):
+            buffer.feed('tps://example.invalid')
+
+        self.assertNotIn('http', prefix.lower())
+
+    def test_stream_buffer_emits_regular_complete_text_unchanged(self):
+        buffer = assistant_service._SafeStreamingAnswerBuffer()
+
+        result = buffer.feed('安全回答。') + buffer.finalize()
+
+        self.assertEqual(result, '安全回答。')
+
+    def test_stream_buffer_rejects_whitespace_only_answer_without_storing_it(self):
+        buffer = assistant_service._SafeStreamingAnswerBuffer()
+
+        buffer.feed('   \n')
+
+        with self.assertRaises(services.AiChatServiceError):
+            buffer.finalize()
 
     def test_stream_response_close_closes_retained_service_generator_session_once(self):
         self.create_current_model()

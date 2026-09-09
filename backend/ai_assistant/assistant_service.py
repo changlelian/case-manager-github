@@ -39,6 +39,7 @@ from .services import (
 logger = logging.getLogger(__name__)
 PLAN_CACHE_CAPACITY = 128
 PLAN_CACHE_TTL_SECONDS = 60
+STREAM_SAFETY_TAIL_LIMIT = 128
 _plan_cache = OrderedDict()
 _plan_cache_lock = RLock()
 _plan_inflight = {}
@@ -672,47 +673,159 @@ def _stream_model_messages(config, messages, session):
 
 
 class _SafeStreamingAnswerBuffer:
-    """Only release text that cannot become a URL when later deltas arrive."""
+    """Incrementally release text while retaining only a fixed-risk tail."""
+
+    _FORBIDDEN_SCHEMES = (
+        'https', 'http', 'ftp', 'mailto', 'tel', 'javascript', 'data', 'file',
+    )
 
     def __init__(self):
-        self.answer = ''
-        self._released = 0
+        self._tail = ''
+        self._mode = 'text'
+        self._pending_slash = False
+        self._bracket_state = 'text'
+        self._emitted_backslashes = 0
+        self._has_non_whitespace = False
 
     def feed(self, text):
         if not isinstance(text, str):
             raise AiChatServiceError()
-        self.answer += text
-        _validate_answer_content(self.answer)
-        return self._release(final=False)
+        released = []
+        for char in text:
+            if not char.isspace():
+                self._has_non_whitespace = True
+            self._consume(char, released)
+        return ''.join(released)
 
     def finalize(self):
-        if not self.answer.strip():
+        if not self._has_non_whitespace:
             raise AiChatServiceError()
-        _validate_answer_content(self.answer)
-        return self._release(final=True)
+        if self._mode in ('explicit_colon', 'generic_double_slash', 'relative'):
+            raise AiChatServiceError()
+        released = []
+        if self._pending_slash:
+            self._emit('/', released)
+            self._pending_slash = False
+        self._flush_tail(released)
+        return ''.join(released)
 
-    def _release(self, final):
-        cutoff = len(self.answer)
-        if not final:
-            # A trailing scheme-like token, slash, or markdown opener can be
-            # completed by a future delta.  Hold it until it is known safe.
-            token = re.search(r'[A-Za-z][A-Za-z0-9+.-]*:?$', self.answer)
-            scheme = re.search(r'[A-Za-z][A-Za-z0-9+.-]*://?$', self.answer)
-            if token is not None:
-                cutoff = min(cutoff, token.start())
-            if scheme is not None:
-                cutoff = min(cutoff, scheme.start())
-            if self.answer.endswith('//'):
-                cutoff = min(cutoff, len(self.answer) - 2)
-            elif self.answer.endswith('/'):
-                cutoff = min(cutoff, len(self.answer) - 1)
-            markdown_start = self.answer.rfind('[')
-            if markdown_start >= self._released:
-                cutoff = min(cutoff, markdown_start)
-        cutoff = max(self._released, cutoff)
-        released = self.answer[self._released:cutoff]
-        self._released = cutoff
-        return released
+    def _consume(self, char, released):
+        if self._mode == 'token':
+            self._consume_token(char, released)
+            return
+        if self._mode == 'explicit_colon':
+            if char.isspace():
+                self._flush_tail(released)
+                self._mode = 'text'
+                self._emit(char, released)
+                return
+            raise AiChatServiceError()
+        if self._mode == 'generic_colon':
+            if char == '/':
+                self._append_tail(char)
+                self._mode = 'generic_one_slash'
+                return
+            self._flush_tail(released)
+            self._mode = 'text'
+            self._consume(char, released)
+            return
+        if self._mode == 'generic_one_slash':
+            if char == '/':
+                self._append_tail(char)
+                self._mode = 'generic_double_slash'
+                return
+            self._flush_tail(released)
+            self._mode = 'text'
+            self._consume(char, released)
+            return
+        if self._mode in ('generic_double_slash', 'relative'):
+            if char.isspace():
+                self._flush_tail(released)
+                self._mode = 'text'
+                self._emit(char, released)
+                return
+            raise AiChatServiceError()
+
+        if self._pending_slash:
+            if char == '/':
+                self._tail = '//'
+                self._pending_slash = False
+                self._mode = 'relative'
+                return
+            self._emit('/', released)
+            self._pending_slash = False
+        if self._is_scheme_start(char):
+            self._tail = char
+            self._mode = 'token'
+            return
+        if char == '/':
+            self._pending_slash = True
+            return
+        self._emit(char, released)
+
+    def _consume_token(self, char, released):
+        if self._is_scheme_char(char):
+            self._append_tail(char)
+            return
+        if char == ':':
+            self._append_tail(char)
+            scheme = self._tail[:-1].lower()
+            self._mode = (
+                'explicit_colon'
+                if any(scheme.endswith(value) for value in self._FORBIDDEN_SCHEMES)
+                else 'generic_colon'
+            )
+            return
+        self._flush_tail(released)
+        self._mode = 'text'
+        self._consume(char, released)
+
+    def _append_tail(self, char):
+        if len(self._tail) >= STREAM_SAFETY_TAIL_LIMIT:
+            raise AiChatServiceError()
+        self._tail += char
+        marker = self._tail.lower().find('www.')
+        if marker >= 0 and len(self._tail) > marker + 4:
+            raise AiChatServiceError()
+
+    def _flush_tail(self, released):
+        if self._tail:
+            for char in self._tail:
+                self._emit(char, released)
+            self._tail = ''
+
+    @staticmethod
+    def _is_scheme_start(char):
+        return char.isascii() and char.isalpha()
+
+    @staticmethod
+    def _is_scheme_char(char):
+        return char.isascii() and (char.isalnum() or char in '+.-')
+
+    def _emit(self, char, released):
+        if self._bracket_state == 'after_close':
+            if char == '(':
+                raise AiChatServiceError()
+            if not char.isspace():
+                self._bracket_state = 'text'
+
+        if char == '[':
+            self._bracket_state = 'open'
+            escape_count = 1 if self._emitted_backslashes % 2 == 0 else 2
+            for _ in range(escape_count):
+                self._append_released('\\', released)
+            self._append_released('[', released)
+            return
+        if self._bracket_state == 'open' and char == ']':
+            self._bracket_state = 'after_close'
+        self._append_released(char, released)
+
+    def _append_released(self, char, released):
+        released.append(char)
+        if char == '\\':
+            self._emitted_backslashes += 1
+        else:
+            self._emitted_backslashes = 0
 
 
 def _log_stream_latency(
@@ -798,6 +911,9 @@ def stream_assistant_question(user, question, focus=None):
             if safe_tail:
                 yield 'chunk', {'text': safe_tail}
             yield 'complete', {}
+        except GeneratorExit:
+            outcome = 'cancelled'
+            raise
         except Exception as exc:
             outcome = _safe_outcome(exc)
             yield 'error', {'code': outcome}
