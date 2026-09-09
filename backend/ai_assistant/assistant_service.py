@@ -6,6 +6,7 @@ results are fetched locally by bounded tool handlers, then projected into a
 separate answer request.
 """
 
+import hashlib
 import json
 import logging
 import re
@@ -304,6 +305,9 @@ def _plan_cache_key(user, config, normalized_question, normalized_focus):
             config.timeout_seconds,
             config.is_enabled,
             config.is_current,
+            hashlib.sha256(
+                config.api_key_encrypted.encode('utf-8'),
+            ).digest(),
         ),
         normalized_question,
         tuple(sorted(normalized_focus.items())) if normalized_focus else None,
@@ -365,6 +369,18 @@ def _complete_plan_flight(cache_key, flight, error=None):
         flight.ready.set()
 
 
+def _clone_flight_error(error):
+    safe_error_types = (
+        AiAssistantClarificationError,
+        AiProviderTimeoutError,
+        AiModelNotConfiguredError,
+        AiChatServiceError,
+    )
+    if type(error) in safe_error_types:
+        return type(error)()
+    return AiChatServiceError()
+
+
 def resolve_plan(user, config, normalized_question, normalized_focus):
     """Return a validated plan and its non-sensitive resolution route."""
     direct_plan = _direct_plan(normalized_question, normalized_focus)
@@ -380,7 +396,7 @@ def resolve_plan(user, config, normalized_question, normalized_focus):
     if not owns_flight:
         flight.ready.wait()
         if flight.error is not None:
-            raise flight.error
+            raise _clone_flight_error(flight.error) from None
         cached_plan = _cached_plan(cache_key)
         if cached_plan is not None:
             return cached_plan, 'planner_cache'
@@ -489,19 +505,21 @@ def _safe_outcome(error):
 
 def answer_assistant_question(user, question, focus=None):
     """Answer a global read-only question through planned, bounded local tools."""
-    if not has_ai_read_access(user):
-        raise AiAssistantReadAccessDeniedError()
-    normalized_question = _normalize_question(question)
-    normalized_focus = _validate_focus(user, focus)
-    config = _current_enabled_model()
     started_at = time.perf_counter()
-    route = 'planner'
+    route = 'preflight'
     outcome = 'success'
     plan = None
     planned_at = None
     tools_finished_at = None
     finished_at = None
+    planner_ms = tools_ms = answer_ms = 0
     try:
+        if not has_ai_read_access(user):
+            raise AiAssistantReadAccessDeniedError()
+        normalized_question = _normalize_question(question)
+        normalized_focus = _validate_focus(user, focus)
+        config = _current_enabled_model()
+        route = 'planner'
         plan, route = resolve_plan(
             user, config, normalized_question, normalized_focus,
         )
@@ -527,23 +545,31 @@ def answer_assistant_question(user, question, focus=None):
     finally:
         if finished_at is None:
             finished_at = time.perf_counter()
-        planner_finished_at = (
-            planned_at if planned_at is not None else finished_at
-        )
-        tools_started_at = planned_at if planned_at is not None else finished_at
-        tools_ended_at = (
-            tools_finished_at if tools_finished_at is not None else finished_at
-        )
-        answer_started_at = (
-            tools_finished_at if tools_finished_at is not None else finished_at
-        )
+        if route == 'preflight':
+            planner_ms = tools_ms = answer_ms = 0
+        else:
+            planner_finished_at = (
+                planned_at if planned_at is not None else finished_at
+            )
+            tools_started_at = (
+                planned_at if planned_at is not None else finished_at
+            )
+            tools_ended_at = (
+                tools_finished_at if tools_finished_at is not None else finished_at
+            )
+            answer_started_at = (
+                tools_finished_at if tools_finished_at is not None else finished_at
+            )
+            planner_ms = round((planner_finished_at - started_at) * 1000)
+            tools_ms = round((tools_ended_at - tools_started_at) * 1000)
+            answer_ms = round((finished_at - answer_started_at) * 1000)
         logger.info(
             'ai_assistant_query_latency route=%s outcome=%s planner_ms=%d tools_ms=%d answer_ms=%d total_ms=%d tool_count=%d',
             route,
             outcome,
-            round((planner_finished_at - started_at) * 1000),
-            round((tools_ended_at - tools_started_at) * 1000),
-            round((finished_at - answer_started_at) * 1000),
+            planner_ms,
+            tools_ms,
+            answer_ms,
             round((finished_at - started_at) * 1000),
             len(plan['calls']) if plan is not None else 0,
         )

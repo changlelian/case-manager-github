@@ -2106,6 +2106,26 @@ class AiAssistantServiceTests(TestCase):
         )
         self.assertEqual(post.call_count, 4)
 
+    def test_planner_cache_key_changes_for_credential_update_with_same_timestamp(self):
+        config = self.create_current_model()
+        with patch(
+            'ai_assistant.assistant_service._post_model_messages',
+            return_value=self.valid_version_plan(),
+        ) as post:
+            _, first_route = resolve_plan(self.member, config, '凭据缓存失效测试', None)
+            _, second_route = resolve_plan(self.member, config, '凭据缓存失效测试', None)
+            original_updated_at = config.updated_at
+            config.api_key_encrypted = encrypt_api_key('rotated-provider-secret')
+            config.save(update_fields=['api_key_encrypted'])
+            self.assertEqual(config.updated_at, original_updated_at)
+            _, update_route = resolve_plan(self.member, config, '凭据缓存失效测试', None)
+
+        self.assertEqual(
+            (first_route, second_route, update_route),
+            ('planner', 'planner_cache', 'planner'),
+        )
+        self.assertEqual(post.call_count, 2)
+
     def test_simultaneous_planner_cache_misses_share_one_provider_request(self):
         config = self.create_current_model()
         planner_started = Event()
@@ -2204,6 +2224,7 @@ class AiAssistantServiceTests(TestCase):
             [error.code for error in errors],
             ['ai_provider_timeout', 'ai_provider_timeout'],
         )
+        self.assertIsNot(errors[0], errors[1])
         with patch(
             'ai_assistant.assistant_service._post_model_messages',
             return_value=self.valid_version_plan(),
@@ -2241,6 +2262,60 @@ class AiAssistantServiceTests(TestCase):
             info.call_args.args[1:],
             ('planner', 'ai_provider_timeout', 400, 0, 0, 400, 0),
         )
+
+    def test_preflight_failures_log_safe_zero_phase_timings(self):
+        question = '日志中不得出现的预检问题 SECRET-LIKE-VALUE'
+        cases = (
+            (
+                self.member,
+                None,
+                services.AiModelNotConfiguredError,
+                'ai_model_not_configured',
+            ),
+            (
+                self.outsider,
+                {'kind': 'test_case', 'id': self.case.pk},
+                AssistantFocusNotFoundError,
+                'unexpected_error',
+            ),
+        )
+
+        for user, focus, error_class, outcome in cases:
+            with self.subTest(outcome=outcome):
+                with patch(
+                    'ai_assistant.assistant_service.time.perf_counter',
+                    side_effect=[1.0, 1.4],
+                ), patch('ai_assistant.assistant_service.logger.info') as info:
+                    with self.assertRaises(error_class):
+                        answer_assistant_question(user, question, focus=focus)
+
+                info.assert_called_once()
+                logged = ' '.join(str(item) for item in info.call_args.args)
+                self.assertNotIn(question, logged)
+                self.assertNotIn('SECRET-LIKE-VALUE', logged)
+                self.assertNotIn('assistant-provider-secret', logged)
+                self.assertEqual(
+                    info.call_args.args[1:],
+                    ('preflight', outcome, 0, 0, 0, 400, 0),
+                )
+
+    def test_access_denied_preflight_logs_safe_zero_phase_timings(self):
+        self.member.must_change_password = True
+        self.member.save(update_fields=['must_change_password'])
+        question = '访问拒绝日志中不得出现 SECRET-LIKE-VALUE'
+
+        with patch(
+            'ai_assistant.assistant_service.time.perf_counter',
+            side_effect=[1.0, 1.3],
+        ), patch('ai_assistant.assistant_service.logger.info') as info:
+            with self.assertRaises(AiAssistantReadAccessDeniedError):
+                answer_assistant_question(self.member, question)
+
+        self.assertEqual(
+            info.call_args.args[1:],
+            ('preflight', 'password_change_required', 0, 0, 0, 300, 0),
+        )
+        self.assertNotIn(question, ' '.join(str(item) for item in info.call_args.args))
 
     def test_focused_non_direct_question_keeps_two_tool_planner_path(self):
         self.create_current_model()
