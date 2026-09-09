@@ -72,6 +72,7 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
   const draft = ref('')
   const messages = ref([])
   const isReplying = ref(false)
+  const isWaitingForFirstAnswerChunk = ref(false)
   const lastError = ref('')
   const lastErrorCode = ref('')
   const lastRequest = ref(null)
@@ -97,6 +98,7 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
     draft.value = ''
     messages.value = []
     isReplying.value = false
+    isWaitingForFirstAnswerChunk.value = false
     lastError.value = ''
     lastErrorCode.value = ''
     lastRequest.value = null
@@ -128,6 +130,7 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
     }
 
     isReplying.value = true
+    isWaitingForFirstAnswerChunk.value = true
     lastError.value = ''
     lastErrorCode.value = ''
 
@@ -139,6 +142,7 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
     activeRequest = { ...request, controller }
     let assistantIndex = -1
     let metadata = { basis: '', sources: [] }
+    let pendingAnswerPrefix = ''
     const getAssistantMessage = () => assistantIndex >= 0 ? messages.value[assistantIndex] : null
     const ensureAssistantMessage = () => {
       let assistantMessage = getAssistantMessage()
@@ -160,7 +164,6 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
         onStatus: (stage) => {
           if (!isCurrentRequest(request)) return
           replyStage.value = stageMessages[stage] || ''
-          if (stage === 'answering') ensureAssistantMessage()
         },
         onMetadata: (nextMetadata) => {
           if (!isCurrentRequest(request)) return
@@ -175,8 +178,22 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
           }
         },
         onChunk: (text) => {
-          if (!isCurrentRequest(request) || typeof text !== 'string') return
-          ensureAssistantMessage().content += text
+          if (!isCurrentRequest(request) || typeof text !== 'string' || !text) return
+
+          if (!isWaitingForFirstAnswerChunk.value) {
+            const assistantMessage = ensureAssistantMessage()
+            if (assistantMessage) assistantMessage.content += text
+            return
+          }
+
+          pendingAnswerPrefix += text
+          if (!/\S/.test(pendingAnswerPrefix)) return
+
+          const assistantMessage = ensureAssistantMessage()
+          if (!assistantMessage) return
+          assistantMessage.content += pendingAnswerPrefix
+          pendingAnswerPrefix = ''
+          isWaitingForFirstAnswerChunk.value = false
         },
       }, controller.signal)
 
@@ -214,6 +231,7 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
     } finally {
       if (isCurrentRequest(request)) {
         isReplying.value = false
+        isWaitingForFirstAnswerChunk.value = false
         replyStage.value = ''
         if (activeRequest?.version === request.version) activeRequest = null
       }
@@ -250,6 +268,7 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
     draft,
     messages,
     isReplying,
+    isWaitingForFirstAnswerChunk,
     lastError,
     lastErrorCode,
     replyStage,

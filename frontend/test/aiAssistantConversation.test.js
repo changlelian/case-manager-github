@@ -564,6 +564,40 @@ test('streamed chunks update proxied assistant content before completion and not
   stop()
 })
 
+test('waits for the first non-empty answer chunk before creating an assistant message', async () => {
+  let handlers
+  let complete
+  const chat = useAiAssistantConversation({
+    activeFocus: ref(null),
+    askStream: async (_payload, nextHandlers) => new Promise((resolve) => {
+      handlers = nextHandlers
+      complete = resolve
+    }),
+  })
+
+  chat.draft.value = '何时显示正文？'
+  const pending = chat.sendMessage()
+  await nextTick()
+
+  handlers.onStatus('planning')
+  handlers.onStatus('answering')
+  await nextTick()
+  assert.equal(chat.isWaitingForFirstAnswerChunk.value, true)
+  assert.deepEqual(chat.messages.value, [{ role: 'user', content: '何时显示正文？' }])
+
+  handlers.onChunk('   ')
+  assert.equal(chat.isWaitingForFirstAnswerChunk.value, true)
+  assert.equal(chat.messages.value.length, 1)
+
+  handlers.onChunk('第一段回答。')
+  await nextTick()
+  assert.equal(chat.isWaitingForFirstAnswerChunk.value, false)
+  assert.equal(chat.messages.value.at(-1).content, '   第一段回答。')
+
+  complete()
+  assert.equal(await pending, true)
+})
+
 test('streamed safe failures and invalidated requests do not commit late chunks', async () => {
   let handlers
   let signal

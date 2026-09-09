@@ -83,8 +83,9 @@
           </div>
         </div>
 
-        <div v-if="isReplying" class="chat-message chat-message--assistant chat-thinking" aria-live="polite">
-          {{ replyStage || 'AI 正在思考…' }}
+        <div v-if="isReplying && isWaitingForFirstAnswerChunk" class="chat-progress" aria-live="polite">
+          <span class="chat-progress-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span>{{ replyStage || 'AI 正在思考…' }}</span>
         </div>
 
         <div v-if="lastError" class="chat-error" role="alert">
@@ -144,6 +145,7 @@ const {
   draft,
   messages,
   isReplying,
+  isWaitingForFirstAnswerChunk,
   replyStage,
   lastError,
   lastErrorCode,
@@ -482,8 +484,7 @@ onUnmounted(() => {
 .chat-message-content :deep(h5),
 .chat-message-content :deep(h6),
 .chat-message-content :deep(blockquote),
-.chat-message-content :deep(pre),
-.chat-message-content :deep(table) {
+.chat-message-content :deep(pre) {
   margin: 0 0 4px;
 }
 
@@ -497,16 +498,19 @@ onUnmounted(() => {
   color: #60758d;
 }
 .chat-message-content :deep(table) {
-  display: block;
+  display: table;
+  width: 100%;
   max-width: 100%;
-  overflow-x: auto;
+  margin: 0 0 4px;
+  table-layout: fixed;
   border-collapse: collapse;
 }
 .chat-message-content :deep(th),
 .chat-message-content :deep(td) {
   padding: 4px 6px;
   border: 1px solid #dbe4ee;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .chat-message-content :deep(code) {
   padding: 2px 5px;
@@ -569,8 +573,46 @@ onUnmounted(() => {
   background: #d9ecff;
 }
 
-.chat-thinking {
-  color: #909399;
+.chat-progress {
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  padding: 2px 1px;
+  background: transparent;
+  box-shadow: none;
+  color: #7b8798;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.chat-progress-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 12px;
+}
+
+.chat-progress-dots i {
+  display: block;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #6b9ed2;
+  animation: chat-progress-bounce .9s ease-in-out infinite;
+}
+
+.chat-progress-dots i:nth-child(2) { animation-delay: .12s; }
+.chat-progress-dots i:nth-child(3) { animation-delay: .24s; }
+
+@keyframes chat-progress-bounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: .45; }
+  30% { transform: translateY(-3px); opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-progress-dots i { animation: none; opacity: .75; }
 }
 
 .chat-error {
