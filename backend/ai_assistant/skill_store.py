@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+import logging
 import os
 from pathlib import Path
 import re
@@ -19,6 +20,7 @@ from yaml.resolver import BaseResolver
 
 
 _SKILL_FILENAME = 'SKILL.md'
+logger = logging.getLogger(__name__)
 _SLUG_RE = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*$')
 _METADATA_FIELDS = {
     'name', 'slug', 'enabled', 'priority', 'scope', 'keywords',
@@ -416,7 +418,12 @@ def list_skills() -> list[AiSkill]:
     for entry in entries:
         _validate_path_under_root(root, entry)
         if entry.is_dir() and (entry / _SKILL_FILENAME).exists():
-            skills.append(load_skill(entry.name))
+            try:
+                skills.append(load_skill(entry.name))
+            except AiSkillError:
+                # Individual skill content is administrator-provided and may
+                # be sensitive; never include it in logs.
+                logger.warning('ai_skill_ignored_invalid')
     return sorted(skills, key=lambda skill: (-skill.priority, skill.slug))
 
 

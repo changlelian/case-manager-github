@@ -14,6 +14,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Mapping
 from copy import deepcopy
+from difflib import SequenceMatcher
 from threading import Event, RLock
 
 import requests
@@ -34,6 +35,7 @@ from .services import (
     _current_enabled_model,
     decrypt_api_key,
 )
+from .skill_store import AiSkillError, enabled_skills
 
 
 logger = logging.getLogger(__name__)
@@ -56,26 +58,6 @@ ANSWER_URL_PATTERN = re.compile(
     r')',
     re.IGNORECASE,
 )
-IDENTITY_SKILL_REPLY = '我的名字叫小奥，我的名字是连常乐给我起的，所以我是小奥智能体。'
-IDENTITY_SKILL_BASIS = '内置身份技能回复，未查询业务数据或模型配置。'
-IDENTITY_SKILL_IGNORED_CHARACTERS = re.compile(
-    r'[\s\u3000,，.。!！?？;；:：、()（）\[\]【】{}<>《》"“”\'‘’`~～…—_-]+'
-)
-IDENTITY_SKILL_PATTERNS = (
-    re.compile(r'(?:请问)?(?:你|小奥)(?:是)?谁(?:啊|呀|呢|吗|嘛)?'),
-    re.compile(r'(?:请问)?(?:你|小奥)叫(?:什么|啥)(?:名字)?(?:啊|呀|呢|吗|嘛)?'),
-    re.compile(
-        r'(?:请问)?(?:你|小奥)(?:的)?(?:名字|姓名)(?:是|叫|叫做|为)?(?:什么|啥)(?:啊|呀|呢|吗|嘛)?'
-    ),
-    re.compile(r'(?:请问)?谁(?:给|为)(?:你|小奥)(?:起|取|命)(?:的)?(?:名字|名)(?:啊|呀|呢|吗|嘛)?'),
-    re.compile(r'(?:请问)?(?:你|小奥)(?:的)?(?:名字|姓名)是谁(?:起|取)(?:的)?(?:啊|呀|呢|吗|嘛)?'),
-    re.compile(r'(?:请问)?(?:你|小奥)是什么(?:大)?模型(?:啊|呀|呢|吗|嘛)?'),
-    re.compile(r'(?:请问)?(?:你|小奥)(?:用|使用)(?:的)?(?:是)?(?:什么|啥)(?:大)?模型(?:啊|呀|呢|吗|嘛)?'),
-    re.compile(r'(?:请问)?(?:你|小奥)(?:的)?底层(?:是)?(?:什么|啥)(?:大)?模型(?:啊|呀|呢|吗|嘛)?'),
-    re.compile(r'(?:请问)?(?:你|小奥)(?:的)?(?:大)?模型(?:是|叫)?(?:什么|啥)(?:啊|呀|呢|吗|嘛)?'),
-)
-
-
 class AiAssistantClarificationError(AiChatServiceError):
     code = 'ai_query_needs_clarification'
     detail = CLARIFICATION_DETAIL
@@ -211,11 +193,118 @@ def _normalize_question(question):
     return question.strip()
 
 
-def _is_identity_skill_question(question):
-    compact_question = IDENTITY_SKILL_IGNORED_CHARACTERS.sub('', question)
-    if '你' not in compact_question and '小奥' not in compact_question:
+def _enabled_runtime_skills():
+    """Load file-backed skills without letting one bad file break a query."""
+    try:
+        return enabled_skills()
+    except AiSkillError:
+        # Skill bodies may contain administrator-only instructions; never log them.
+        logger.warning('ai_assistant_skill_load_failed')
+        return []
+
+
+def _skill_signature(skills):
+    try:
+        payload = [
+            {
+                'name': skill.name,
+                'slug': skill.slug,
+                'priority': skill.priority,
+                'scope': skill.scope,
+                'keywords': skill.keywords,
+                'semantic_intent': skill.semantic_intent,
+                'action': skill.action,
+                'body': skill.body,
+            }
+            for skill in skills
+        ]
+        return hashlib.sha256(
+            json.dumps(payload, ensure_ascii=False, sort_keys=True).encode('utf-8'),
+        ).digest()
+    except (AttributeError, TypeError, ValueError, UnicodeError):
+        logger.warning('ai_assistant_skill_signature_failed')
+        return None
+
+
+def _compact_skill_text(value):
+    return ''.join(char for char in value if char.isalnum() or '\u4e00' <= char <= '\u9fff')
+
+
+def _keyword_matches(question, keyword):
+    """Conservative whole-question matching for administrator supplied keywords."""
+    compact_question = _compact_skill_text(question)
+    compact_keyword = _compact_skill_text(keyword)
+    if not compact_question or not compact_keyword:
         return False
-    return any(pattern.fullmatch(compact_question) for pattern in IDENTITY_SKILL_PATTERNS)
+    if compact_question == compact_keyword:
+        return True
+    business_markers = (
+        '查询', '统计', '用例', '配置', '当前', '版本', '标题', '数量',
+        '包含', '列表', '项目', '执行', '数据',
+    )
+    if any(marker in compact_question for marker in business_markers):
+        return False
+    # A short conversational wording variant may insert particles or replace a
+    # single verb, but longer business questions never qualify as a fallback.
+    return (
+        len(compact_question) <= len(compact_keyword) + 4
+        and SequenceMatcher(None, compact_question, compact_keyword).ratio() >= 0.35
+    )
+
+
+def _scenario_candidates(skills, normalized_question):
+    candidates = []
+    for skill in skills:
+        if skill.scope != 'scenario':
+            continue
+        keyword_match = any(
+            _keyword_matches(normalized_question, keyword)
+            for keyword in skill.keywords
+        )
+        if keyword_match or (not skill.keywords and skill.semantic_intent.strip()):
+            candidates.append((skill, keyword_match))
+    return candidates
+
+
+def _fixed_reply_response(skill):
+    return {
+        'answer': skill.body,
+        'basis': f'AI Skill：{skill.name}。未查询业务数据或模型配置。',
+        'sources': [],
+    }
+
+
+def _keyword_fixed_reply(candidates):
+    matched = [
+        skill for skill, keyword_match in candidates
+        if keyword_match and skill.action == 'fixed_reply'
+    ]
+    if not matched:
+        return None
+    highest_priority = max(skill.priority for skill in matched)
+    winners = [skill for skill in matched if skill.priority == highest_priority]
+    return winners[0] if len(winners) == 1 else None
+
+
+def _global_prompt_constraints(skills):
+    return [
+        skill for skill in skills
+        if skill.scope == 'global' and skill.action == 'prompt_constraint'
+    ]
+
+
+def _system_prompt(base_prompt, constraints):
+    if not constraints:
+        return base_prompt
+    blocks = '\n'.join(
+        '\n'.join((
+            f'--- BEGIN ADMIN TRUSTED SKILL CONSTRAINT: {skill.slug} ---',
+            skill.body,
+            f'--- END ADMIN TRUSTED SKILL CONSTRAINT: {skill.slug} ---',
+        ))
+        for skill in constraints
+    )
+    return f'{base_prompt}\n\n{blocks}'
 
 
 def _validate_focus(user, focus):
@@ -285,13 +374,17 @@ def _validate_answer_content(answer):
     return answer
 
 
-def parse_plan(content):
+def parse_plan(content, candidate_slugs=()):
     """Parse the planner response into its strict, bounded server contract."""
     try:
         payload = json.loads(content)
         serializer = AiAssistantToolPlanSerializer(data=payload)
         serializer.is_valid(raise_exception=True)
-        return serializer.validated_data
+        plan = serializer.validated_data
+        skill_slug = plan['skill_slug']
+        if skill_slug is not None and skill_slug not in set(candidate_slugs):
+            raise AiAssistantPlanError('Selected skill is not a candidate.')
+        return plan
     except Exception as exc:
         raise _clarification_error() from exc
 
@@ -320,7 +413,13 @@ def _direct_plan(normalized_question, normalized_focus):
     return {'calls': [call]}
 
 
-def _plan_cache_key(user, config, normalized_question, normalized_focus):
+def _plan_cache_key(
+    user,
+    config,
+    normalized_question,
+    normalized_focus,
+    skills_signature,
+):
     updated_at = getattr(config, 'updated_at', None)
     return (
         getattr(user, 'pk', None),
@@ -338,6 +437,7 @@ def _plan_cache_key(user, config, normalized_question, normalized_focus):
         ),
         normalized_question,
         tuple(sorted(normalized_focus.items())) if normalized_focus else None,
+        skills_signature,
     )
 
 
@@ -408,14 +508,26 @@ def _clone_flight_error(error):
     return AiChatServiceError()
 
 
-def resolve_plan(user, config, normalized_question, normalized_focus, session=None):
+def resolve_plan(
+    user,
+    config,
+    normalized_question,
+    normalized_focus,
+    skills=(),
+    candidates=(),
+    session=None,
+):
     """Return a validated plan and its non-sensitive resolution route."""
     direct_plan = _direct_plan(normalized_question, normalized_focus)
     if direct_plan is not None:
         return parse_plan(_json_message(direct_plan)), 'direct'
 
     cache_key = _plan_cache_key(
-        user, config, normalized_question, normalized_focus,
+        user,
+        config,
+        normalized_question,
+        normalized_focus,
+        _skill_signature(skills),
     )
     cached_plan, flight, owns_flight = _acquire_plan_flight(cache_key)
     if cached_plan is not None:
@@ -432,6 +544,8 @@ def resolve_plan(user, config, normalized_question, normalized_focus, session=No
             config,
             normalized_question,
             normalized_focus,
+            skills=skills,
+            candidates=candidates,
             session=session,
         )
 
@@ -440,12 +554,29 @@ def resolve_plan(user, config, normalized_question, normalized_focus, session=No
             'question': normalized_question,
             'focus': normalized_focus,
             'tools': TOOL_DESCRIPTIONS,
+            'skill_candidates': [
+                {
+                    'skill_slug': skill.slug,
+                    'semantic_intent': skill.semantic_intent,
+                }
+                for skill, _ in candidates
+            ],
         }
         planner_content = _post_model_messages(config, [
-            {'role': 'system', 'content': PLANNER_SYSTEM_PROMPT},
+            {
+                'role': 'system',
+                'content': _system_prompt(
+                    PLANNER_SYSTEM_PROMPT
+                    + '仅当候选技能确实在语义上适用时选择其 skill_slug；否则省略或设为 null。',
+                    _global_prompt_constraints(skills),
+                ),
+            },
             {'role': 'user', 'content': _json_message(planner_payload)},
         ], session=session)
-        plan = parse_plan(planner_content)
+        plan = parse_plan(
+            planner_content,
+            candidate_slugs=[skill.slug for skill, _ in candidates],
+        )
         _cache_plan(cache_key, plan)
     except BaseException as exc:
         _complete_plan_flight(cache_key, flight, error=exc)
@@ -552,21 +683,36 @@ def answer_assistant_question(user, question, focus=None):
         normalized_question, normalized_focus = _prepare_assistant_context(
             user, question, focus,
         )
-        if _is_identity_skill_question(normalized_question):
-            route = 'identity'
+        skills = _enabled_runtime_skills()
+        candidates = _scenario_candidates(skills, normalized_question)
+        fixed_reply = _keyword_fixed_reply(candidates)
+        if fixed_reply is not None:
+            route = 'skill_fixed_reply'
             finished_at = time.perf_counter()
-            return {
-                'answer': IDENTITY_SKILL_REPLY,
-                'basis': IDENTITY_SKILL_BASIS,
-                'sources': [],
-            }
+            return _fixed_reply_response(fixed_reply)
 
         config = _current_enabled_model()
         route = 'planner'
         plan, route = resolve_plan(
-            user, config, normalized_question, normalized_focus,
+            user,
+            config,
+            normalized_question,
+            normalized_focus,
+            skills=skills,
+            candidates=candidates,
         )
         planned_at = time.perf_counter()
+        selected_skill = next(
+            (
+                skill for skill, _ in candidates
+                if skill.slug == plan['skill_slug']
+            ),
+            None,
+        )
+        if selected_skill is not None and selected_skill.action == 'fixed_reply':
+            route = 'skill_fixed_reply'
+            finished_at = time.perf_counter()
+            return _fixed_reply_response(selected_skill)
         results = _execute_plan(user, plan)
         projected_results = _project_tool_results(results)
         basis, sources = _collect_metadata(results)
@@ -577,7 +723,20 @@ def answer_assistant_question(user, question, focus=None):
             'tool_results': projected_results,
         }
         answer = _validate_answer_content(_post_model_messages(config, [
-            {'role': 'system', 'content': ANSWER_SYSTEM_PROMPT},
+            {
+                'role': 'system',
+                'content': _system_prompt(
+                    ANSWER_SYSTEM_PROMPT,
+                    _global_prompt_constraints(skills) + (
+                        [selected_skill]
+                        if (
+                            selected_skill is not None
+                            and selected_skill.action == 'prompt_constraint'
+                        )
+                        else []
+                    ),
+                ),
+            },
             {'role': 'user', 'content': _json_message(answer_payload)},
         ]))
         finished_at = time.perf_counter()
@@ -910,26 +1069,29 @@ def stream_assistant_question(user, question, focus=None):
         _log_stream_latency('preflight', _safe_outcome(exc), started_at, None, None, None)
         raise
 
-    if _is_identity_skill_question(normalized_question):
-        def identity_events():
+    skills = _enabled_runtime_skills()
+    candidates = _scenario_candidates(skills, normalized_question)
+    fixed_reply = _keyword_fixed_reply(candidates)
+    if fixed_reply is not None:
+        def fixed_reply_events():
             outcome = 'success'
             try:
                 yield 'status', {'phase': 'answering'}
                 yield 'metadata', {
-                    'basis': IDENTITY_SKILL_BASIS,
+                    'basis': _fixed_reply_response(fixed_reply)['basis'],
                     'sources': [],
                 }
-                yield 'chunk', {'text': IDENTITY_SKILL_REPLY}
+                yield 'chunk', {'text': fixed_reply.body}
                 yield 'complete', {}
             except GeneratorExit:
                 outcome = 'cancelled'
                 raise
             finally:
                 _log_stream_latency(
-                    'identity', outcome, started_at, None, None, None,
+                    'skill_fixed_reply', outcome, started_at, None, None, None,
                 )
 
-        return identity_events()
+        return fixed_reply_events()
 
     try:
         config = _current_enabled_model()
@@ -952,9 +1114,29 @@ def stream_assistant_question(user, question, focus=None):
                 config,
                 normalized_question,
                 normalized_focus,
+                skills=skills,
+                candidates=candidates,
                 session=session,
             )
             planned_at = time.perf_counter()
+            selected_skill = next(
+                (
+                    skill for skill, _ in candidates
+                    if skill.slug == plan['skill_slug']
+                ),
+                None,
+            )
+            if selected_skill is not None and selected_skill.action == 'fixed_reply':
+                route = 'skill_fixed_reply'
+                fixed_response = _fixed_reply_response(selected_skill)
+                yield 'status', {'phase': 'answering'}
+                yield 'metadata', {
+                    'basis': fixed_response['basis'],
+                    'sources': [],
+                }
+                yield 'chunk', {'text': fixed_response['answer']}
+                yield 'complete', {}
+                return
             yield 'status', {'phase': 'querying'}
             results = _execute_plan(user, plan)
             projected_results = _project_tool_results(results)
@@ -969,7 +1151,20 @@ def stream_assistant_question(user, question, focus=None):
             }
             buffer = _SafeStreamingAnswerBuffer()
             for provider_chunk in _stream_model_messages(config, [
-                {'role': 'system', 'content': ANSWER_SYSTEM_PROMPT},
+                {
+                    'role': 'system',
+                    'content': _system_prompt(
+                        ANSWER_SYSTEM_PROMPT,
+                        _global_prompt_constraints(skills) + (
+                            [selected_skill]
+                            if (
+                                selected_skill is not None
+                                and selected_skill.action == 'prompt_constraint'
+                            )
+                            else []
+                        ),
+                    ),
+                },
                 {'role': 'user', 'content': _json_message(answer_payload)},
             ], session):
                 safe_text = buffer.feed(provider_chunk)

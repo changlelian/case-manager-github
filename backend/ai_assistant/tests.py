@@ -2575,6 +2575,20 @@ class AiAssistantServiceTests(TestCase):
 
     def setUp(self):
         _clear_plan_cache()
+        self.skill_directory = TemporaryDirectory()
+        self.skill_settings = override_settings(
+            AI_SKILL_DIRECTORY=self.skill_directory.name,
+        )
+        self.skill_settings.enable()
+        self.write_skill(
+            name='小奥身份',
+            slug='xiaoao-identity',
+            priority=100,
+            keywords=['你是谁', '你叫什么名字', '谁给你起的名字', '你是什么模型'],
+            semantic_intent='仅用于回答助手自身名称、命名来源或身份的问题。',
+            action='fixed_reply',
+            body='我的名字叫小奥，我的名字是连常乐给我起的，所以我是小奥智能体。',
+        )
         self.owner = User.objects.create_user(
             username='assistant-owner',
             password='Password123',
@@ -2616,6 +2630,28 @@ class AiAssistantServiceTests(TestCase):
             created_by=self.owner,
             updated_by=self.owner,
         )
+
+    def tearDown(self):
+        self.skill_settings.disable()
+        self.skill_directory.cleanup()
+        super().tearDown()
+
+    def write_skill(self, **overrides):
+        from .skill_store import write_skill
+
+        values = {
+            'name': 'Scenario skill',
+            'slug': 'scenario-skill',
+            'enabled': True,
+            'priority': 50,
+            'scope': 'scenario',
+            'keywords': [],
+            'semantic_intent': '',
+            'action': 'prompt_constraint',
+            'body': 'Use the scenario response rule.',
+        }
+        values.update(overrides)
+        return write_skill(values)
 
     def create_current_model(self):
         return AiModelConfig.objects.create(
@@ -2690,6 +2726,215 @@ class AiAssistantServiceTests(TestCase):
             'https://assistant-endpoint.example.test/v1/chat/completions',
         )
         self.assertEqual(post.call_args.kwargs['timeout'], 19)
+
+    def test_global_prompt_constraints_are_sent_to_both_provider_system_messages(self):
+        self.write_skill(
+            name='Global rule',
+            slug='global-rule',
+            priority=800,
+            scope='global',
+            action='prompt_constraint',
+            body='GLOBAL_CONSTRAINT_MUST_REACH_BOTH_PHASES',
+        )
+        self.create_current_model()
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[
+                self.provider_response(self.valid_version_plan()),
+                self.provider_response('已完成查询。'),
+            ],
+        ) as post:
+            answer_assistant_question(self.member, '请统计当前版本的用例数量。')
+
+        for request in post.call_args_list:
+            self.assertIn(
+                'GLOBAL_CONSTRAINT_MUST_REACH_BOTH_PHASES',
+                request.kwargs['json']['messages'][0]['content'],
+            )
+
+    def test_scenario_candidates_send_slug_and_intent_but_never_skill_body(self):
+        self.write_skill(
+            name='Release rule',
+            slug='release-rule',
+            priority=300,
+            keywords=['发布说明'],
+            semantic_intent='请求发布说明时采用发布格式。',
+            body='SCENARIO_BODY_MUST_NOT_REACH_PLANNER',
+        )
+        self.create_current_model()
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[
+                self.provider_response(self.valid_version_plan()),
+                self.provider_response('已完成查询。'),
+            ],
+        ) as post:
+            answer_assistant_question(self.member, '请给出发布说明。')
+
+        payload = json.loads(post.call_args_list[0].kwargs['json']['messages'][1]['content'])
+        self.assertIn(
+            {'skill_slug': 'release-rule', 'semantic_intent': '请求发布说明时采用发布格式。'},
+            payload['skill_candidates'],
+        )
+        self.assertNotIn('SCENARIO_BODY_MUST_NOT_REACH_PLANNER', str(payload))
+
+    def test_semantic_prompt_selection_is_added_only_to_final_answer_prompt(self):
+        self.write_skill(
+            name='Semantic rule',
+            slug='semantic-rule',
+            priority=300,
+            semantic_intent='适用于需要简洁发布摘要的请求。',
+            body='SEMANTIC_CONSTRAINT_FINAL_ONLY',
+        )
+        self.create_current_model()
+        selected_plan = json.dumps({
+            'calls': [{
+                'tool': 'version_case_counts',
+                'arguments': {'version_id': self.version.pk},
+            }],
+            'skill_slug': 'semantic-rule',
+        })
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[
+                self.provider_response(selected_plan),
+                self.provider_response('已完成查询。'),
+            ],
+        ) as post:
+            answer_assistant_question(self.member, '请生成本版本简洁发布摘要。')
+
+        self.assertNotIn(
+            'SEMANTIC_CONSTRAINT_FINAL_ONLY',
+            post.call_args_list[0].kwargs['json']['messages'][0]['content'],
+        )
+        self.assertIn(
+            'SEMANTIC_CONSTRAINT_FINAL_ONLY',
+            post.call_args_list[1].kwargs['json']['messages'][0]['content'],
+        )
+
+    def test_selected_fixed_reply_bypasses_tools_and_final_provider(self):
+        self.write_skill(
+            name='Greeting',
+            slug='greeting',
+            priority=300,
+            keywords=[],
+            semantic_intent='问候助手。',
+            action='fixed_reply',
+            body='你好，固定回复。',
+        )
+        self.create_current_model()
+        selected_plan = json.dumps({
+            'calls': [{
+                'tool': 'version_case_counts',
+                'arguments': {'version_id': self.version.pk},
+            }],
+            'skill_slug': 'greeting',
+        })
+        with patch(
+            'ai_assistant.assistant_service.requests.post', return_value=self.provider_response(selected_plan)) as post, patch(
+            'ai_assistant.assistant_service.execute_tool',
+        ) as execute:
+            result = answer_assistant_question(self.member, '请向我问候一下。')
+
+        self.assertEqual(result, {
+            'answer': '你好，固定回复。',
+            'basis': 'AI Skill：Greeting。未查询业务数据或模型配置。',
+            'sources': [],
+        })
+        post.assert_called_once()
+        execute.assert_not_called()
+
+    def test_unknown_selected_skill_slug_returns_clarification_without_tools(self):
+        self.create_current_model()
+        invalid_plan = json.dumps({
+            'calls': [{'tool': 'version_case_counts', 'arguments': {}}],
+            'skill_slug': 'not-a-candidate',
+        })
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            return_value=self.provider_response(invalid_plan),
+        ) as post, patch('ai_assistant.assistant_service.execute_tool') as execute:
+            with self.assertRaises(AiAssistantClarificationError):
+                answer_assistant_question(self.member, '请统计版本用例数量。')
+
+        post.assert_called_once()
+        execute.assert_not_called()
+
+    def test_malformed_skill_is_ignored_without_logging_its_body(self):
+        self.write_skill(
+            name='Global rule',
+            slug='global-rule',
+            priority=800,
+            scope='global',
+            action='prompt_constraint',
+            body='VALID_GLOBAL_CONSTRAINT',
+        )
+        broken_path = Path(self.skill_directory.name) / 'broken-rule' / 'SKILL.md'
+        broken_path.parent.mkdir()
+        broken_path.write_text(
+            '---\nname: Broken\n---\nMALFORMED_SKILL_BODY_MUST_NOT_LOG',
+            encoding='utf-8',
+        )
+        self.create_current_model()
+        with patch('ai_assistant.skill_store.logger.warning') as warning, patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[
+                self.provider_response(self.valid_version_plan()),
+                self.provider_response('已完成查询。'),
+            ],
+        ) as post:
+            answer_assistant_question(self.member, '请统计当前版本的用例数量。')
+
+        self.assertIn(
+            'VALID_GLOBAL_CONSTRAINT',
+            post.call_args_list[0].kwargs['json']['messages'][0]['content'],
+        )
+        warning.assert_called()
+        self.assertNotIn(
+            'MALFORMED_SKILL_BODY_MUST_NOT_LOG',
+            str(warning.call_args_list),
+        )
+
+    def test_active_skill_change_invalidates_cached_planner_selection(self):
+        self.write_skill(
+            name='Semantic rule',
+            slug='semantic-rule',
+            priority=300,
+            semantic_intent='适用于发布摘要。',
+            body='FIRST_CONSTRAINT',
+        )
+        self.create_current_model()
+        selected_plan = json.dumps({
+            'calls': [{
+                'tool': 'version_case_counts',
+                'arguments': {'version_id': self.version.pk},
+            }],
+            'skill_slug': 'semantic-rule',
+        })
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[
+                self.provider_response(selected_plan),
+                self.provider_response('第一次。'),
+                self.provider_response(selected_plan),
+                self.provider_response('第二次。'),
+            ],
+        ) as post:
+            answer_assistant_question(self.member, '请生成发布摘要。')
+            self.write_skill(
+                name='Semantic rule',
+                slug='semantic-rule',
+                priority=300,
+                semantic_intent='适用于发布摘要。',
+                body='SECOND_CONSTRAINT',
+            )
+            answer_assistant_question(self.member, '请生成发布摘要。')
+
+        self.assertEqual(post.call_count, 4)
+        self.assertIn(
+            'SECOND_CONSTRAINT',
+            post.call_args_list[3].kwargs['json']['messages'][0]['content'],
+        )
 
     def test_invalid_or_unknown_plan_returns_clarification_without_running_tools_or_answering(self):
         self.create_current_model()
@@ -3369,7 +3614,7 @@ class AiAssistantServiceTests(TestCase):
         fixed_reply = (
             '我的名字叫小奥，我的名字是连常乐给我起的，所以我是小奥智能体。'
         )
-        fixed_basis = '内置身份技能回复，未查询业务数据或模型配置。'
+        fixed_basis = 'AI Skill：小奥身份。未查询业务数据或模型配置。'
         questions = (
             '你是谁',
             '你叫什么名字',
@@ -3488,7 +3733,7 @@ class AiAssistantServiceTests(TestCase):
         fixed_reply = (
             '我的名字叫小奥，我的名字是连常乐给我起的，所以我是小奥智能体。'
         )
-        fixed_basis = '内置身份技能回复，未查询业务数据或模型配置。'
+        fixed_basis = 'AI Skill：小奥身份。未查询业务数据或模型配置。'
 
         with patch('ai_assistant.assistant_service.requests.post') as post, patch(
             'ai_assistant.assistant_service._current_enabled_model',
@@ -3524,7 +3769,7 @@ class AiAssistantServiceTests(TestCase):
         fixed_reply = (
             '我的名字叫小奥，我的名字是连常乐给我起的，所以我是小奥智能体。'
         )
-        fixed_basis = '内置身份技能回复，未查询业务数据或模型配置。'
+        fixed_basis = 'AI Skill：小奥身份。未查询业务数据或模型配置。'
 
         with patch(
             'ai_assistant.assistant_service.requests.Session',

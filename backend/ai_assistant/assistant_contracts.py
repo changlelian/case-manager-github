@@ -168,6 +168,12 @@ class AiAssistantToolCallSerializer(StrictFieldsSerializer):
 
 class AiAssistantToolPlanSerializer(StrictFieldsSerializer):
     calls = AiAssistantToolCallSerializer(many=True, min_length=1, max_length=3)
+    skill_slug = serializers.CharField(
+        required=False,
+        allow_null=True,
+        default=None,
+        max_length=100,
+    )
 
 
 class AiAssistantSourceSerializer(StrictFieldsSerializer):
