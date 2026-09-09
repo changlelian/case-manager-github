@@ -13,6 +13,8 @@ from typing import Any
 
 from django.conf import settings
 import yaml
+from yaml.constructor import ConstructorError
+from yaml.resolver import BaseResolver
 
 
 _SKILL_FILENAME = 'SKILL.md'
@@ -23,6 +25,43 @@ _METADATA_FIELDS = {
 }
 _SCOPES = {'global', 'scenario'}
 _ACTIONS = {'fixed_reply', 'prompt_constraint'}
+
+
+class _UniqueKeySafeLoader(yaml.SafeLoader):
+    """Safe YAML loader that rejects ambiguous mapping keys."""
+
+
+def _construct_unique_mapping(
+    loader: _UniqueKeySafeLoader,
+    node: yaml.nodes.MappingNode,
+    deep: bool = False,
+) -> dict[object, object]:
+    mapping = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        try:
+            if key in mapping:
+                raise ConstructorError(
+                    'while constructing a mapping',
+                    node.start_mark,
+                    'found a duplicate key',
+                    key_node.start_mark,
+                )
+        except TypeError as error:
+            raise ConstructorError(
+                'while constructing a mapping',
+                node.start_mark,
+                'found an unhashable key',
+                key_node.start_mark,
+            ) from error
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+_UniqueKeySafeLoader.add_constructor(
+    BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_unique_mapping,
+)
 
 
 class AiSkillError(Exception):
@@ -95,9 +134,9 @@ def _validate_values(
         raise AiSkillValidationError('Skill enabled must be a boolean.')
     if type(priority) is not int or not 0 <= priority <= 1000:
         raise AiSkillValidationError('Skill priority must be between 0 and 1000.')
-    if scope not in _SCOPES:
+    if not isinstance(scope, str) or scope not in _SCOPES:
         raise AiSkillValidationError('Skill scope is invalid.')
-    if action not in _ACTIONS:
+    if not isinstance(action, str) or action not in _ACTIONS:
         raise AiSkillValidationError('Skill action is invalid.')
     valid_keyword_type = isinstance(keywords, list) or (
         allow_keyword_tuple and isinstance(keywords, tuple)
@@ -238,6 +277,8 @@ def _parse_skill(path: Path) -> AiSkill:
         content = path.read_text(encoding='utf-8')
     except FileNotFoundError as error:
         raise AiSkillNotFoundError('The skill does not exist.') from error
+    except UnicodeError as error:
+        raise AiSkillValidationError('The skill file must be valid UTF-8.') from error
     except OSError as error:
         raise AiSkillStorageError('The skill could not be read.') from error
 
@@ -251,16 +292,22 @@ def _parse_skill(path: Path) -> AiSkill:
     if closing_index is None:
         raise AiSkillValidationError('Skill front matter is not closed.')
     try:
-        metadata = yaml.safe_load(''.join(lines[1:closing_index]))
+        metadata = yaml.load(
+            ''.join(lines[1:closing_index]),
+            Loader=_UniqueKeySafeLoader,
+        )
     except yaml.YAMLError as error:
         raise AiSkillValidationError('Skill front matter is malformed.') from error
     if not isinstance(metadata, dict) or set(metadata) != _METADATA_FIELDS:
         raise AiSkillValidationError('Skill metadata fields are invalid.')
     body = ''.join(lines[closing_index + 1:]).strip()
     try:
-        return AiSkill(body=body, **metadata)
-    except TypeError as error:
+        skill = AiSkill(body=body, **metadata)
+    except (TypeError, ValueError) as error:
         raise AiSkillValidationError('Skill metadata is invalid.') from error
+    if skill.slug != path.parent.name:
+        raise AiSkillValidationError('Skill metadata slug does not match its directory.')
+    return skill
 
 
 def load_skill(slug: str) -> AiSkill:
@@ -303,9 +350,21 @@ def _coerce_skill(skill: AiSkill | Mapping[str, object]) -> AiSkill:
         raise AiSkillValidationError('Skill fields are invalid.') from error
 
 
+def _remove_new_empty_skill_directory(root: Path, directory: Path) -> None:
+    try:
+        _validate_path_under_root(root, directory)
+        directory.rmdir()
+    except (AiSkillStorageError, OSError):
+        pass
+
+
 def write_skill(skill: AiSkill | Mapping[str, object]) -> AiSkill:
     """Atomically persist a validated skill without exposing partial contents."""
     skill = _coerce_skill(skill)
+    root = _ensure_root(create=True)
+    skill_directory = root / skill.slug
+    _validate_path_under_root(root, skill_directory)
+    directory_already_exists = _exists_or_link(skill_directory)
     path = _skill_path(skill.slug, create_directory=True)
     rendered = '---\n' + yaml.safe_dump(
         _metadata_for(skill),
@@ -314,6 +373,7 @@ def write_skill(skill: AiSkill | Mapping[str, object]) -> AiSkill:
         sort_keys=False,
     ) + '---\n' + skill.body
     temporary_name = None
+    write_complete = False
     try:
         with tempfile.NamedTemporaryFile(
             mode='w',
@@ -330,6 +390,7 @@ def write_skill(skill: AiSkill | Mapping[str, object]) -> AiSkill:
         _validate_path_under_root(path.parent.parent, path.parent)
         _validate_path_under_root(path.parent.parent, path)
         os.replace(temporary_name, path)
+        write_complete = True
     except OSError as error:
         raise AiSkillStorageError('The skill could not be written.') from error
     finally:
@@ -340,6 +401,8 @@ def write_skill(skill: AiSkill | Mapping[str, object]) -> AiSkill:
                 pass
             except OSError:
                 pass
+        if not directory_already_exists and not write_complete:
+            _remove_new_empty_skill_directory(root, path.parent)
     return skill
 
 

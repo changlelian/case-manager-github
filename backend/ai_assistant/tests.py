@@ -155,8 +155,31 @@ class AiSkillStoreTests(TestCase):
             '我的名字叫小奥，我的名字是连常乐给我起的，所以我是小奥智能体。',
         )
 
-    def test_symbolic_link_skill_directory_is_refused_when_supported(self):
+    def test_symbolic_link_or_reparse_skill_directory_is_refused(self):
         from .skill_store import AiSkillStorageError, load_skill, write_skill
+
+        reparse_path = Path(self.skill_directory.name) / 'reparse-skill'
+        reparse_path.mkdir()
+        real_lstat = os.lstat
+
+        def reparse_lstat(candidate):
+            path_stat = real_lstat(candidate)
+            if Path(candidate) == reparse_path:
+                return SimpleNamespace(
+                    st_mode=path_stat.st_mode,
+                    st_file_attributes=0x400,
+                )
+            return path_stat
+
+        with patch('ai_assistant.skill_store.os.lstat', side_effect=reparse_lstat), patch(
+            'ai_assistant.skill_store.stat.FILE_ATTRIBUTE_REPARSE_POINT',
+            0x400,
+            create=True,
+        ):
+            with self.assertRaises(AiSkillStorageError):
+                load_skill('reparse-skill')
+            with self.assertRaises(AiSkillStorageError):
+                write_skill(self.skill(slug='reparse-skill'))
 
         outside = Path(self.skill_directory.name) / 'outside'
         outside.mkdir()
@@ -164,12 +187,55 @@ class AiSkillStoreTests(TestCase):
         try:
             os.symlink(outside, link, target_is_directory=True)
         except (NotImplementedError, OSError):
-            self.skipTest('directory symbolic links are unavailable')
+            return
 
         with self.assertRaises(AiSkillStorageError):
             load_skill('linked-skill')
         with self.assertRaises(AiSkillStorageError):
             write_skill(self.skill(slug='linked-skill'))
+
+    def test_file_slug_must_match_its_directory_name(self):
+        from .skill_store import AiSkillValidationError, load_skill, write_skill
+
+        write_skill(self.skill(slug='alpha'))
+        path = Path(self.skill_directory.name) / 'alpha' / 'SKILL.md'
+        path.write_text(
+            path.read_text(encoding='utf-8').replace('slug: alpha', 'slug: beta'),
+            encoding='utf-8',
+        )
+
+        with self.assertRaises(AiSkillValidationError):
+            load_skill('alpha')
+
+    def test_invalid_direct_skill_data_and_file_bytes_use_validation_errors(self):
+        from .skill_store import AiSkillValidationError, load_skill
+
+        with self.assertRaises(AiSkillValidationError):
+            self.skill(scope=[])
+        with self.assertRaises(AiSkillValidationError):
+            self.skill(action={})
+
+        path = Path(self.skill_directory.name) / 'invalid-bytes' / 'SKILL.md'
+        path.parent.mkdir()
+        path.write_bytes(b'\xff\xfe')
+        with self.assertRaises(AiSkillValidationError):
+            load_skill('invalid-bytes')
+
+    def test_duplicate_front_matter_keys_are_rejected(self):
+        from .skill_store import AiSkillValidationError, load_skill, write_skill
+
+        write_skill(self.skill(slug='duplicate-key'))
+        path = Path(self.skill_directory.name) / 'duplicate-key' / 'SKILL.md'
+        path.write_text(
+            path.read_text(encoding='utf-8').replace(
+                'name: Example skill',
+                'name: Example skill\nname: Repeated name',
+            ),
+            encoding='utf-8',
+        )
+
+        with self.assertRaises(AiSkillValidationError):
+            load_skill('duplicate-key')
 
     def test_atomic_write_failure_preserves_the_existing_skill_body(self):
         from .skill_store import AiSkillStorageError, load_skill, write_skill
@@ -183,6 +249,29 @@ class AiSkillStoreTests(TestCase):
         self.assertEqual(os.listdir(
             os.path.join(self.skill_directory.name, 'example-skill'),
         ), ['SKILL.md'])
+
+    def test_first_write_failure_removes_only_its_new_empty_directory(self):
+        from .skill_store import AiSkillStorageError, write_skill
+
+        with patch('ai_assistant.skill_store.os.replace', side_effect=OSError('disk')):
+            with self.assertRaises(AiSkillStorageError):
+                write_skill(self.skill(slug='new-skill'))
+
+        self.assertFalse(
+            (Path(self.skill_directory.name) / 'new-skill').exists(),
+        )
+
+    def test_delete_skill_removes_the_exact_skill_file_and_empty_directory(self):
+        from .skill_store import AiSkillNotFoundError, delete_skill, load_skill, write_skill
+
+        write_skill(self.skill())
+        delete_skill('example-skill')
+
+        self.assertFalse(
+            (Path(self.skill_directory.name) / 'example-skill').exists(),
+        )
+        with self.assertRaises(AiSkillNotFoundError):
+            load_skill('example-skill')
 
     def test_malformed_metadata_and_semantic_rules_are_rejected(self):
         from .skill_store import AiSkillValidationError, load_skill
