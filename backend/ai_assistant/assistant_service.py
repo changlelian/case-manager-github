@@ -56,6 +56,24 @@ ANSWER_URL_PATTERN = re.compile(
     r')',
     re.IGNORECASE,
 )
+IDENTITY_SKILL_REPLY = '我的名字叫小奥，我的名字是连常乐给我起的，所以我是小奥智能体。'
+IDENTITY_SKILL_BASIS = '内置身份技能回复，未查询业务数据或模型配置。'
+IDENTITY_SKILL_IGNORED_CHARACTERS = re.compile(
+    r'[\s\u3000,，.。!！?？;；:：、()（）\[\]【】{}<>《》"“”\'‘’`~～…—_-]+'
+)
+IDENTITY_SKILL_PATTERNS = (
+    re.compile(r'(?:请问)?(?:你|小奥)(?:是)?谁(?:啊|呀|呢|吗|嘛)?'),
+    re.compile(r'(?:请问)?(?:你|小奥)叫(?:什么|啥)(?:名字)?(?:啊|呀|呢|吗|嘛)?'),
+    re.compile(
+        r'(?:请问)?(?:你|小奥)(?:的)?(?:名字|姓名)(?:是|叫|叫做|为)?(?:什么|啥)(?:啊|呀|呢|吗|嘛)?'
+    ),
+    re.compile(r'(?:请问)?谁(?:给|为)(?:你|小奥)(?:起|取|命)(?:的)?(?:名字|名)(?:啊|呀|呢|吗|嘛)?'),
+    re.compile(r'(?:请问)?(?:你|小奥)(?:的)?(?:名字|姓名)是谁(?:起|取)(?:的)?(?:啊|呀|呢|吗|嘛)?'),
+    re.compile(r'(?:请问)?(?:你|小奥)是什么(?:大)?模型(?:啊|呀|呢|吗|嘛)?'),
+    re.compile(r'(?:请问)?(?:你|小奥)(?:用|使用)(?:的)?(?:是)?(?:什么|啥)(?:大)?模型(?:啊|呀|呢|吗|嘛)?'),
+    re.compile(r'(?:请问)?(?:你|小奥)(?:的)?底层(?:是)?(?:什么|啥)(?:大)?模型(?:啊|呀|呢|吗|嘛)?'),
+    re.compile(r'(?:请问)?(?:你|小奥)(?:的)?(?:大)?模型(?:是|叫)?(?:什么|啥)(?:啊|呀|呢|吗|嘛)?'),
+)
 
 
 class AiAssistantClarificationError(AiChatServiceError):
@@ -191,6 +209,13 @@ def _normalize_question(question):
     if not isinstance(question, str) or not question.strip():
         raise _clarification_error()
     return question.strip()
+
+
+def _is_identity_skill_question(question):
+    compact_question = IDENTITY_SKILL_IGNORED_CHARACTERS.sub('', question)
+    if '你' not in compact_question and '小奥' not in compact_question:
+        return False
+    return any(pattern.fullmatch(compact_question) for pattern in IDENTITY_SKILL_PATTERNS)
 
 
 def _validate_focus(user, focus):
@@ -524,9 +549,19 @@ def answer_assistant_question(user, question, focus=None):
     finished_at = None
     planner_ms = tools_ms = answer_ms = 0
     try:
-        normalized_question, normalized_focus, config = _prepare_assistant_request(
+        normalized_question, normalized_focus = _prepare_assistant_context(
             user, question, focus,
         )
+        if _is_identity_skill_question(normalized_question):
+            route = 'identity'
+            finished_at = time.perf_counter()
+            return {
+                'answer': IDENTITY_SKILL_REPLY,
+                'basis': IDENTITY_SKILL_BASIS,
+                'sources': [],
+            }
+
+        config = _current_enabled_model()
         route = 'planner'
         plan, route = resolve_plan(
             user, config, normalized_question, normalized_focus,
@@ -583,14 +618,13 @@ def answer_assistant_question(user, question, focus=None):
         )
 
 
-def _prepare_assistant_request(user, question, focus):
-    """Run every validation that must happen before an SSE response starts."""
+def _prepare_assistant_context(user, question, focus):
+    """Validate access and focus before resolving an AI model."""
     if not has_ai_read_access(user):
         raise AiAssistantReadAccessDeniedError()
     return (
         _normalize_question(question),
         _validate_focus(user, focus),
-        _current_enabled_model(),
     )
 
 
@@ -869,9 +903,36 @@ def stream_assistant_question(user, question, focus=None):
     """Return an SSE-event iterator after completing all HTTP preflight work."""
     started_at = time.perf_counter()
     try:
-        normalized_question, normalized_focus, config = _prepare_assistant_request(
+        normalized_question, normalized_focus = _prepare_assistant_context(
             user, question, focus,
         )
+    except Exception as exc:
+        _log_stream_latency('preflight', _safe_outcome(exc), started_at, None, None, None)
+        raise
+
+    if _is_identity_skill_question(normalized_question):
+        def identity_events():
+            outcome = 'success'
+            try:
+                yield 'status', {'phase': 'answering'}
+                yield 'metadata', {
+                    'basis': IDENTITY_SKILL_BASIS,
+                    'sources': [],
+                }
+                yield 'chunk', {'text': IDENTITY_SKILL_REPLY}
+                yield 'complete', {}
+            except GeneratorExit:
+                outcome = 'cancelled'
+                raise
+            finally:
+                _log_stream_latency(
+                    'identity', outcome, started_at, None, None, None,
+                )
+
+        return identity_events()
+
+    try:
+        config = _current_enabled_model()
     except Exception as exc:
         _log_stream_latency('preflight', _safe_outcome(exc), started_at, None, None, None)
         raise

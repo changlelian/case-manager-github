@@ -2708,6 +2708,94 @@ class AiAssistantServiceTests(TestCase):
         self.assertEqual(result['answer'], fixed_reply)
         self.assertEqual(post.call_count, 2)
 
+    def test_assistant_referenced_model_configuration_questions_use_provider_flow(self):
+        fixed_reply = '这是模型配置问题的正常回答。'
+        self.create_current_model()
+        planner = self.provider_response(self.valid_version_plan())
+        answer = self.provider_response(fixed_reply)
+        tool_result = {
+            'basis': '固定统计口径。',
+            'records': [],
+            'metrics': {'case_count': 0},
+            'sources': [],
+        }
+
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[planner, answer, planner, answer],
+        ) as post, patch(
+            'ai_assistant.assistant_service.execute_tool',
+            return_value=tool_result,
+        ):
+            for question in (
+                '请你查询当前模型配置是什么？',
+                '请小奥查询当前模型配置是什么？',
+            ):
+                with self.subTest(question=question):
+                    result = answer_assistant_question(self.member, question)
+                    self.assertEqual(result['answer'], fixed_reply)
+
+        self.assertEqual(post.call_count, 4)
+
+    def test_assistant_addressed_business_or_configuration_questions_use_provider_flow(self):
+        fixed_reply = '这是正常的业务或配置回答。'
+        self.create_current_model()
+        planner = self.provider_response(self.valid_version_plan())
+        answer = self.provider_response(fixed_reply)
+        tool_result = {
+            'basis': '固定统计口径。',
+            'records': [],
+            'metrics': {'case_count': 0},
+            'sources': [],
+        }
+
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[planner, answer] * 6,
+        ) as post, patch(
+            'ai_assistant.assistant_service.execute_tool',
+            return_value=tool_result,
+        ):
+            for question in (
+                '请你统计模型用例数量',
+                '请小奥统计某版本模型用例',
+                '请你查询名字中包含小奥的测试用例',
+                '请你说下当前模型配置是什么',
+                '请查询标题为你是什么模型的测试用例',
+                '统计谁给你起的名字的用例数量',
+            ):
+                with self.subTest(question=question):
+                    result = answer_assistant_question(self.member, question)
+                    self.assertEqual(result['answer'], fixed_reply)
+
+        self.assertEqual(post.call_count, 12)
+
+    def test_naming_origin_questions_return_fixed_reply_without_model_dependency(self):
+        fixed_reply = (
+            '我的名字叫小奥，我的名字是连常乐给我起的，所以我是小奥智能体。'
+        )
+        fixed_basis = '内置身份技能回复，未查询业务数据或模型配置。'
+
+        with patch('ai_assistant.assistant_service.requests.post') as post, patch(
+            'ai_assistant.assistant_service._current_enabled_model',
+            side_effect=AssertionError('identity should bypass model config'),
+        ) as get_model:
+            for question in (
+                '谁给小奥命名？',
+                '你的名字是谁起的',
+                '小奥的名字是谁取的',
+            ):
+                with self.subTest(question=question):
+                    result = answer_assistant_question(self.member, question)
+                    self.assertEqual(result, {
+                        'answer': fixed_reply,
+                        'basis': fixed_basis,
+                        'sources': [],
+                    })
+
+        get_model.assert_not_called()
+        post.assert_not_called()
+
     def streamed_provider_response(self, chunks, content_type='text/event-stream'):
         response = Mock()
         response.raise_for_status.return_value = None
