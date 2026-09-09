@@ -498,6 +498,8 @@ def _collect_metadata(results):
 
 
 def _safe_outcome(error):
+    if isinstance(error, AssistantFocusNotFoundError):
+        return error.code
     if isinstance(error, AiChatServiceError):
         return error.code
     return 'unexpected_error'

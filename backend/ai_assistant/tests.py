@@ -2276,7 +2276,7 @@ class AiAssistantServiceTests(TestCase):
                 self.outsider,
                 {'kind': 'test_case', 'id': self.case.pk},
                 AssistantFocusNotFoundError,
-                'unexpected_error',
+                'ai_assistant_focus_not_found',
             ),
         )
 
