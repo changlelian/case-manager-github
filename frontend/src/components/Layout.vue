@@ -73,6 +73,10 @@
               <el-icon><Cpu /></el-icon>
               <span>AI 模型管理</span>
             </el-menu-item>
+            <el-menu-item index="/settings/ai-skills">
+              <el-icon><MagicStick /></el-icon>
+              <span>AI 技能管理</span>
+            </el-menu-item>
           </el-sub-menu>
 
           <el-menu-item index="/recycle-bin">
@@ -166,7 +170,7 @@
 <script setup>
 import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Odometer, Folder, Document, OfficeBuilding, User, ArrowDown, Platform, UserFilled, DataAnalysis, Fold, Expand, Delete, Setting, Bell, CircleCheck, Cpu } from '@element-plus/icons-vue'
+import { Odometer, Folder, Document, OfficeBuilding, User, ArrowDown, Platform, UserFilled, DataAnalysis, Fold, Expand, Delete, Setting, Bell, CircleCheck, Cpu, MagicStick } from '@element-plus/icons-vue'
 import { getProjects } from '@/api/projects'
 import notificationApi from '@/api/notifications'
 import { ElMessage } from 'element-plus'
@@ -350,6 +354,9 @@ const routeNameMap = {
   'AiModelList': 'AI 模型管理',
   'AiModelCreate': '添加 AI 模型',
   'AiModelEdit': '编辑 AI 模型',
+  'AiSkillList': 'AI 技能管理',
+  'AiSkillCreate': '添加 AI 技能',
+  'AiSkillEdit': '编辑 AI 技能',
   'RecycleBin': '回收站'
 }
 

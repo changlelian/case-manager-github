@@ -133,6 +133,24 @@ const routes = [
         name: 'AiModelEdit',
         component: () => import('../views/system/AiModelForm.vue'),
         meta: { requiresAdmin: true }
+      },
+      {
+        path: 'settings/ai-skills',
+        name: 'AiSkillList',
+        component: () => import('../views/system/AiSkillList.vue'),
+        meta: { requiresAdmin: true }
+      },
+      {
+        path: 'settings/ai-skills/new',
+        name: 'AiSkillCreate',
+        component: () => import('../views/system/AiSkillForm.vue'),
+        meta: { requiresAdmin: true }
+      },
+      {
+        path: 'settings/ai-skills/:slug',
+        name: 'AiSkillEdit',
+        component: () => import('../views/system/AiSkillForm.vue'),
+        meta: { requiresAdmin: true }
       }
     ]
   }
