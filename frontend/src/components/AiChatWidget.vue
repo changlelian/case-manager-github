@@ -84,8 +84,11 @@
         </div>
 
         <div v-if="isReplying && isWaitingForFirstAnswerChunk" class="chat-progress" aria-live="polite">
-          <span class="chat-progress-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-          <span>{{ replyStage || 'AI 正在思考…' }}</span>
+          <div class="chat-progress-main">
+            <span class="chat-progress-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span>{{ replyStage || 'AI 正在思考…' }}</span>
+          </div>
+          <p v-if="replyProgressDetail" class="chat-progress-detail">{{ replyProgressDetail }}</p>
         </div>
 
         <div v-if="lastError" class="chat-error" role="alert">
@@ -147,6 +150,7 @@ const {
   isReplying,
   isWaitingForFirstAnswerChunk,
   replyStage,
+  replyProgressDetail,
   lastError,
   lastErrorCode,
   canRetry,
@@ -577,7 +581,8 @@ onUnmounted(() => {
   align-self: flex-start;
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  gap: 2px;
   min-height: 20px;
   padding: 2px 1px;
   background: transparent;
@@ -585,6 +590,12 @@ onUnmounted(() => {
   color: #7b8798;
   font-size: 12px;
   line-height: 1.5;
+}
+
+.chat-progress-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .chat-progress-dots {
@@ -605,6 +616,15 @@ onUnmounted(() => {
 
 .chat-progress-dots i:nth-child(2) { animation-delay: .12s; }
 .chat-progress-dots i:nth-child(3) { animation-delay: .24s; }
+
+.chat-progress-detail {
+  max-width: 100%;
+  margin: 0;
+  overflow: hidden;
+  color: #98a2b3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 @keyframes chat-progress-bounce {
   0%, 60%, 100% { transform: translateY(0); opacity: .45; }
