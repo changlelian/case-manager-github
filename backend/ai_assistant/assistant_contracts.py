@@ -12,6 +12,7 @@ ALLOWED_TOOL_NAMES = {
     'project_summary',
     'notification_summary',
     'ai_model_summary',
+    'execution_scope_options',
 }
 
 
@@ -141,6 +142,10 @@ class AiModelSummaryArgumentsSerializer(StrictFieldsSerializer):
     current_only = serializers.BooleanField(required=False)
 
 
+class ExecutionScopeOptionsArgumentsSerializer(StrictFieldsSerializer):
+    pass
+
+
 TOOL_ARGUMENT_SERIALIZERS = {
     'search_test_cases': SearchTestCasesArgumentsSerializer,
     'execution_summary': ExecutionSummaryArgumentsSerializer,
@@ -150,6 +155,7 @@ TOOL_ARGUMENT_SERIALIZERS = {
     'project_summary': ProjectSummaryArgumentsSerializer,
     'notification_summary': NotificationSummaryArgumentsSerializer,
     'ai_model_summary': AiModelSummaryArgumentsSerializer,
+    'execution_scope_options': ExecutionScopeOptionsArgumentsSerializer,
 }
 
 

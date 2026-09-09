@@ -48,6 +48,9 @@ _plan_inflight = {}
 
 
 CLARIFICATION_DETAIL = '请换一种更具体的问法，或缩小查询范围。'
+EXECUTION_SCOPE_CLARIFICATION_PROMPT = (
+    '请明确需要查询执行库中的哪个项目、哪个版本号，我再为你查询测试用例。'
+)
 ANSWER_URL_PATTERN = re.compile(
     r'(?:'
     r'\[[^\]\r\n]*\]\s*\([^\)\r\n]*\)'
@@ -89,6 +92,8 @@ PLANNER_SYSTEM_PROMPT = (
     '当请求提供 focus 且问题明确指“当前/这个用例”时，应为 '
     'search_test_cases 或 execution_summary 传入该焦点 id 作为 test_case_id。'
     '焦点不会限制其他全局问题；问题未明确指当前用例时，不得自动传入 test_case_id。'
+    '当测试用例或执行问题未明确项目和版本范围时，调用 '
+    'execution_scope_options，不得改用宽泛的用例或执行汇总查询。'
 )
 
 ANSWER_SYSTEM_PROMPT = (
@@ -172,6 +177,10 @@ TOOL_DESCRIPTIONS = (
             'enabled': 'boolean, optional',
             'current_only': 'boolean, optional',
         },
+    },
+    {
+        'tool': 'execution_scope_options',
+        'arguments': {},
     },
 )
 
@@ -409,6 +418,8 @@ def parse_plan(content, candidate_slugs=()):
 
 
 def _direct_plan(normalized_question, normalized_focus):
+    if _needs_execution_scope_clarification(normalized_question, normalized_focus):
+        return {'calls': [{'tool': 'execution_scope_options', 'arguments': {}}]}
     calls_by_question = {
         '版本用例统计': {'tool': 'version_case_counts', 'arguments': {}},
         '版本对应的用例数': {'tool': 'version_case_counts', 'arguments': {}},
@@ -430,6 +441,56 @@ def _direct_plan(normalized_question, normalized_focus):
     if call is None:
         return None
     return {'calls': [call]}
+
+
+def _needs_execution_scope_clarification(normalized_question, normalized_focus):
+    """Detect an unscoped case/execution request before any provider call."""
+    if normalized_focus is not None:
+        return False
+    has_specific_case_search = any(
+        term in normalized_question for term in ('标题', '名称', '名字', '包含')
+    )
+    is_case_or_execution_question = (
+        '执行' in normalized_question
+        or ('测试用例' in normalized_question and not has_specific_case_search)
+    )
+    has_named_scope = (
+        ('项目' in normalized_question and '版本' in normalized_question)
+        or '当前版本' in normalized_question
+    )
+    return is_case_or_execution_question and not has_named_scope
+
+
+def _is_execution_scope_plan(plan):
+    return plan['calls'] == [{
+        'tool': 'execution_scope_options',
+        'arguments': {},
+    }]
+
+
+def _execution_scope_clarification_response(results):
+    basis, sources = _collect_metadata(results)
+    try:
+        records = results[0][1]['records']
+        lines = []
+        for record in records:
+            project = record['project']
+            versions = record['versions']
+            version_text = '、'.join(
+                f"版本 #{version['id']}（{version['name']}）"
+                for version in versions
+            )
+            lines.append(
+                f"- 项目 #{project['id']}（代码：{project['code']}，名称：{project['name']}）：{version_text}"
+            )
+    except (IndexError, KeyError, TypeError) as exc:
+        raise _clarification_error() from exc
+    heading = '当前可访问的执行库范围：' if lines else '当前没有可访问的执行库项目或版本。'
+    return {
+        'answer': '\n'.join((heading, *lines, '', EXECUTION_SCOPE_CLARIFICATION_PROMPT)),
+        'basis': basis,
+        'sources': sources,
+    }
 
 
 def _plan_cache_key(
@@ -723,6 +784,16 @@ def answer_assistant_question(user, question, focus=None):
             route = 'skill_fixed_reply'
             finished_at = time.perf_counter()
             return _fixed_reply_response(fixed_reply)
+
+        direct_plan = _direct_plan(normalized_question, normalized_focus)
+        if direct_plan is not None and _is_execution_scope_plan(direct_plan):
+            route = 'execution_scope_clarification'
+            plan = parse_plan(_json_message(direct_plan))
+            planned_at = time.perf_counter()
+            results = _execute_plan(user, plan)
+            tools_finished_at = time.perf_counter()
+            finished_at = tools_finished_at
+            return _execution_scope_clarification_response(results)
 
         config = _current_enabled_model()
         route = 'planner'
@@ -1129,6 +1200,46 @@ def stream_assistant_question(user, question, focus=None):
                 )
 
         return fixed_reply_events()
+
+    direct_plan = _direct_plan(normalized_question, normalized_focus)
+    if direct_plan is not None and _is_execution_scope_plan(direct_plan):
+        def execution_scope_events():
+            outcome = 'success'
+            plan = None
+            planned_at = None
+            tools_finished_at = None
+            try:
+                plan = parse_plan(_json_message(direct_plan))
+                planned_at = time.perf_counter()
+                yield 'status', {'phase': 'querying'}
+                response = _execution_scope_clarification_response(
+                    _execute_plan(user, plan),
+                )
+                tools_finished_at = time.perf_counter()
+                yield 'status', {'phase': 'answering'}
+                yield 'metadata', {
+                    'basis': response['basis'],
+                    'sources': response['sources'],
+                }
+                yield 'chunk', {'text': response['answer']}
+                yield 'complete', {}
+            except GeneratorExit:
+                outcome = 'cancelled'
+                raise
+            except Exception as exc:
+                outcome = _safe_outcome(exc)
+                yield 'error', {'code': outcome}
+            finally:
+                _log_stream_latency(
+                    'execution_scope_clarification',
+                    outcome,
+                    started_at,
+                    planned_at,
+                    tools_finished_at,
+                    plan,
+                )
+
+        return execution_scope_events()
 
     try:
         config = _current_enabled_model()

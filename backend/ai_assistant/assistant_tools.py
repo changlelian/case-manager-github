@@ -29,6 +29,8 @@ from .assistant_contracts import AiAssistantPlanError, TOOL_ARGUMENT_SERIALIZERS
 
 TOOL_RESULT_LIMIT = 20
 SOURCE_LIMIT = 20
+EXECUTION_SCOPE_PROJECT_LIMIT = 10
+EXECUTION_SCOPE_VERSION_LIMIT = 10
 
 _STATUS_VALUES = ('pass', 'fail', 'na', 'pending')
 _NOTIFICATION_SETTING_KEYS = {
@@ -512,6 +514,48 @@ def ai_model_summary(user, arguments):
     )
 
 
+def execution_scope_options(user, arguments):
+    """Return only bounded execution-library project and version selectors."""
+    queryset = accessible_versions(user).filter(
+        category=Version.Category.DEV_LIBRARY,
+    )
+    project_count = queryset.order_by().values('project_id').distinct().count()
+    project_rows = queryset.order_by().values(
+        'project_id', 'project__name', 'project__code',
+    ).distinct().order_by('project_id')[:EXECUTION_SCOPE_PROJECT_LIMIT]
+
+    records = []
+    source_values = []
+    for project_row in project_rows:
+        project_id = project_row['project_id']
+        versions = list(queryset.filter(project_id=project_id).order_by('id').values(
+            'id', 'name',
+        )[:EXECUTION_SCOPE_VERSION_LIMIT])
+        records.append({
+            'project': {
+                'id': project_id,
+                'name': project_row['project__name'],
+                'code': project_row['project__code'],
+            },
+            'versions': versions,
+        })
+        source_values.append(('project', project_id))
+        source_values.extend(('version', version['id']) for version in versions)
+
+    return _result(
+        'execution_scope_options',
+        '基于当前权限范围内执行库项目及版本的受限列表，不包含用例正文或执行明细。',
+        records,
+        {
+            'project_count': project_count,
+            'returned_project_count': len(records),
+            'truncated': project_count > len(records),
+            'version_limit_per_project': EXECUTION_SCOPE_VERSION_LIMIT,
+        },
+        _sources(source_values),
+    )
+
+
 TOOL_HANDLERS = {
     'search_test_cases': search_test_cases,
     'execution_summary': execution_summary,
@@ -521,4 +565,5 @@ TOOL_HANDLERS = {
     'project_summary': project_summary,
     'notification_summary': notification_summary,
     'ai_model_summary': ai_model_summary,
+    'execution_scope_options': execution_scope_options,
 }

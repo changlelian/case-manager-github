@@ -470,6 +470,7 @@ class AiAssistantContractTests(TestCase):
                 {'enabled': True, 'current_only': False},
                 {'enabled': True, 'current_only': False},
             ),
+            ('execution_scope_options', {}, {}),
         )
 
         for tool, arguments, expected_arguments in cases:
@@ -498,6 +499,7 @@ class AiAssistantContractTests(TestCase):
             ('project_summary', {'status': 'deleted'}),
             ('notification_summary', {'include_user_notifications': None}),
             ('ai_model_summary', {'enabled': 'not-a-boolean'}),
+            ('execution_scope_options', {'limit': 21}),
         )
 
         for tool, arguments in cases:
@@ -2263,12 +2265,17 @@ class AiAssistantToolTests(TestCase):
                 'ai_model_summary',
                 {'current_only': True},
             ),
+            'execution_scope_options': execute_tool(
+                self.admin,
+                'execution_scope_options',
+                {},
+            ),
         }
 
         self.assertEqual(set(results), {
             'search_test_cases', 'execution_summary', 'version_case_counts',
             'operation_log_search', 'people_summary', 'project_summary',
-            'notification_summary', 'ai_model_summary',
+            'notification_summary', 'ai_model_summary', 'execution_scope_options',
         })
         for tool, result in results.items():
             with self.subTest(tool=tool):
@@ -2322,6 +2329,34 @@ class AiAssistantToolTests(TestCase):
         )
         self.assertEqual(results['ai_model_summary']['records'][0]['id'], self.ai_model.pk)
 
+    def test_execution_scope_options_lists_only_accessible_execution_versions(self):
+        result = execute_tool(self.member, 'execution_scope_options', {})
+
+        self.assertEqual(result['records'], [{
+            'project': {
+                'id': self.visible_project.pk,
+                'name': 'Visible project',
+                'code': 'VISIBLE',
+            },
+            'versions': [{
+                'id': self.dev_version.pk,
+                'name': 'Visible execution V1',
+            }],
+        }])
+        self.assertEqual(result['metrics'], {
+            'project_count': 1,
+            'returned_project_count': 1,
+            'truncated': False,
+            'version_limit_per_project': 10,
+        })
+        self.assertEqual(
+            {(source['kind'], source['id']) for source in result['sources']},
+            {
+                ('project', self.visible_project.pk),
+                ('version', self.dev_version.pk),
+            },
+        )
+
     def test_member_permissions_restrict_cross_project_and_admin_data(self):
         cases = execute_tool(self.member, 'search_test_cases', {'query': 'login'})
         self.assertEqual(
@@ -2359,6 +2394,10 @@ class AiAssistantToolTests(TestCase):
         )
         self.assertEqual(blocked_admin['records'], [])
         self.assertEqual(blocked_admin['sources'], [])
+        self.assertEqual(
+            execute_tool(self.admin, 'execution_scope_options', {})['records'],
+            [],
+        )
 
     def test_member_can_scope_case_and_execution_queries_to_one_accessible_case(self):
         case_result = execute_tool(
@@ -2477,6 +2516,7 @@ class AiAssistantToolTests(TestCase):
             ('search_test_cases', {'limit': 21}),
             ('execution_summary', {'status': 'invalid'}),
             ('operation_log_search', {'since': '2026-02-01', 'until': '2026-01-01'}),
+            ('execution_scope_options', {'limit': 21}),
         )
         for tool, arguments in invalid_calls:
             with self.subTest(tool=tool, arguments=arguments):
@@ -2495,6 +2535,7 @@ class AiAssistantToolTests(TestCase):
                 'include_user_notifications': True,
             }),
             execute_tool(self.admin, 'ai_model_summary', {}),
+            execute_tool(self.admin, 'execution_scope_options', {}),
         ]
         serialized = json.dumps(all_results, default=str)
         for forbidden in (
@@ -2530,6 +2571,7 @@ class AiAssistantToolTests(TestCase):
             'ai_model_summary': {
                 'id', 'name', 'model_name', 'enabled', 'current', 'timeout_seconds',
             },
+            'execution_scope_options': {'project', 'versions'},
         }
         for result in all_results:
             with self.subTest(tool=result['tool']):
@@ -2556,6 +2598,7 @@ class AiAssistantToolTests(TestCase):
             ('project_summary', {}),
             ('notification_summary', {'include_user_notifications': True}),
             ('ai_model_summary', {}),
+            ('execution_scope_options', {}),
         ):
             execute_tool(self.admin, tool, arguments)
 
@@ -2731,6 +2774,50 @@ class AiAssistantServiceTests(TestCase):
             'https://assistant-endpoint.example.test/v1/chat/completions',
         )
         self.assertEqual(post.call_args.kwargs['timeout'], 19)
+
+    def test_unscoped_test_case_question_returns_execution_scope_options_and_exact_prompt(self):
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=AssertionError('scope clarification must not call the provider'),
+        ):
+            result = answer_assistant_question(self.member, '测试用例执行情况怎么样？')
+
+        self.assertIn('项目 #', result['answer'])
+        self.assertIn('代码：ASSISTANT', result['answer'])
+        self.assertIn(f'版本 #{self.version.pk}（Assistant V1）', result['answer'])
+        self.assertTrue(result['answer'].endswith(
+            '请明确需要查询执行库中的哪个项目、哪个版本号，我再为你查询测试用例。',
+        ))
+        self.assertEqual(
+            {(source['kind'], source['id']) for source in result['sources']},
+            {('project', self.project.pk), ('version', self.version.pk)},
+        )
+
+    def test_scoped_test_case_question_keeps_the_normal_planner_path(self):
+        self.create_current_model()
+        plan = json.dumps({
+            'calls': [{
+                'tool': 'execution_summary',
+                'arguments': {
+                    'project_id': self.project.pk,
+                    'version_id': self.version.pk,
+                },
+            }],
+        })
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[
+                self.provider_response(plan),
+                self.provider_response('已按指定范围查询。'),
+            ],
+        ) as post:
+            result = answer_assistant_question(
+                self.member,
+                f'查询项目 {self.project.pk} 版本 {self.version.pk} 的测试用例执行情况',
+            )
+
+        self.assertEqual(result['answer'], '已按指定范围查询。')
+        self.assertEqual(post.call_count, 2)
 
     def test_global_prompt_constraints_are_sent_to_both_provider_system_messages(self):
         self.write_skill(
@@ -3511,15 +3598,16 @@ class AiAssistantServiceTests(TestCase):
             'arguments': {'limit': 20},
         }])
 
-    def test_weekly_execution_question_keeps_planner_model_request(self):
-        self.create_current_model()
-        planner = self.provider_response(self.valid_version_plan())
-        answer = self.provider_response('已完成查询。')
+    def test_weekly_execution_question_requires_an_execution_scope_without_provider_call(self):
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=AssertionError('unscoped execution must not call the provider'),
+        ):
+            result = answer_assistant_question(self.member, '本周执行情况')
 
-        with patch('ai_assistant.assistant_service.requests.post', side_effect=[planner, answer]) as post:
-            answer_assistant_question(self.member, '本周执行情况')
-
-        self.assertEqual(post.call_count, 2)
+        self.assertTrue(result['answer'].endswith(
+            '请明确需要查询执行库中的哪个项目、哪个版本号，我再为你查询测试用例。',
+        ))
 
     def test_cached_planner_plan_skips_second_planner_but_runs_tools_and_answers_twice(self):
         self.create_current_model()
@@ -4155,6 +4243,21 @@ class AiAssistantServiceTests(TestCase):
     def stream_events(self, question='版本用例统计', focus=None):
         return list(stream_assistant_question(self.member, question, focus=focus))
 
+    def test_streamed_unscoped_question_matches_the_normal_scope_clarification(self):
+        normal = answer_assistant_question(self.member, '测试用例执行情况怎么样？')
+        events = self.stream_events('测试用例执行情况怎么样？')
+
+        self.assertEqual(events, [
+            ('status', {'phase': 'querying'}),
+            ('status', {'phase': 'answering'}),
+            ('metadata', {
+                'basis': normal['basis'],
+                'sources': normal['sources'],
+            }),
+            ('chunk', {'text': normal['answer']}),
+            ('complete', {}),
+        ])
+
     def test_stream_identity_answer_does_not_use_provider_session(self):
         fixed_reply = (
             '我的名字叫小奥，我的名字是连常乐给我起的，所以我是小奥智能体。'
@@ -4220,7 +4323,9 @@ class AiAssistantServiceTests(TestCase):
             'ai_assistant.assistant_service.requests.Session',
             return_value=session,
         ):
-            events = self.stream_events('本周执行情况')
+            events = self.stream_events(
+                f'查询项目 {self.project.pk} 版本 {self.version.pk} 的本周执行情况',
+            )
 
         self.assertEqual(session.post.call_count, 2)
         self.assertNotIn('stream', session.post.call_args_list[0].kwargs)
