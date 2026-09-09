@@ -346,7 +346,9 @@ def _coerce_skill(skill: AiSkill | Mapping[str, object]) -> AiSkill:
         raise AiSkillValidationError('Skill fields are invalid.')
     try:
         return AiSkill(**dict(skill))
-    except TypeError as error:
+    except AiSkillValidationError:
+        raise
+    except (TypeError, ValueError) as error:
         raise AiSkillValidationError('Skill fields are invalid.') from error
 
 
@@ -358,26 +360,33 @@ def _remove_new_empty_skill_directory(root: Path, directory: Path) -> None:
         pass
 
 
+def _render_skill(skill: AiSkill) -> bytes:
+    try:
+        rendered = '---\n' + yaml.safe_dump(
+            _metadata_for(skill),
+            allow_unicode=True,
+            default_flow_style=False,
+            sort_keys=False,
+        ) + '---\n' + skill.body
+        return rendered.encode('utf-8')
+    except (yaml.YAMLError, UnicodeError) as error:
+        raise AiSkillValidationError('Skill content could not be serialized.') from error
+
+
 def write_skill(skill: AiSkill | Mapping[str, object]) -> AiSkill:
     """Atomically persist a validated skill without exposing partial contents."""
     skill = _coerce_skill(skill)
+    rendered = _render_skill(skill)
     root = _ensure_root(create=True)
     skill_directory = root / skill.slug
     _validate_path_under_root(root, skill_directory)
     directory_already_exists = _exists_or_link(skill_directory)
     path = _skill_path(skill.slug, create_directory=True)
-    rendered = '---\n' + yaml.safe_dump(
-        _metadata_for(skill),
-        allow_unicode=True,
-        default_flow_style=False,
-        sort_keys=False,
-    ) + '---\n' + skill.body
     temporary_name = None
     write_complete = False
     try:
         with tempfile.NamedTemporaryFile(
-            mode='w',
-            encoding='utf-8',
+            mode='wb',
             dir=path.parent,
             prefix='.skill-',
             suffix='.tmp',

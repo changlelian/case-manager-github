@@ -261,14 +261,30 @@ class AiSkillStoreTests(TestCase):
             (Path(self.skill_directory.name) / 'new-skill').exists(),
         )
 
+    def test_encoding_failure_leaves_no_new_skill_directory(self):
+        from .skill_store import AiSkillValidationError, write_skill
+
+        with self.assertRaises(AiSkillValidationError):
+            write_skill(self.skill(slug='invalid-encoding', body='\ud800'))
+
+        self.assertFalse(
+            (Path(self.skill_directory.name) / 'invalid-encoding').exists(),
+        )
+
     def test_delete_skill_removes_the_exact_skill_file_and_empty_directory(self):
         from .skill_store import AiSkillNotFoundError, delete_skill, load_skill, write_skill
 
         write_skill(self.skill())
+        write_skill(self.skill(slug='sibling-skill', body='Sibling skill body.'))
         delete_skill('example-skill')
 
         self.assertFalse(
             (Path(self.skill_directory.name) / 'example-skill').exists(),
+        )
+        self.assertTrue(Path(self.skill_directory.name).exists())
+        self.assertEqual(
+            load_skill('sibling-skill').body,
+            'Sibling skill body.',
         )
         with self.assertRaises(AiSkillNotFoundError):
             load_skill('example-skill')
