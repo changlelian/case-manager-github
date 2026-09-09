@@ -13,7 +13,7 @@ test('renders an accessible, always-on-top global AI assistant launcher and pane
   assert.match(source, /aria-label="打开 AI 智能体"/)
   assert.match(source, /z-index:\s*3000/)
   assert.match(source, /v-if="isOpen"/)
-  assert.match(source, />AI 智能体</)
+  assert.match(source, />小奥用例AI助手</)
   assert.match(source, /aria-label="最小化 AI 智能体"/)
   assert.match(source, /aria-label="关闭 AI 智能体"/)
   assert.match(source, /z-index:\s*3001/)
@@ -51,4 +51,45 @@ test('mounts exactly one shared widget inside the protected layout', () => {
 
   assert.match(source, /import AiChatWidget from '\.\/AiChatWidget\.vue'/)
   assert.equal(source.match(/<AiChatWidget\s*\/>/g).length, 1)
+})
+
+test('renders assistant content as markdown while keeping user content as text', () => {
+  const source = readFileSync(widgetPath, 'utf8')
+
+  assert.match(source, /import\s+\{?\s*renderAiAssistantMarkdown\s*\}?\s+from\s+'@\/composables\/renderAiAssistantMarkdown'/)
+  assert.match(source, /v-if="message\.role === 'assistant'"[\s\S]*v-html="renderAiAssistantMarkdown\(message\.content\)"/)
+  assert.match(source, /v-else[\s\S]*\{\{\s*message\.content\s*\}\}/)
+  assert.doesNotMatch(source, /v-html="message\.content"/)
+})
+
+test('presents the Xiaoao assistant welcome area and quick questions', () => {
+  const source = readFileSync(widgetPath, 'utf8')
+
+  assert.match(source, />小奥用例AI助手</)
+  assert.match(source, /开始一次数据查询/)
+  assert.match(source, /你想了解什么？/)
+  assert.match(source, /const quickQuestions = \['本周执行情况', '版本用例统计', '查看操作日志'\]/)
+  assert.match(source, /@click="fillQuickQuestion\(question\)"/)
+  assert.match(source, /linear-gradient\(135deg, #163d71, #265fae\)/)
+})
+
+test('keeps header controls legible and composer states visually distinct', () => {
+  const source = readFileSync(widgetPath, 'utf8')
+
+  assert.match(source, /\.chat-header-actions \.el-button\s*\{[\s\S]*?color:\s*#fff[;\s]*[\s\S]*?background:\s*transparent/)
+  assert.match(source, /\.chat-header-actions \.el-button:focus-visible\s*\{[\s\S]*?outline:\s*2px solid/)
+  assert.match(source, /\.chat-composer \.el-button:not\(\.is-disabled\)\s*\{[\s\S]*?background:\s*#2f70b4[;\s]*[\s\S]*?border-color:\s*#2f70b4/)
+  const disabledComposerStyles = source.match(/\.chat-composer \.el-button\.is-disabled\s*\{[\s\S]*?\}/)?.[0] || ''
+  assert.match(disabledComposerStyles, /background:\s*#eef2f6/)
+  assert.match(disabledComposerStyles, /border-color:\s*#d8e0e8/)
+  assert.match(disabledComposerStyles, /cursor:\s*not-allowed/)
+})
+
+test('uses accessible contrast for welcome helper text', () => {
+  const source = readFileSync(widgetPath, 'utf8')
+
+  const eyebrowStyles = source.match(/\.chat-empty-eyebrow\s*\{[\s\S]*?\}/)?.[0] || ''
+  const capabilityStyles = source.match(/\.chat-empty-state p\s*\{[\s\S]*?\}/)?.[0] || ''
+  assert.match(eyebrowStyles, /color:\s*#5f7188/)
+  assert.match(capabilityStyles, /color:\s*#5f7188/)
 })

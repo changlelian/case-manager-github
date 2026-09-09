@@ -13,7 +13,7 @@
   <transition name="chat-panel">
     <section v-if="isOpen" class="chat-panel" role="dialog" aria-modal="false" aria-labelledby="ai-assistant-title">
       <header class="chat-header">
-        <h2 id="ai-assistant-title">AI 智能体</h2>
+        <h2 id="ai-assistant-title">小奥用例AI助手</h2>
         <div class="chat-header-actions">
           <el-button text circle aria-label="最小化 AI 智能体" @click="minimizeAndRestoreFocus">
             <el-icon><Minus /></el-icon>
@@ -31,7 +31,21 @@
         </div>
 
         <div v-if="messages.length === 0" class="chat-empty-state">
-          可以查询测试用例、执行情况、版本统计、操作日志、人员或系统配置。
+          <span class="chat-empty-eyebrow">开始一次数据查询</span>
+          <h3>你想了解什么？</h3>
+          <div class="chat-quick-questions">
+            <button
+              v-for="question in quickQuestions"
+              :key="question"
+              type="button"
+              class="chat-quick-question"
+              :disabled="isReplying"
+              @click="fillQuickQuestion(question)"
+            >
+              {{ question }}
+            </button>
+          </div>
+          <p>可以查询测试用例、执行情况、版本统计、操作日志、人员或系统配置。</p>
         </div>
 
         <div
@@ -40,7 +54,12 @@
           class="chat-message"
           :class="`chat-message--${message.role}`"
         >
-          <div class="chat-message-content">{{ message.content }}</div>
+          <div
+            v-if="message.role === 'assistant'"
+            class="chat-message-content"
+            v-html="renderAiAssistantMarkdown(message.content)"
+          ></div>
+          <div v-else class="chat-message-content">{{ message.content }}</div>
           <div v-if="message.role === 'assistant' && message.basis" class="chat-message-basis">
             <span>统计口径</span>
             <p>{{ message.basis }}</p>
@@ -116,6 +135,7 @@ import { useRouter } from 'vue-router'
 import { ChatDotRound, Close, Minus, Promotion } from '@element-plus/icons-vue'
 import { askAiAssistant } from '@/api/aiAssistant'
 import { getSourceRoute } from '@/composables/aiAssistantSources'
+import { renderAiAssistantMarkdown } from '@/composables/renderAiAssistantMarkdown'
 import { useAiAssistantConversation } from '@/composables/useAiAssistantConversation'
 import { useAiAssistantFocus } from '@/composables/useAiAssistantFocus'
 
@@ -140,10 +160,18 @@ const messagesRef = ref(null)
 const launcherRef = ref(null)
 const userRole = computed(() => localStorage.getItem('user_role') || '')
 const isAdmin = computed(() => userRole.value === 'admin')
+const quickQuestions = ['本周执行情况', '版本用例统计', '查看操作日志']
 
 const focusInput = async () => {
   await nextTick()
   inputRef.value?.focus?.()
+}
+
+const fillQuickQuestion = async (question) => {
+  if (!isReplying.value && typeof question === 'string') {
+    draft.value = question
+    await focusInput()
+  }
 }
 
 const restoreLauncherFocus = async () => {
@@ -293,16 +321,34 @@ onUnmounted(() => {
   justify-content: space-between;
   padding: 14px 16px;
   border-bottom: 1px solid #ebeef5;
+  background: linear-gradient(135deg, #163d71, #265fae);
+  color: #fff;
 }
 
 .chat-header h2 {
   margin: 0;
-  color: #303133;
+  color: inherit;
   font-size: 16px;
 }
 
 .chat-header-actions {
   gap: 2px;
+}
+
+.chat-header-actions .el-button {
+  color: #fff;
+  background: transparent;
+}
+
+.chat-header-actions .el-button:hover,
+.chat-header-actions .el-button:focus-visible {
+  color: #fff;
+  background: rgb(255 255 255 / 16%);
+}
+
+.chat-header-actions .el-button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
 }
 
 .chat-messages {
@@ -328,11 +374,60 @@ onUnmounted(() => {
 }
 
 .chat-empty-state {
+  width: 100%;
+  max-width: 320px;
   margin: auto;
-  color: #909399;
+  color: #5f7188;
   font-size: 14px;
   line-height: 1.7;
-  text-align: center;
+  text-align: left;
+}
+
+.chat-empty-eyebrow {
+  display: block;
+  color: #5f7188;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .04em;
+}
+
+.chat-empty-state h3 {
+  margin: 4px 0 14px;
+  color: #183b68;
+  font-size: 22px;
+  line-height: 1.3;
+}
+
+.chat-empty-state p {
+  margin: 14px 0 0;
+  color: #5f7188;
+  font-size: 12px;
+}
+
+.chat-quick-questions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chat-quick-question {
+  padding: 7px 10px;
+  border: 1px solid #c9d8e9;
+  border-radius: 999px;
+  background: #fff;
+  color: #2d5c8e;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  transition: border-color .16s ease, background-color .16s ease, color .16s ease;
+}
+
+.chat-quick-question:hover,
+.chat-quick-question:focus-visible {
+  border-color: #3775b5;
+  background: #eef5fc;
+  color: #1d4f82;
+  outline: none;
 }
 
 .chat-message {
@@ -363,6 +458,57 @@ onUnmounted(() => {
 .chat-message-content {
   white-space: pre-wrap;
 }
+
+.chat-message-content :deep(h1),
+.chat-message-content :deep(h2),
+.chat-message-content :deep(h3),
+.chat-message-content :deep(h4),
+.chat-message-content :deep(h5),
+.chat-message-content :deep(h6),
+.chat-message-content :deep(p),
+.chat-message-content :deep(ul),
+.chat-message-content :deep(ol),
+.chat-message-content :deep(blockquote),
+.chat-message-content :deep(pre),
+.chat-message-content :deep(table) {
+  margin: 0 0 8px;
+}
+
+.chat-message-content :deep(ul),
+.chat-message-content :deep(ol) { padding-left: 20px; }
+.chat-message-content :deep(blockquote) {
+  padding-left: 10px;
+  border-left: 3px solid #b6cbe2;
+  color: #60758d;
+}
+.chat-message-content :deep(table) {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+.chat-message-content :deep(th),
+.chat-message-content :deep(td) {
+  padding: 5px 8px;
+  border: 1px solid #dbe4ee;
+  white-space: nowrap;
+}
+.chat-message-content :deep(code) {
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #eef2f6;
+  color: #31485f;
+  font-size: .9em;
+}
+.chat-message-content :deep(pre) {
+  overflow-x: auto;
+  padding: 10px;
+  border-radius: 6px;
+  background: #172536;
+  color: #e7eef7;
+}
+.chat-message-content :deep(pre code) { padding: 0; background: transparent; color: inherit; }
+.chat-message-content :deep(a) { color: #2f70b4; text-decoration: underline; }
 
 .chat-message-basis,
 .chat-message-sources {
@@ -437,6 +583,25 @@ onUnmounted(() => {
 
 .chat-composer .el-input {
   flex: 1;
+}
+
+.chat-composer .el-input :deep(.el-textarea__inner):focus {
+  border-color: #6b9ed2;
+  box-shadow: 0 0 0 2px rgb(65 132 198 / 14%);
+}
+
+.chat-composer .el-button:not(.is-disabled) {
+  flex: none;
+  background: #2f70b4;
+  border-color: #2f70b4;
+}
+
+.chat-composer .el-button.is-disabled {
+  flex: none;
+  border-color: #d8e0e8;
+  background: #eef2f6;
+  color: #9aaabd;
+  cursor: not-allowed;
 }
 
 .chat-panel-enter-active,

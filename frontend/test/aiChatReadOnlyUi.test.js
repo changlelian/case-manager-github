@@ -16,6 +16,14 @@ test('the global composer is available without a test case focus', () => {
   assert.doesNotMatch(source, /!hasContext|hasContext \?/)
 })
 
+test('quick question handler only fills draft and focuses input while idle', () => {
+  const source = readFileSync(widgetPath, 'utf8')
+
+  const handler = source.match(/const fillQuickQuestion[\s\S]*?\n\}/)?.[0] || ''
+  assert.match(handler, /const fillQuickQuestion = async \(question\) => \{[\s\S]*?if \(!isReplying\.value && typeof question === 'string'\)[\s\S]*?draft\.value = question[\s\S]*?await focusInput\(\)/)
+  assert.doesNotMatch(handler, /sendMessage\(\)/)
+})
+
 test('labels the global assistant composer and exposes focus scope in the switch label', () => {
   const widgetSource = readFileSync(widgetPath, 'utf8')
   const formSource = readFileSync(formPath, 'utf8')
