@@ -13,7 +13,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Mapping
 from copy import deepcopy
-from threading import RLock
+from threading import Event, RLock
 
 import requests
 from django.core.exceptions import ImproperlyConfigured
@@ -40,6 +40,7 @@ PLAN_CACHE_CAPACITY = 128
 PLAN_CACHE_TTL_SECONDS = 60
 _plan_cache = OrderedDict()
 _plan_cache_lock = RLock()
+_plan_inflight = {}
 
 
 CLARIFICATION_DETAIL = '请换一种更具体的问法，或缩小查询范围。'
@@ -296,7 +297,14 @@ def _plan_cache_key(user, config, normalized_question, normalized_focus):
     return (
         getattr(user, 'pk', None),
         config.pk,
-        updated_at.isoformat() if updated_at is not None else None,
+        (
+            updated_at.isoformat() if updated_at is not None else None,
+            config.model_name,
+            config.endpoint,
+            config.timeout_seconds,
+            config.is_enabled,
+            config.is_current,
+        ),
         normalized_question,
         tuple(sorted(normalized_focus.items())) if normalized_focus else None,
     )
@@ -330,6 +338,33 @@ def _clear_plan_cache():
         _plan_cache.clear()
 
 
+class _PlanFlight:
+    def __init__(self):
+        self.ready = Event()
+        self.error = None
+
+
+def _acquire_plan_flight(cache_key):
+    with _plan_cache_lock:
+        cached_plan = _cached_plan(cache_key)
+        if cached_plan is not None:
+            return cached_plan, None, False
+        flight = _plan_inflight.get(cache_key)
+        if flight is None:
+            flight = _PlanFlight()
+            _plan_inflight[cache_key] = flight
+            return None, flight, True
+        return None, flight, False
+
+
+def _complete_plan_flight(cache_key, flight, error=None):
+    with _plan_cache_lock:
+        if error is not None:
+            flight.error = error
+        _plan_inflight.pop(cache_key, None)
+        flight.ready.set()
+
+
 def resolve_plan(user, config, normalized_question, normalized_focus):
     """Return a validated plan and its non-sensitive resolution route."""
     direct_plan = _direct_plan(normalized_question, normalized_focus)
@@ -339,21 +374,34 @@ def resolve_plan(user, config, normalized_question, normalized_focus):
     cache_key = _plan_cache_key(
         user, config, normalized_question, normalized_focus,
     )
-    cached_plan = _cached_plan(cache_key)
+    cached_plan, flight, owns_flight = _acquire_plan_flight(cache_key)
     if cached_plan is not None:
         return cached_plan, 'planner_cache'
+    if not owns_flight:
+        flight.ready.wait()
+        if flight.error is not None:
+            raise flight.error
+        cached_plan = _cached_plan(cache_key)
+        if cached_plan is not None:
+            return cached_plan, 'planner_cache'
+        return resolve_plan(user, config, normalized_question, normalized_focus)
 
-    planner_payload = {
-        'question': normalized_question,
-        'focus': normalized_focus,
-        'tools': TOOL_DESCRIPTIONS,
-    }
-    planner_content = _post_model_messages(config, [
-        {'role': 'system', 'content': PLANNER_SYSTEM_PROMPT},
-        {'role': 'user', 'content': _json_message(planner_payload)},
-    ])
-    plan = parse_plan(planner_content)
-    _cache_plan(cache_key, plan)
+    try:
+        planner_payload = {
+            'question': normalized_question,
+            'focus': normalized_focus,
+            'tools': TOOL_DESCRIPTIONS,
+        }
+        planner_content = _post_model_messages(config, [
+            {'role': 'system', 'content': PLANNER_SYSTEM_PROMPT},
+            {'role': 'user', 'content': _json_message(planner_payload)},
+        ])
+        plan = parse_plan(planner_content)
+        _cache_plan(cache_key, plan)
+    except BaseException as exc:
+        _complete_plan_flight(cache_key, flight, error=exc)
+        raise
+    _complete_plan_flight(cache_key, flight)
     return deepcopy(plan), 'planner'
 
 
@@ -433,6 +481,12 @@ def _collect_metadata(results):
     return '；'.join(basis_parts), sources
 
 
+def _safe_outcome(error):
+    if isinstance(error, AiChatServiceError):
+        return error.code
+    return 'unexpected_error'
+
+
 def answer_assistant_question(user, question, focus=None):
     """Answer a global read-only question through planned, bounded local tools."""
     if not has_ai_read_access(user):
@@ -441,31 +495,55 @@ def answer_assistant_question(user, question, focus=None):
     normalized_focus = _validate_focus(user, focus)
     config = _current_enabled_model()
     started_at = time.perf_counter()
-    plan, route = resolve_plan(
-        user, config, normalized_question, normalized_focus,
-    )
-    planned_at = time.perf_counter()
-    results = _execute_plan(user, plan)
-    tools_finished_at = time.perf_counter()
-    projected_results = _project_tool_results(results)
-    basis, sources = _collect_metadata(results)
+    route = 'planner'
+    outcome = 'success'
+    plan = None
+    planned_at = None
+    tools_finished_at = None
+    finished_at = None
+    try:
+        plan, route = resolve_plan(
+            user, config, normalized_question, normalized_focus,
+        )
+        planned_at = time.perf_counter()
+        results = _execute_plan(user, plan)
+        projected_results = _project_tool_results(results)
+        basis, sources = _collect_metadata(results)
+        tools_finished_at = time.perf_counter()
 
-    answer_payload = {
-        'question': normalized_question,
-        'tool_results': projected_results,
-    }
-    answer = _validate_answer_content(_post_model_messages(config, [
-        {'role': 'system', 'content': ANSWER_SYSTEM_PROMPT},
-        {'role': 'user', 'content': _json_message(answer_payload)},
-    ]))
-    answered_at = time.perf_counter()
-    logger.info(
-        'ai_assistant_query_latency route=%s planner_ms=%d tools_ms=%d answer_ms=%d total_ms=%d tool_count=%d',
-        route,
-        round((planned_at - started_at) * 1000),
-        round((tools_finished_at - planned_at) * 1000),
-        round((answered_at - tools_finished_at) * 1000),
-        round((answered_at - started_at) * 1000),
-        len(plan['calls']),
-    )
-    return {'answer': answer, 'basis': basis, 'sources': sources}
+        answer_payload = {
+            'question': normalized_question,
+            'tool_results': projected_results,
+        }
+        answer = _validate_answer_content(_post_model_messages(config, [
+            {'role': 'system', 'content': ANSWER_SYSTEM_PROMPT},
+            {'role': 'user', 'content': _json_message(answer_payload)},
+        ]))
+        finished_at = time.perf_counter()
+        return {'answer': answer, 'basis': basis, 'sources': sources}
+    except Exception as exc:
+        outcome = _safe_outcome(exc)
+        raise
+    finally:
+        if finished_at is None:
+            finished_at = time.perf_counter()
+        planner_finished_at = (
+            planned_at if planned_at is not None else finished_at
+        )
+        tools_started_at = planned_at if planned_at is not None else finished_at
+        tools_ended_at = (
+            tools_finished_at if tools_finished_at is not None else finished_at
+        )
+        answer_started_at = (
+            tools_finished_at if tools_finished_at is not None else finished_at
+        )
+        logger.info(
+            'ai_assistant_query_latency route=%s outcome=%s planner_ms=%d tools_ms=%d answer_ms=%d total_ms=%d tool_count=%d',
+            route,
+            outcome,
+            round((planner_finished_at - started_at) * 1000),
+            round((tools_ended_at - tools_started_at) * 1000),
+            round((finished_at - answer_started_at) * 1000),
+            round((finished_at - started_at) * 1000),
+            len(plan['calls']) if plan is not None else 0,
+        )

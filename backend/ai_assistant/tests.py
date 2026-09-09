@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from threading import Event, Thread
 from datetime import date
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -19,7 +20,7 @@ from orgs.models import Department
 from projects.models import Project, Version
 from system_settings.models import SystemSetting
 from testcases.models import TestCase as TestCaseModel, TestCaseLog
-from . import services
+from . import assistant_service, services
 from .assistant_access import (
     ACTIVITY_LOG_SAFE_FIELDS,
     AI_MODEL_SAFE_FIELDS,
@@ -2086,7 +2087,6 @@ class AiAssistantServiceTests(TestCase):
 
     def test_planner_cache_key_changes_for_user_focus_and_model_update(self):
         config = self.create_current_model()
-        planner = self.provider_response(self.valid_version_plan())
         with patch('ai_assistant.assistant_service._post_model_messages', return_value=self.valid_version_plan()) as post:
             _, first_route = resolve_plan(self.member, config, '缓存失效测试', None)
             _, second_route = resolve_plan(self.member, config, '缓存失效测试', None)
@@ -2094,8 +2094,10 @@ class AiAssistantServiceTests(TestCase):
             _, focus_route = resolve_plan(
                 self.member, config, '缓存失效测试', {'kind': 'test_case', 'id': self.case.pk},
             )
-            config.name = 'Assistant model updated'
-            config.save()
+            original_updated_at = config.updated_at
+            config.model_name = 'assistant-model-v2'
+            config.save(update_fields=['model_name'])
+            self.assertEqual(config.updated_at, original_updated_at)
             _, update_route = resolve_plan(self.member, config, '缓存失效测试', None)
 
         self.assertEqual(
@@ -2103,6 +2105,180 @@ class AiAssistantServiceTests(TestCase):
             ('planner', 'planner_cache', 'planner', 'planner', 'planner'),
         )
         self.assertEqual(post.call_count, 4)
+
+    def test_simultaneous_planner_cache_misses_share_one_provider_request(self):
+        config = self.create_current_model()
+        planner_started = Event()
+        release_planner = Event()
+        second_cache_check = Event()
+        results = []
+        errors = []
+        original_cached_plan = assistant_service._cached_plan
+        cache_checks = 0
+
+        def cache_probe(cache_key):
+            nonlocal cache_checks
+            cache_checks += 1
+            if cache_checks == 2:
+                second_cache_check.set()
+            return original_cached_plan(cache_key)
+
+        def blocking_planner(*args, **kwargs):
+            planner_started.set()
+            release_planner.wait(timeout=5)
+            return self.valid_version_plan()
+
+        def resolve_in_thread():
+            try:
+                results.append(resolve_plan(
+                    self.member, config, '并发缓存测试', None,
+                ))
+            except Exception as exc:
+                errors.append(exc)
+
+        with patch('ai_assistant.assistant_service._cached_plan', side_effect=cache_probe), patch(
+            'ai_assistant.assistant_service._post_model_messages', side_effect=blocking_planner,
+        ) as post:
+            first = Thread(target=resolve_in_thread)
+            second = Thread(target=resolve_in_thread)
+            first.start()
+            self.assertTrue(planner_started.wait(timeout=5))
+            second.start()
+            self.assertTrue(second_cache_check.wait(timeout=5))
+            release_planner.set()
+            first.join(timeout=5)
+            second.join(timeout=5)
+
+        self.assertFalse(first.is_alive())
+        self.assertFalse(second.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0][0], results[1][0])
+        self.assertIsNot(results[0][0], results[1][0])
+
+    def test_failed_single_flight_releases_waiters_without_caching_the_error(self):
+        config = self.create_current_model()
+        planner_started = Event()
+        release_planner = Event()
+        second_cache_check = Event()
+        errors = []
+        original_cached_plan = assistant_service._cached_plan
+        cache_checks = 0
+
+        def cache_probe(cache_key):
+            nonlocal cache_checks
+            cache_checks += 1
+            if cache_checks == 2:
+                second_cache_check.set()
+            return original_cached_plan(cache_key)
+
+        def failing_planner(*args, **kwargs):
+            planner_started.set()
+            release_planner.wait(timeout=5)
+            raise services.AiProviderTimeoutError()
+
+        def resolve_in_thread():
+            try:
+                resolve_plan(self.member, config, '并发失败缓存测试', None)
+            except Exception as exc:
+                errors.append(exc)
+
+        with patch('ai_assistant.assistant_service._cached_plan', side_effect=cache_probe), patch(
+            'ai_assistant.assistant_service._post_model_messages', side_effect=failing_planner,
+        ) as post:
+            first = Thread(target=resolve_in_thread)
+            second = Thread(target=resolve_in_thread)
+            first.start()
+            self.assertTrue(planner_started.wait(timeout=5))
+            second.start()
+            self.assertTrue(second_cache_check.wait(timeout=5))
+            release_planner.set()
+            first.join(timeout=5)
+            second.join(timeout=5)
+
+        self.assertFalse(first.is_alive())
+        self.assertFalse(second.is_alive())
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(
+            [error.code for error in errors],
+            ['ai_provider_timeout', 'ai_provider_timeout'],
+        )
+        with patch(
+            'ai_assistant.assistant_service._post_model_messages',
+            return_value=self.valid_version_plan(),
+        ) as retry:
+            _, route = resolve_plan(self.member, config, '并发失败缓存测试', None)
+
+        self.assertEqual(route, 'planner')
+        retry.assert_called_once()
+
+    def test_failed_planner_logs_safe_timing_fields(self):
+        self.create_current_model()
+        question = '日志中不得出现的问题 SECRET-LIKE-VALUE'
+
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=requests.Timeout(),
+        ), patch(
+            'ai_assistant.assistant_service.time.perf_counter',
+            side_effect=[1.0, 1.4],
+        ), patch('ai_assistant.assistant_service.logger.info') as info:
+            with self.assertRaises(services.AiProviderTimeoutError):
+                answer_assistant_question(self.member, question)
+
+        info.assert_called_once()
+        logged = ' '.join(str(item) for item in info.call_args.args)
+        self.assertIn('route=%s', logged)
+        self.assertIn('outcome=%s', logged)
+        self.assertIn('planner_ms=%d', logged)
+        self.assertIn('tools_ms=%d', logged)
+        self.assertIn('answer_ms=%d', logged)
+        self.assertIn('total_ms=%d', logged)
+        self.assertNotIn(question, logged)
+        self.assertNotIn('SECRET-LIKE-VALUE', logged)
+        self.assertEqual(
+            info.call_args.args[1:],
+            ('planner', 'ai_provider_timeout', 400, 0, 0, 400, 0),
+        )
+
+    def test_focused_non_direct_question_keeps_two_tool_planner_path(self):
+        self.create_current_model()
+        planner = self.provider_response(json.dumps({
+            'calls': [
+                {
+                    'tool': 'search_test_cases',
+                    'arguments': {'test_case_id': self.case.pk},
+                },
+                {
+                    'tool': 'execution_summary',
+                    'arguments': {'test_case_id': self.case.pk},
+                },
+            ],
+        }))
+        answer = self.provider_response('当前用例执行状态为失败。')
+        question = '请详细说明当前这个用例的执行状态'
+
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[planner, answer],
+        ) as post:
+            result = answer_assistant_question(
+                self.member,
+                question,
+                focus={'kind': 'test_case', 'id': self.case.pk},
+            )
+
+        self.assertEqual(post.call_count, 2)
+        planner_payload = json.loads(post.call_args_list[0].kwargs['json']['messages'][1]['content'])
+        self.assertEqual(planner_payload['focus'], {
+            'kind': 'test_case', 'id': self.case.pk,
+        })
+        self.assertEqual(
+            [call['tool'] for call in json.loads(planner.json.return_value['choices'][0]['message']['content'])['calls']],
+            ['search_test_cases', 'execution_summary'],
+        )
+        self.assertEqual(len(result['sources']), 2)
 
     def test_latency_log_contains_measurements_without_question_or_sensitive_values(self):
         self.create_current_model()
@@ -2125,7 +2301,7 @@ class AiAssistantServiceTests(TestCase):
         self.assertNotIn('SECRET-LIKE-VALUE', logged)
         self.assertEqual(
             info.call_args.args[1:],
-            ('planner', 100, 200, 300, 600, 1),
+            ('planner', 'success', 100, 200, 300, 600, 1),
         )
 
     def test_model_errors_are_safe_and_do_not_leak_provider_configuration(self):
