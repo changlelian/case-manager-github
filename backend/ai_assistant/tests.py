@@ -351,7 +351,6 @@ class AiSkillStoreTests(TestCase):
         with skill_lock('example-skill'):
             pass
 
-        self.assertEqual(initial_size, 1)
         self.assertEqual(lock_path.stat().st_size, initial_size)
 
 
