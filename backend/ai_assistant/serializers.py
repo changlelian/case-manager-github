@@ -103,7 +103,7 @@ class AiModelConfigSerializer(serializers.ModelSerializer):
         return instance
 
 
-class AiSkillSerializer(serializers.Serializer):
+class AiSkillReadSerializer(serializers.Serializer):
     name = serializers.CharField()
     slug = serializers.CharField()
     enabled = serializers.BooleanField()
@@ -115,6 +115,9 @@ class AiSkillSerializer(serializers.Serializer):
     body = serializers.CharField()
     updated_by = serializers.CharField(allow_null=True)
     updated_at = serializers.DateTimeField(allow_null=True)
+
+
+AiSkillSerializer = AiSkillReadSerializer
 
 
 class AiSkillWriteSerializer(serializers.Serializer):

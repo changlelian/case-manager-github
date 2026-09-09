@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -267,6 +268,67 @@ def _skill_path(slug: str, *, create_directory: bool = False) -> Path:
     return path
 
 
+def _acquire_skill_lock(lock_file) -> None:
+    if os.name == 'nt':
+        import msvcrt
+
+        lock_file.seek(0)
+        lock_file.write(b'\0')
+        lock_file.flush()
+        lock_file.seek(0)
+        msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+        return
+
+    import fcntl
+
+    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+
+
+def _release_skill_lock(lock_file) -> None:
+    if os.name == 'nt':
+        import msvcrt
+
+        lock_file.seek(0)
+        msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+
+    import fcntl
+
+    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def skill_lock(slug: str):
+    """Hold an inter-process lock for one validated skill slug."""
+    slug = _validate_slug(slug)
+    root = _ensure_root(create=True)
+    lock_path = root / f'.{slug}.lock'
+    _validate_path_under_root(root, lock_path)
+    try:
+        lock_file = lock_path.open('a+b')
+    except OSError as error:
+        raise AiSkillStorageError('The skill lock could not be opened.') from error
+
+    acquired = False
+    try:
+        try:
+            _acquire_skill_lock(lock_file)
+            acquired = True
+        except OSError as error:
+            raise AiSkillStorageError('The skill lock could not be acquired.') from error
+        yield
+    finally:
+        if acquired:
+            try:
+                _release_skill_lock(lock_file)
+            except OSError:
+                pass
+        try:
+            lock_file.close()
+        except OSError:
+            pass
+
+
 def _metadata_for(skill: AiSkill) -> dict[str, Any]:
     return {
         'name': skill.name,
@@ -341,7 +403,10 @@ def snapshot_skill(slug: str) -> AiSkillSnapshot:
 
 def list_skills() -> list[AiSkill]:
     """Load all skills, highest-priority first."""
-    root = _ensure_root(create=False)
+    try:
+        root = _ensure_root(create=False)
+    except AiSkillNotFoundError:
+        return []
     skills = []
     try:
         entries = list(root.iterdir())

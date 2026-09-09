@@ -1,6 +1,7 @@
 import json
 import os
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
@@ -1699,6 +1700,88 @@ class AiSkillApiTests(TestCase):
         self.assertIs(viewset.get_serializer_class(), AiSkillWriteSerializer)
         viewset.action = 'retrieve'
         self.assertIs(viewset.get_serializer_class(), AiSkillSerializer)
+
+    def test_schema_uses_write_requests_and_read_responses_for_skill_mutations(self):
+        from drf_spectacular.generators import SchemaGenerator
+
+        schema = SchemaGenerator().get_schema(request=None, public=True)
+        post_operation = schema['paths']['/api/ai/skills/']['post']
+        patch_operation = schema['paths']['/api/ai/skills/{slug}/']['patch']
+
+        self.assertTrue(
+            post_operation['requestBody']['content']['application/json']['schema'][
+                '$ref'
+            ].endswith('/AiSkillWrite'),
+        )
+        self.assertTrue(
+            post_operation['responses']['201']['content']['application/json']['schema'][
+                '$ref'
+            ].endswith('/AiSkillRead'),
+        )
+        self.assertIn(
+            'AiSkillWrite',
+            patch_operation['requestBody']['content']['application/json']['schema'][
+                '$ref'
+            ],
+        )
+        self.assertTrue(
+            patch_operation['responses']['200']['content']['application/json']['schema'][
+                '$ref'
+            ].endswith('/AiSkillRead'),
+        )
+
+    def test_skill_mutations_use_the_storage_interprocess_lock(self):
+        locked_slugs = []
+
+        @contextmanager
+        def recording_lock(slug):
+            locked_slugs.append(slug)
+            yield
+
+        with patch(
+            'ai_assistant.views.skill_lock',
+            recording_lock,
+            create=True,
+        ):
+            response = self.admin_client.post(
+                self.list_url,
+                self.payload(),
+                format='json',
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(locked_slugs, ['example-skill'])
+
+    def test_list_does_not_mask_entry_disappearance_as_an_empty_collection(self):
+        from .skill_store import AiSkillNotFoundError
+
+        with patch(
+            'ai_assistant.views.list_skills',
+            side_effect=AiSkillNotFoundError('The skill does not exist.'),
+        ):
+            response = self.admin_client.get(self.list_url)
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_create_compensation_failure_is_logged_without_leaking_details(self):
+        from .skill_store import AiSkillStorageError
+
+        with patch(
+            'ai_assistant.views.AiSkillAudit.objects.update_or_create',
+            side_effect=DatabaseError('database unavailable'),
+        ), patch(
+            'ai_assistant.views.delete_skill',
+            side_effect=AiSkillStorageError('rollback failed'),
+        ), patch('ai_assistant.views.logger.exception') as log_exception:
+            response = self.admin_client.post(
+                self.list_url,
+                self.payload(),
+                format='json',
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        self.assertEqual(response.data['detail'], 'AI skill metadata could not be updated.')
+        log_exception.assert_called_once()
 
     def test_missing_skill_returns_not_found(self):
         response = self.admin_client.get(self.detail_url('missing-skill'))
