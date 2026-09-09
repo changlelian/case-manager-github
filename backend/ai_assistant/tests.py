@@ -1,5 +1,7 @@
 import json
 import sqlite3
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from datetime import date
 from types import SimpleNamespace
@@ -814,13 +816,33 @@ class AiModelConfigSecurityTests(TestCase):
         self.assertIs(raised.exception, error)
         self.assertEqual(switch.call_count, 1)
 
-    @override_settings(AI_MODEL_ENCRYPTION_KEY='')
+    @override_settings(
+        AI_MODEL_ENCRYPTION_KEY='',
+        AI_MODEL_ENCRYPTION_KEY_AUTO_CREATE=False,
+    )
     def test_blank_encryption_key_is_reported_as_missing(self):
         with self.assertRaisesRegex(
             ImproperlyConfigured,
             'AI_MODEL_ENCRYPTION_KEY is required',
         ):
             _fernet()
+
+    def test_missing_key_bootstraps_a_persistent_local_development_key(self):
+        with TemporaryDirectory() as temporary_directory:
+            key_file = Path(temporary_directory) / 'ai-model-encryption.key'
+            with override_settings(
+                AI_MODEL_ENCRYPTION_KEY='',
+                AI_MODEL_ENCRYPTION_KEY_AUTO_CREATE=True,
+                AI_MODEL_ENCRYPTION_KEY_FILE=key_file,
+            ):
+                first_fernet = _fernet()
+                encrypted_value = first_fernet.encrypt(b'api-key-value')
+
+                self.assertTrue(key_file.is_file())
+                self.assertEqual(
+                    _fernet().decrypt(encrypted_value),
+                    b'api-key-value',
+                )
 
     def test_malformed_encryption_keys_are_reported_as_invalid(self):
         for encryption_key in (b'not-a-fernet-key', 'not-a-fernet-key', 123):

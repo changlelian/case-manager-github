@@ -138,6 +138,11 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 AUTH_USER_MODEL = 'accounts.User'
 
 AI_MODEL_ENCRYPTION_KEY = os.environ.get('AI_MODEL_ENCRYPTION_KEY', '')
+AI_MODEL_ENCRYPTION_KEY_AUTO_CREATE = DEBUG
+AI_MODEL_ENCRYPTION_KEY_FILE = os.environ.get(
+    'AI_MODEL_ENCRYPTION_KEY_FILE',
+    str(BASE_DIR / '.ai-model-encryption.key'),
+)
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (

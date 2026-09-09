@@ -1,4 +1,5 @@
 import sqlite3
+from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 from django.conf import settings
@@ -37,13 +38,39 @@ class AiProviderTimeoutError(AiChatServiceError):
 def _fernet():
     key = settings.AI_MODEL_ENCRYPTION_KEY
     if key == '':
-        raise ImproperlyConfigured('AI_MODEL_ENCRYPTION_KEY is required')
+        if not settings.AI_MODEL_ENCRYPTION_KEY_AUTO_CREATE:
+            raise ImproperlyConfigured('AI_MODEL_ENCRYPTION_KEY is required')
+        key = _load_or_create_local_encryption_key()
     if not isinstance(key, str):
         raise ImproperlyConfigured('AI_MODEL_ENCRYPTION_KEY is invalid')
     try:
         return Fernet(key.encode())
     except (TypeError, ValueError) as exc:
         raise ImproperlyConfigured('AI_MODEL_ENCRYPTION_KEY is invalid') from exc
+
+
+def _load_or_create_local_encryption_key():
+    key_file = Path(settings.AI_MODEL_ENCRYPTION_KEY_FILE)
+    try:
+        return key_file.read_text(encoding='ascii').strip()
+    except FileNotFoundError:
+        generated_key = Fernet.generate_key().decode()
+        try:
+            key_file.parent.mkdir(parents=True, exist_ok=True)
+            with key_file.open('x', encoding='ascii') as file_handle:
+                file_handle.write(generated_key)
+            key_file.chmod(0o600)
+            return generated_key
+        except FileExistsError:
+            return key_file.read_text(encoding='ascii').strip()
+        except OSError as exc:
+            raise ImproperlyConfigured(
+                'AI_MODEL_ENCRYPTION_KEY could not be created locally',
+            ) from exc
+    except OSError as exc:
+        raise ImproperlyConfigured(
+            'AI_MODEL_ENCRYPTION_KEY could not be read locally',
+        ) from exc
 
 
 def encrypt_api_key(value):
