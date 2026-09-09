@@ -638,7 +638,14 @@ def _stream_model_messages(config, messages, session):
             if not payload:
                 raise AiChatServiceError()
             try:
-                content = json.loads(payload)['choices'][0]['delta'].get(
+                payload_data = json.loads(payload)
+                choices = (
+                    payload_data.get('choices')
+                    if isinstance(payload_data, Mapping) else None
+                )
+                if choices == [] and isinstance(payload_data.get('usage'), Mapping):
+                    continue
+                content = choices[0]['delta'].get(
                     'content'
                 )
             except (KeyError, IndexError, TypeError, ValueError) as exc:
