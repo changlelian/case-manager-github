@@ -214,11 +214,12 @@ def _validate_focus(user, focus):
     return normalized_focus
 
 
-def _post_model_messages(config, messages):
+def _post_model_messages(config, messages, session=None):
     """Call the configured OpenAI-compatible endpoint without exposing errors."""
     try:
         api_key = decrypt_api_key(config.api_key_encrypted)
-        response = requests.post(
+        client = requests.post if session is None else session.post
+        response = client(
             f'{config.endpoint.rstrip("/")}/chat/completions',
             headers={
                 'Authorization': f'Bearer {api_key}',
@@ -381,7 +382,7 @@ def _clone_flight_error(error):
     return AiChatServiceError()
 
 
-def resolve_plan(user, config, normalized_question, normalized_focus):
+def resolve_plan(user, config, normalized_question, normalized_focus, session=None):
     """Return a validated plan and its non-sensitive resolution route."""
     direct_plan = _direct_plan(normalized_question, normalized_focus)
     if direct_plan is not None:
@@ -411,7 +412,7 @@ def resolve_plan(user, config, normalized_question, normalized_focus):
         planner_content = _post_model_messages(config, [
             {'role': 'system', 'content': PLANNER_SYSTEM_PROMPT},
             {'role': 'user', 'content': _json_message(planner_payload)},
-        ])
+        ], session=session)
         plan = parse_plan(planner_content)
         _cache_plan(cache_key, plan)
     except BaseException as exc:
@@ -516,11 +517,9 @@ def answer_assistant_question(user, question, focus=None):
     finished_at = None
     planner_ms = tools_ms = answer_ms = 0
     try:
-        if not has_ai_read_access(user):
-            raise AiAssistantReadAccessDeniedError()
-        normalized_question = _normalize_question(question)
-        normalized_focus = _validate_focus(user, focus)
-        config = _current_enabled_model()
+        normalized_question, normalized_focus, config = _prepare_assistant_request(
+            user, question, focus,
+        )
         route = 'planner'
         plan, route = resolve_plan(
             user, config, normalized_question, normalized_focus,
@@ -575,3 +574,235 @@ def answer_assistant_question(user, question, focus=None):
             round((finished_at - started_at) * 1000),
             len(plan['calls']) if plan is not None else 0,
         )
+
+
+def _prepare_assistant_request(user, question, focus):
+    """Run every validation that must happen before an SSE response starts."""
+    if not has_ai_read_access(user):
+        raise AiAssistantReadAccessDeniedError()
+    return (
+        _normalize_question(question),
+        _validate_focus(user, focus),
+        _current_enabled_model(),
+    )
+
+
+def _stream_model_messages(config, messages, session):
+    """Yield OpenAI-compatible answer deltas without exposing provider errors."""
+    response = None
+    try:
+        api_key = decrypt_api_key(config.api_key_encrypted)
+        response = session.post(
+            f'{config.endpoint.rstrip("/")}/chat/completions',
+            headers={
+                'Authorization': f'Bearer {api_key}',
+                'Content-Type': 'application/json',
+            },
+            json={
+                'model': config.model_name,
+                'messages': messages,
+                'stream': True,
+            },
+            timeout=config.timeout_seconds,
+            stream=True,
+        )
+        response.raise_for_status()
+        headers = getattr(response, 'headers', {})
+        content_type = (
+            headers.get('Content-Type', '') if isinstance(headers, Mapping) else ''
+        ).lower()
+        if 'text/event-stream' not in content_type:
+            content = response.json()['choices'][0]['message']['content']
+            if not isinstance(content, str) or not content:
+                raise AiChatServiceError()
+            yield content
+            return
+
+        for line in response.iter_lines(decode_unicode=True):
+            if isinstance(line, bytes):
+                line = line.decode('utf-8')
+            if not isinstance(line, str) or not line.startswith('data:'):
+                continue
+            payload = line[5:].strip()
+            if payload == '[DONE]':
+                break
+            try:
+                content = payload and json.loads(payload)['choices'][0]['delta'].get(
+                    'content'
+                )
+            except (KeyError, IndexError, TypeError, ValueError) as exc:
+                raise AiChatServiceError() from exc
+            if content is None:
+                continue
+            if not isinstance(content, str):
+                raise AiChatServiceError()
+            if content:
+                yield content
+    except requests.Timeout as exc:
+        raise AiProviderTimeoutError() from exc
+    except (
+        ImproperlyConfigured,
+        UnicodeError,
+        requests.RequestException,
+        KeyError,
+        IndexError,
+        TypeError,
+        ValueError,
+        AttributeError,
+    ) as exc:
+        raise AiChatServiceError() from exc
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except (AttributeError, requests.RequestException):
+                pass
+
+
+class _SafeStreamingAnswerBuffer:
+    """Only release text that cannot become a URL when later deltas arrive."""
+
+    def __init__(self):
+        self.answer = ''
+        self._released = 0
+
+    def feed(self, text):
+        if not isinstance(text, str):
+            raise AiChatServiceError()
+        self.answer += text
+        _validate_answer_content(self.answer)
+        return self._release(final=False)
+
+    def finalize(self):
+        if not self.answer.strip():
+            raise AiChatServiceError()
+        _validate_answer_content(self.answer)
+        return self._release(final=True)
+
+    def _release(self, final):
+        cutoff = len(self.answer)
+        if not final:
+            # A trailing scheme-like token, slash, or markdown opener can be
+            # completed by a future delta.  Hold it until it is known safe.
+            token = re.search(r'[A-Za-z][A-Za-z0-9+.-]*:?$', self.answer)
+            scheme = re.search(r'[A-Za-z][A-Za-z0-9+.-]*://?$', self.answer)
+            if token is not None:
+                cutoff = min(cutoff, token.start())
+            if scheme is not None:
+                cutoff = min(cutoff, scheme.start())
+            if self.answer.endswith('//'):
+                cutoff = min(cutoff, len(self.answer) - 2)
+            elif self.answer.endswith('/'):
+                cutoff = min(cutoff, len(self.answer) - 1)
+            markdown_start = self.answer.rfind('[')
+            if markdown_start >= self._released:
+                cutoff = min(cutoff, markdown_start)
+        cutoff = max(self._released, cutoff)
+        released = self.answer[self._released:cutoff]
+        self._released = cutoff
+        return released
+
+
+def _log_stream_latency(
+    route, outcome, started_at, planned_at, tools_finished_at, plan,
+):
+    finished_at = time.perf_counter()
+    if route == 'preflight':
+        planner_ms = tools_ms = answer_ms = 0
+    else:
+        planner_finished_at = planned_at if planned_at is not None else finished_at
+        tools_started_at = planned_at if planned_at is not None else finished_at
+        tools_ended_at = (
+            tools_finished_at if tools_finished_at is not None else finished_at
+        )
+        answer_started_at = (
+            tools_finished_at if tools_finished_at is not None else finished_at
+        )
+        planner_ms = round((planner_finished_at - started_at) * 1000)
+        tools_ms = round((tools_ended_at - tools_started_at) * 1000)
+        answer_ms = round((finished_at - answer_started_at) * 1000)
+    logger.info(
+        'ai_assistant_stream_latency route=%s outcome=%s planner_ms=%d tools_ms=%d answer_ms=%d total_ms=%d tool_count=%d',
+        route,
+        outcome,
+        planner_ms,
+        tools_ms,
+        answer_ms,
+        round((finished_at - started_at) * 1000),
+        len(plan['calls']) if plan is not None else 0,
+    )
+
+
+def stream_assistant_question(user, question, focus=None):
+    """Return an SSE-event iterator after completing all HTTP preflight work."""
+    started_at = time.perf_counter()
+    try:
+        normalized_question, normalized_focus, config = _prepare_assistant_request(
+            user, question, focus,
+        )
+    except Exception as exc:
+        _log_stream_latency('preflight', _safe_outcome(exc), started_at, None, None, None)
+        raise
+
+    def events():
+        session = None
+        route = 'planner'
+        outcome = 'success'
+        plan = None
+        planned_at = None
+        tools_finished_at = None
+        try:
+            session = requests.Session()
+            yield 'status', {'phase': 'planning'}
+            plan, route = resolve_plan(
+                user,
+                config,
+                normalized_question,
+                normalized_focus,
+                session=session,
+            )
+            planned_at = time.perf_counter()
+            yield 'status', {'phase': 'querying'}
+            results = _execute_plan(user, plan)
+            projected_results = _project_tool_results(results)
+            basis, sources = _collect_metadata(results)
+            tools_finished_at = time.perf_counter()
+            yield 'status', {'phase': 'answering'}
+            yield 'metadata', {'basis': basis, 'sources': sources}
+
+            answer_payload = {
+                'question': normalized_question,
+                'tool_results': projected_results,
+            }
+            buffer = _SafeStreamingAnswerBuffer()
+            for provider_chunk in _stream_model_messages(config, [
+                {'role': 'system', 'content': ANSWER_SYSTEM_PROMPT},
+                {'role': 'user', 'content': _json_message(answer_payload)},
+            ], session):
+                safe_text = buffer.feed(provider_chunk)
+                if safe_text:
+                    yield 'chunk', {'text': safe_text}
+            safe_tail = buffer.finalize()
+            if safe_tail:
+                yield 'chunk', {'text': safe_tail}
+            yield 'complete', {}
+        except Exception as exc:
+            outcome = _safe_outcome(exc)
+            yield 'error', {'code': outcome}
+        finally:
+            try:
+                if session is not None:
+                    session.close()
+            except Exception:
+                pass
+            finally:
+                _log_stream_latency(
+                    route,
+                    outcome,
+                    started_at,
+                    planned_at,
+                    tools_finished_at,
+                    plan,
+                )
+
+    return events()

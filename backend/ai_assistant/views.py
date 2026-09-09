@@ -1,3 +1,6 @@
+import json
+
+from django.http import StreamingHttpResponse
 from django.db import transaction
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
@@ -15,6 +18,7 @@ from .assistant_service import (
     AiAssistantClarificationError,
     AssistantFocusNotFoundError,
     answer_assistant_question,
+    stream_assistant_question,
 )
 from .models import AiModelConfig
 from .serializers import AiModelConfigSerializer
@@ -90,3 +94,37 @@ class AiAssistantQueryView(APIView):
                 status=exc.status_code,
             )
         return Response(AiAssistantQueryResponseSerializer(payload).data)
+
+
+def _sse_event(event, payload):
+    """Encode the small, already-sanitized streaming event contract."""
+    return 'event: {}\ndata: {}\n\n'.format(
+        event,
+        json.dumps(payload, ensure_ascii=False, separators=(',', ':')),
+    ).encode('utf-8')
+
+
+class AiAssistantStreamView(APIView):
+    permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone]
+
+    def post(self, request):
+        serializer = AiAssistantQueryRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            events = stream_assistant_question(request.user, **serializer.validated_data)
+        except AssistantFocusNotFoundError as exc:
+            raise NotFound() from exc
+        except AiAssistantClarificationError as exc:
+            return Response(
+                {'code': exc.code, 'detail': exc.detail},
+                status=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            )
+        except AiChatServiceError as exc:
+            return Response(
+                {'code': exc.code, 'detail': exc.detail},
+                status=exc.status_code,
+            )
+        return StreamingHttpResponse(
+            (_sse_event(event, payload) for event, payload in events),
+            content_type='text/event-stream; charset=utf-8',
+        )

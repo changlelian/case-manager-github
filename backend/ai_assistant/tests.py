@@ -60,6 +60,7 @@ from .assistant_service import (
     _direct_plan,
     answer_assistant_question,
     resolve_plan,
+    stream_assistant_question,
 )
 from .assistant_tools import execute_tool
 from .models import AiModelConfig
@@ -1088,6 +1089,7 @@ class AiModelConfigApiTests(TestCase):
 
 class AiAssistantApiTests(TestCase):
     query_url = '/api/ai/assistant/query/'
+    stream_url = '/api/ai/assistant/stream/'
 
     def setUp(self):
         self.owner = User.objects.create_user(
@@ -1224,6 +1226,64 @@ class AiAssistantApiTests(TestCase):
         self.member.save(update_fields=['must_change_password'])
         response = self.post_query({'question': '查询数量'})
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_stream_uses_sse_and_keeps_the_query_endpoint_available(self):
+        def stream(*args, **kwargs):
+            yield 'status', {'phase': 'planning'}
+            yield 'status', {'phase': 'querying'}
+            yield 'status', {'phase': 'answering'}
+            yield 'metadata', {'basis': '固定统计口径。', 'sources': []}
+            yield 'chunk', {'text': '安全回答。'}
+            yield 'complete', {}
+
+        with patch('ai_assistant.views.stream_assistant_question', stream):
+            response = self.client.post(
+                self.stream_url,
+                {'question': '版本用例统计'},
+                format='json',
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            response['Content-Type'],
+            'text/event-stream; charset=utf-8',
+        )
+        body = b''.join(response.streaming_content).decode('utf-8')
+        self.assertIn('event: status\ndata: {"phase":"planning"}', body)
+        self.assertIn('event: complete\ndata: {}', body)
+        legacy = self.post_query({'question': '版本用例统计'})
+        self.assertNotEqual(legacy.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_stream_invalid_and_unauthenticated_requests_are_regular_http_errors(self):
+        with patch('ai_assistant.views.stream_assistant_question') as stream:
+            invalid = self.client.post(
+                self.stream_url,
+                {'question': '查询数量', 'page_text': 'SECRET-LIKE-VALUE'},
+                format='json',
+            )
+
+        self.assertEqual(invalid.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(getattr(invalid, 'streaming', False))
+        self.assertNotIn('SECRET-LIKE-VALUE', str(invalid.data))
+        stream.assert_not_called()
+        unauthenticated = APIClient().post(
+            self.stream_url,
+            {'question': '查询数量'},
+            format='json',
+        )
+        self.assertEqual(unauthenticated.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertFalse(getattr(unauthenticated, 'streaming', False))
+
+    def test_stream_missing_model_is_a_regular_preflight_error(self):
+        response = self.client.post(
+            self.stream_url,
+            {'question': '查询数量'},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertFalse(getattr(response, 'streaming', False))
+        self.assertEqual(response.data['code'], 'ai_model_not_configured')
 
     def test_legacy_chat_path_is_not_exposed(self):
         response = self.client.post('/api/ai/chat/', {'question': '旧接口'}, format='json')
@@ -2545,3 +2605,127 @@ class AiAssistantServiceTests(TestCase):
         self.assertEqual(raised.exception.status_code, 403)
         post.assert_not_called()
         execute.assert_not_called()
+
+    def streamed_provider_response(self, chunks, content_type='text/event-stream'):
+        response = Mock()
+        response.raise_for_status.return_value = None
+        response.headers = {'Content-Type': content_type}
+        response.iter_lines.return_value = chunks
+        return response
+
+    def stream_events(self, question='版本用例统计', focus=None):
+        return list(stream_assistant_question(self.member, question, focus=focus))
+
+    def test_direct_stream_uses_one_session_provider_call_and_safe_event_order(self):
+        self.create_current_model()
+        response = self.streamed_provider_response([
+            'data: {"choices":[{"delta":{"content":"安全回答。"}}]}',
+            b'data: [DONE]',
+        ])
+        session = Mock()
+        session.post.return_value = response
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events()
+
+        self.assertEqual(
+            [event for event, _ in events],
+            ['status', 'status', 'status', 'metadata', 'chunk', 'complete'],
+        )
+        self.assertEqual(events[4][1], {'text': '安全回答。'})
+        self.assertEqual(session.post.call_count, 1)
+        self.assertTrue(session.post.call_args.kwargs['stream'])
+        self.assertTrue(session.post.call_args.kwargs['json']['stream'])
+        session.close.assert_called_once()
+
+    def test_non_direct_stream_uses_planner_then_streamed_answer_in_one_session(self):
+        self.create_current_model()
+        planner = self.provider_response(self.valid_version_plan())
+        answer = self.streamed_provider_response([
+            'data: {"choices":[{"delta":{"content":"已完成查询。"}}]}',
+            b'data: [DONE]',
+        ])
+        session = Mock()
+        session.post.side_effect = [planner, answer]
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events('本周执行情况')
+
+        self.assertEqual(session.post.call_count, 2)
+        self.assertNotIn('stream', session.post.call_args_list[0].kwargs)
+        self.assertTrue(session.post.call_args_list[1].kwargs['stream'])
+        self.assertEqual(events[-1], ('complete', {}))
+
+    def test_stream_falls_back_to_openai_json_response(self):
+        self.create_current_model()
+        response = self.provider_response('兼容 JSON 回答。')
+        response.headers = {'Content-Type': 'application/json'}
+        session = Mock()
+        session.post.return_value = response
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events()
+
+        self.assertIn(('chunk', {'text': '兼容 JSON 回答。'}), events)
+
+    def test_stream_rejects_url_split_across_provider_chunks_without_leaking_prefix(self):
+        self.create_current_model()
+        response = self.streamed_provider_response([
+            b'data: {"choices":[{"delta":{"content":"ht"}}]}',
+            b'data: {"choices":[{"delta":{"content":"tps://example.invalid"}}]}',
+            b'data: [DONE]',
+        ])
+        session = Mock()
+        session.post.return_value = response
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events()
+
+        chunks = [data['text'] for event, data in events if event == 'chunk']
+        errors = [data for event, data in events if event == 'error']
+        self.assertEqual(chunks, [])
+        self.assertEqual(errors, [{'code': 'ai_provider_error'}])
+        self.assertNotIn('http', json.dumps(events, ensure_ascii=False).lower())
+        self.assertNotIn('example.invalid', json.dumps(events, ensure_ascii=False))
+
+    def test_stream_provider_timeout_is_an_sse_error_without_provider_details(self):
+        self.create_current_model()
+        session = Mock()
+        session.post.side_effect = requests.Timeout('assistant-provider-secret')
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events()
+
+        self.assertEqual(events[-1], ('error', {'code': 'ai_provider_timeout'}))
+        rendered = json.dumps(events, ensure_ascii=False)
+        self.assertNotIn('assistant-provider-secret', rendered)
+        self.assertNotIn('assistant-endpoint.example.test', rendered)
+
+    def test_stream_generator_closes_its_session_when_consumer_aborts(self):
+        self.create_current_model()
+        session = Mock()
+        events = stream_assistant_question(self.member, '版本用例统计')
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            self.assertEqual(next(events), ('status', {'phase': 'planning'}))
+            events.close()
+
+        session.close.assert_called_once()
