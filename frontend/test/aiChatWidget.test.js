@@ -73,12 +73,29 @@ test('uses only the global assistant contract and presents query sources safely'
   assert.doesNotMatch(source, /value="preconditions"|value="steps"|value="test_data"|value="expected"/)
 })
 
-test('shows streamed reply progress and follows streamed message updates only while open', () => {
+test('shows a single-line streamed reply progress and follows streamed message updates only while open', () => {
   const source = readFileSync(widgetPath, 'utf8')
 
-  assert.match(source, /const\s*\{[\s\S]*replyStage[\s\S]*\}\s*=\s*useAiAssistantConversation/)
-  assert.match(source, /<div v-if="isReplying" class="chat-message chat-message--assistant chat-thinking" aria-live="polite">\s*\{\{ replyStage \|\| 'AI 正在思考…' \}\}\s*<\/div>/)
+  assert.match(source, /const\s*\{[\s\S]*isWaitingForFirstAnswerChunk[\s\S]*replyStage[\s\S]*\}\s*=\s*useAiAssistantConversation/)
+  assert.match(source, /<div v-if="isReplying && isWaitingForFirstAnswerChunk" class="chat-progress" aria-live="polite">/)
+  assert.match(source, /class="chat-progress-dots" aria-hidden="true"/)
+  assert.match(source, /<i><\/i>\s*<i><\/i>\s*<i><\/i>/)
+  assert.doesNotMatch(source, /class="chat-message chat-message--assistant chat-thinking"/)
+  assert.match(source, /\.chat-progress\s*\{[\s\S]*?background:\s*transparent[;\s]*[\s\S]*?box-shadow:\s*none/)
+  assert.match(source, /@keyframes chat-progress-bounce/)
   assert.match(source, /watch\(messages,[\s\S]*?if \(isOpen\.value\)\s*\{[\s\S]*?scrollMessagesToBottom\(\)[\s\S]*?\}[\s\S]*?\{ deep: true \}/)
+})
+
+test('keeps Markdown table headers and bodies in one responsive table layout', () => {
+  const source = readFileSync(widgetPath, 'utf8')
+  const tableStyles = source.match(/\.chat-message-content :deep\(table\)\s*\{[\s\S]*?\n\}/)?.[0] || ''
+  const cellStyles = source.match(/\.chat-message-content :deep\(th\),[\s\S]*?\n\}/)?.[0] || ''
+
+  assert.match(tableStyles, /display:\s*table/)
+  assert.match(tableStyles, /width:\s*100%/)
+  assert.match(tableStyles, /table-layout:\s*fixed/)
+  assert.match(cellStyles, /white-space:\s*normal/)
+  assert.match(cellStyles, /overflow-wrap:\s*anywhere/)
 })
 
 test('mounts exactly one shared widget inside the protected layout', () => {
