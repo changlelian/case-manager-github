@@ -2778,7 +2778,13 @@ class AiAssistantServiceTests(TestCase):
 
         payload = json.loads(post.call_args_list[0].kwargs['json']['messages'][1]['content'])
         self.assertIn(
-            {'skill_slug': 'release-rule', 'semantic_intent': '请求发布说明时采用发布格式。'},
+            {
+                'skill_slug': 'release-rule',
+                'priority': 300,
+                'keyword_match': True,
+                'keywords': ['发布说明'],
+                'semantic_intent': '请求发布说明时采用发布格式。',
+            },
             payload['skill_candidates'],
         )
         self.assertNotIn('SCENARIO_BODY_MUST_NOT_REACH_PLANNER', str(payload))
@@ -3059,9 +3065,155 @@ class AiAssistantServiceTests(TestCase):
         self.assertEqual(post.call_count, 2)
         planner_payload = json.loads(post.call_args_list[0].kwargs['json']['messages'][1]['content'])
         self.assertIn(
-            {'skill_slug': 'greeting', 'semantic_intent': '问候助手。'},
+            {
+                'skill_slug': 'greeting',
+                'priority': 300,
+                'keyword_match': True,
+                'keywords': ['你好'],
+                'semantic_intent': '问候助手。',
+            },
             planner_payload['skill_candidates'],
         )
+
+    def test_scenario_candidate_normalizes_the_question_once(self):
+        first = self.write_skill(
+            name='First',
+            slug='first',
+            keywords=['Alpha', 'Beta'],
+            semantic_intent='First scenario.',
+        )
+        second = self.write_skill(
+            name='Second',
+            slug='second',
+            keywords=['Gamma'],
+            semantic_intent='Second scenario.',
+        )
+        with patch(
+            'ai_assistant.assistant_service._compact_skill_text',
+            wraps=assistant_service._compact_skill_text,
+        ) as normalize:
+            assistant_service._scenario_candidates(
+                [first, second],
+                'Please use alpha.',
+            )
+
+        self.assertEqual(normalize.call_count, 4)
+
+    def test_planner_uses_only_the_deterministic_highest_priority_candidate(self):
+        self.write_skill(
+            name='Low priority',
+            slug='low-priority',
+            priority=200,
+            keywords=['优先级冲突'],
+            semantic_intent='低优先级规则。',
+            body='LOW_PRIORITY_CONSTRAINT',
+        )
+        self.write_skill(
+            name='High priority',
+            slug='high-priority',
+            priority=400,
+            keywords=['优先级冲突'],
+            semantic_intent='高优先级规则。',
+            body='HIGH_PRIORITY_CONSTRAINT',
+        )
+        self.create_current_model()
+        selected_plan = json.dumps({
+            'calls': [{
+                'tool': 'version_case_counts',
+                'arguments': {'version_id': self.version.pk},
+            }],
+            'skill_slug': 'high-priority',
+        })
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[
+                self.provider_response(selected_plan),
+                self.provider_response('模型回答。'),
+            ],
+        ) as post:
+            answer_assistant_question(self.member, '优先级冲突')
+
+        planner_payload = json.loads(post.call_args_list[0].kwargs['json']['messages'][1]['content'])
+        self.assertEqual(planner_payload['skill_candidates'], [{
+            'skill_slug': 'high-priority',
+            'priority': 400,
+            'keyword_match': True,
+            'keywords': ['优先级冲突'],
+            'semantic_intent': '高优先级规则。',
+        }])
+        answer_prompt = post.call_args_list[1].kwargs['json']['messages'][0]['content']
+        self.assertIn('HIGH_PRIORITY_CONSTRAINT', answer_prompt)
+        self.assertNotIn('LOW_PRIORITY_CONSTRAINT', answer_prompt)
+
+    def test_fixed_reply_stream_preserves_the_prevalidated_original_body(self):
+        fixed_body = '[保留原始方括号内容]'
+        self.write_skill(
+            name='Bracket fixed reply',
+            slug='bracket-fixed-reply',
+            priority=300,
+            keywords=['方括号固定回复'],
+            semantic_intent='方括号固定回复。',
+            action='fixed_reply',
+            body=fixed_body,
+        )
+
+        normal = answer_assistant_question(self.member, '方括号固定回复')
+        events = self.stream_events('方括号固定回复')
+
+        self.assertEqual(normal['answer'], fixed_body)
+        self.assertEqual(events, [
+            ('status', {'phase': 'answering'}),
+            ('metadata', {'basis': normal['basis'], 'sources': []}),
+            ('chunk', {'text': fixed_body}),
+            ('complete', {}),
+        ])
+
+    def test_stream_planner_uses_only_the_deterministic_highest_priority_candidate(self):
+        self.write_skill(
+            name='Low priority',
+            slug='low-priority',
+            priority=200,
+            keywords=['流式优先级冲突'],
+            semantic_intent='低优先级规则。',
+            body='LOW_STREAM_CONSTRAINT',
+        )
+        self.write_skill(
+            name='High priority',
+            slug='high-priority',
+            priority=400,
+            keywords=['流式优先级冲突'],
+            semantic_intent='高优先级规则。',
+            body='HIGH_STREAM_CONSTRAINT',
+        )
+        self.create_current_model()
+        planner = self.provider_response(json.dumps({
+            'calls': [{
+                'tool': 'version_case_counts',
+                'arguments': {'version_id': self.version.pk},
+            }],
+            'skill_slug': 'high-priority',
+        }))
+        answer = self.streamed_provider_response([
+            'data: {"choices":[{"delta":{"content":"模型回答。"}}]}',
+            'data: [DONE]',
+        ])
+        session = Mock()
+        session.post.side_effect = [planner, answer]
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            self.stream_events('流式优先级冲突')
+
+        planner_payload = json.loads(session.post.call_args_list[0].kwargs['json']['messages'][1]['content'])
+        self.assertEqual(
+            [candidate['skill_slug'] for candidate in planner_payload['skill_candidates']],
+            ['high-priority'],
+        )
+        answer_prompt = session.post.call_args_list[1].kwargs['json']['messages'][0]['content']
+        self.assertIn('HIGH_STREAM_CONSTRAINT', answer_prompt)
+        self.assertNotIn('LOW_STREAM_CONSTRAINT', answer_prompt)
 
     def test_fixed_reply_body_with_url_is_rejected_before_normal_response(self):
         self.write_skill(

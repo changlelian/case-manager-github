@@ -14,6 +14,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Mapping
 from copy import deepcopy
+from functools import lru_cache
 from threading import Event, RLock
 
 import requests
@@ -231,35 +232,31 @@ def _compact_skill_text(value):
     return ''.join(char for char in value.casefold() if char.isalnum())
 
 
-def _keyword_matches(question, keyword):
-    """Match only a normalized administrator-supplied keyword phrase."""
-    normalized_question = _compact_skill_text(question)
-    normalized_keyword = _compact_skill_text(keyword)
-    return bool(normalized_question) and normalized_question == normalized_keyword
-
-
-def _keyword_candidate_matches(question, keyword):
-    """Allow a declared phrase to nominate a skill for planner selection."""
-    normalized_question = _compact_skill_text(question)
-    normalized_keyword = _compact_skill_text(keyword)
-    return bool(normalized_keyword) and normalized_keyword in normalized_question
+@lru_cache(maxsize=1024)
+def _normalized_skill_keywords(slug, keywords):
+    """Cache normalized immutable skill metadata across equivalent queries."""
+    return tuple((keyword, _compact_skill_text(keyword)) for keyword in keywords)
 
 
 def _scenario_candidates(skills, normalized_question):
+    normalized_question = _compact_skill_text(normalized_question)
     candidates = []
     for skill in skills:
         if skill.scope != 'scenario':
             continue
-        keyword_match = any(
-            _keyword_matches(normalized_question, keyword)
-            for keyword in skill.keywords
+        normalized_keywords = _normalized_skill_keywords(
+            skill.slug, skill.keywords,
         )
-        keyword_candidate = any(
-            _keyword_candidate_matches(normalized_question, keyword)
-            for keyword in skill.keywords
+        matching_keywords = tuple(
+            keyword for keyword, normalized_keyword in normalized_keywords
+            if normalized_keyword and normalized_keyword in normalized_question
         )
-        if keyword_candidate or (not skill.keywords and skill.semantic_intent.strip()):
-            candidates.append((skill, keyword_match))
+        exact_keyword_match = any(
+            normalized_keyword == normalized_question
+            for _, normalized_keyword in normalized_keywords
+        )
+        if matching_keywords or (not skill.keywords and skill.semantic_intent.strip()):
+            candidates.append((skill, exact_keyword_match, matching_keywords))
     return candidates
 
 
@@ -272,7 +269,10 @@ def _fixed_reply_response(skill):
 
 
 def _keyword_fixed_reply(candidates):
-    matched = [skill for skill, keyword_match in candidates if keyword_match]
+    matched = [
+        skill for skill, exact_keyword_match, _ in candidates
+        if exact_keyword_match
+    ]
     if not matched:
         return None
     highest_priority = max(skill.priority for skill in matched)
@@ -284,14 +284,27 @@ def _keyword_fixed_reply(candidates):
 
 def _direct_prompt_skill(candidates):
     """Use an existing direct tool plan only for one clear keyword constraint."""
-    if not candidates or any(not keyword_match for _, keyword_match in candidates):
+    if not candidates or any(
+        not exact_keyword_match
+        for _, exact_keyword_match, _ in candidates
+    ):
         return None
-    matched = [skill for skill, _ in candidates]
+    matched = [skill for skill, _, _ in candidates]
     highest_priority = max(skill.priority for skill in matched)
     winners = [skill for skill in matched if skill.priority == highest_priority]
     if len(winners) == 1 and winners[0].action == 'prompt_constraint':
         return winners[0]
     return None
+
+
+def _planner_candidates(candidates):
+    """Expose one deterministic highest-priority scenario to the planner."""
+    if not candidates:
+        return []
+    return [min(
+        candidates,
+        key=lambda candidate: (-candidate[0].priority, candidate[0].slug),
+    )]
 
 
 def _global_prompt_constraints(skills):
@@ -535,8 +548,10 @@ def resolve_plan(
             direct_plan['skill_slug'] = direct_skill.slug
             return parse_plan(
                 _json_message(direct_plan),
-                candidate_slugs=[skill.slug for skill, _ in candidates],
+                candidate_slugs=[skill.slug for skill, _, _ in candidates],
             ), 'direct'
+
+    planner_candidates = _planner_candidates(candidates)
 
     cache_key = _plan_cache_key(
         user,
@@ -573,9 +588,12 @@ def resolve_plan(
             'skill_candidates': [
                 {
                     'skill_slug': skill.slug,
+                    'priority': skill.priority,
+                    'keyword_match': bool(matching_keywords),
+                    'keywords': list(matching_keywords),
                     'semantic_intent': skill.semantic_intent,
                 }
-                for skill, _ in candidates
+                for skill, _, matching_keywords in planner_candidates
             ],
         }
         planner_content = _post_model_messages(config, [
@@ -591,7 +609,7 @@ def resolve_plan(
         ], session=session)
         plan = parse_plan(
             planner_content,
-            candidate_slugs=[skill.slug for skill, _ in candidates],
+            candidate_slugs=[skill.slug for skill, _, _ in planner_candidates],
         )
         _cache_plan(cache_key, plan)
     except BaseException as exc:
@@ -720,7 +738,7 @@ def answer_assistant_question(user, question, focus=None):
         planned_at = time.perf_counter()
         selected_skill = next(
             (
-                skill for skill, _ in candidates
+                skill for skill, _, _ in candidates
                 if skill.slug == plan['skill_slug']
             ),
             None,
@@ -1044,14 +1062,6 @@ class _SafeStreamingAnswerBuffer:
             self._emitted_backslashes = 0
 
 
-def _safe_streaming_fixed_reply(skill):
-    """Apply the normal answer policy and streaming URL checks to fixed text."""
-    answer = _fixed_reply_response(skill)['answer']
-    buffer = _SafeStreamingAnswerBuffer()
-    released = buffer.feed(answer)
-    return released + buffer.finalize()
-
-
 def _log_stream_latency(
     route, outcome, started_at, planned_at, tools_finished_at, plan,
 ):
@@ -1101,13 +1111,12 @@ def stream_assistant_question(user, question, focus=None):
             outcome = 'success'
             try:
                 fixed_response = _fixed_reply_response(fixed_reply)
-                safe_text = _safe_streaming_fixed_reply(fixed_reply)
                 yield 'status', {'phase': 'answering'}
                 yield 'metadata', {
                     'basis': fixed_response['basis'],
                     'sources': [],
                 }
-                yield 'chunk', {'text': safe_text}
+                yield 'chunk', {'text': fixed_response['answer']}
                 yield 'complete', {}
             except GeneratorExit:
                 outcome = 'cancelled'
@@ -1150,7 +1159,7 @@ def stream_assistant_question(user, question, focus=None):
             planned_at = time.perf_counter()
             selected_skill = next(
                 (
-                    skill for skill, _ in candidates
+                    skill for skill, _, _ in candidates
                     if skill.slug == plan['skill_slug']
                 ),
                 None,
@@ -1158,13 +1167,12 @@ def stream_assistant_question(user, question, focus=None):
             if selected_skill is not None and selected_skill.action == 'fixed_reply':
                 route = 'skill_fixed_reply'
                 fixed_response = _fixed_reply_response(selected_skill)
-                safe_text = _safe_streaming_fixed_reply(selected_skill)
                 yield 'status', {'phase': 'answering'}
                 yield 'metadata', {
                     'basis': fixed_response['basis'],
                     'sources': [],
                 }
-                yield 'chunk', {'text': safe_text}
+                yield 'chunk', {'text': fixed_response['answer']}
                 yield 'complete', {}
                 return
             yield 'status', {'phase': 'querying'}
