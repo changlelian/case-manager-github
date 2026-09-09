@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 from typing import Any
 
@@ -118,11 +120,70 @@ def _validate_values(
     return list(keywords)
 
 
+def _exists_or_link(path: Path) -> bool:
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        raise AiSkillStorageError('The skill path could not be inspected.') from error
+    return True
+
+
+def _is_link_or_reparse_point(path: Path) -> bool:
+    try:
+        path_stat = os.lstat(path)
+    except OSError as error:
+        raise AiSkillStorageError('The skill path could not be inspected.') from error
+    reparse_attribute = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+    return (
+        stat.S_ISLNK(path_stat.st_mode)
+        or bool(getattr(path_stat, 'st_file_attributes', 0) & reparse_attribute)
+    )
+
+
+def _validate_configured_root(path: Path) -> Path:
+    absolute_path = path if path.is_absolute() else Path.cwd() / path
+    current = Path(absolute_path.anchor)
+    for part in absolute_path.parts[1:]:
+        current /= part
+        if _exists_or_link(current) and _is_link_or_reparse_point(current):
+            raise AiSkillStorageError(
+                'Symbolic links and reparse points are not allowed in skill storage.',
+            )
+    try:
+        return absolute_path.resolve()
+    except OSError as error:
+        raise AiSkillStorageError('The skill root could not be resolved.') from error
+
+
+def _validate_path_under_root(root: Path, path: Path) -> None:
+    """Reject links/reparse points and confirm each existing component stays rooted."""
+    if not path.is_relative_to(root):
+        raise AiSkillStorageError('Skill path escapes the configured root.')
+    current = root
+    if _is_link_or_reparse_point(current):
+        raise AiSkillStorageError('The skill root is not a safe directory.')
+    for part in path.relative_to(root).parts:
+        current /= part
+        if not _exists_or_link(current):
+            return
+        if _is_link_or_reparse_point(current):
+            raise AiSkillStorageError(
+                'Symbolic links and reparse points are not allowed in skill storage.',
+            )
+        try:
+            resolved_current = current.resolve(strict=True)
+        except OSError as error:
+            raise AiSkillStorageError('The skill path could not be resolved.') from error
+        if not resolved_current.is_relative_to(root):
+            raise AiSkillStorageError('Skill path escapes the configured root.')
+
+
 def _skill_root() -> Path:
-    configured_root = Path(settings.AI_SKILL_DIRECTORY).expanduser()
-    if configured_root.exists() and configured_root.is_symlink():
-        raise AiSkillStorageError('The skill root cannot be a symbolic link.')
-    return configured_root.resolve()
+    return _validate_configured_root(
+        Path(settings.AI_SKILL_DIRECTORY).expanduser(),
+    )
 
 
 def _ensure_root(*, create: bool) -> Path:
@@ -134,7 +195,7 @@ def _ensure_root(*, create: bool) -> Path:
             raise AiSkillNotFoundError('The skill root does not exist.')
     except OSError as error:
         raise AiSkillStorageError('The skill root could not be accessed.') from error
-    if root.is_symlink() or not root.is_dir():
+    if _is_link_or_reparse_point(root) or not root.is_dir():
         raise AiSkillStorageError('The skill root is not a safe directory.')
     return root
 
@@ -143,8 +204,7 @@ def _skill_path(slug: str, *, create_directory: bool = False) -> Path:
     slug = _validate_slug(slug)
     root = _ensure_root(create=create_directory)
     skill_directory = root / slug
-    if not skill_directory.is_relative_to(root):
-        raise AiSkillStorageError('Skill path escapes the configured root.')
+    _validate_path_under_root(root, skill_directory)
     try:
         if create_directory:
             skill_directory.mkdir(exist_ok=True)
@@ -152,11 +212,11 @@ def _skill_path(slug: str, *, create_directory: bool = False) -> Path:
             raise AiSkillNotFoundError('The skill does not exist.')
     except OSError as error:
         raise AiSkillStorageError('The skill directory could not be accessed.') from error
-    if skill_directory.is_symlink() or not skill_directory.is_dir():
+    _validate_path_under_root(root, skill_directory)
+    if not skill_directory.is_dir():
         raise AiSkillStorageError('The skill directory is not safe.')
     path = skill_directory / _SKILL_FILENAME
-    if not path.is_relative_to(root) or path.is_symlink():
-        raise AiSkillStorageError('The skill file is not safe.')
+    _validate_path_under_root(root, path)
     return path
 
 
@@ -196,7 +256,7 @@ def _parse_skill(path: Path) -> AiSkill:
         raise AiSkillValidationError('Skill front matter is malformed.') from error
     if not isinstance(metadata, dict) or set(metadata) != _METADATA_FIELDS:
         raise AiSkillValidationError('Skill metadata fields are invalid.')
-    body = ''.join(lines[closing_index + 1:])
+    body = ''.join(lines[closing_index + 1:]).strip()
     try:
         return AiSkill(body=body, **metadata)
     except TypeError as error:
@@ -218,8 +278,7 @@ def list_skills() -> list[AiSkill]:
     except OSError as error:
         raise AiSkillStorageError('The skill root could not be listed.') from error
     for entry in entries:
-        if entry.is_symlink():
-            raise AiSkillStorageError('Symbolic links are not allowed in skill storage.')
+        _validate_path_under_root(root, entry)
         if entry.is_dir() and (entry / _SKILL_FILENAME).exists():
             skills.append(load_skill(entry.name))
     return sorted(skills, key=lambda skill: (-skill.priority, skill.slug))
@@ -230,10 +289,23 @@ def enabled_skills() -> list[AiSkill]:
     return [skill for skill in list_skills() if skill.enabled]
 
 
-def write_skill(skill: AiSkill) -> AiSkill:
+def _coerce_skill(skill: AiSkill | Mapping[str, object]) -> AiSkill:
+    if isinstance(skill, AiSkill):
+        return skill
+    if not isinstance(skill, Mapping):
+        raise AiSkillValidationError('write_skill requires an AiSkill or mapping.')
+    expected_fields = _METADATA_FIELDS | {'body'}
+    if set(skill) != expected_fields:
+        raise AiSkillValidationError('Skill fields are invalid.')
+    try:
+        return AiSkill(**dict(skill))
+    except TypeError as error:
+        raise AiSkillValidationError('Skill fields are invalid.') from error
+
+
+def write_skill(skill: AiSkill | Mapping[str, object]) -> AiSkill:
     """Atomically persist a validated skill without exposing partial contents."""
-    if not isinstance(skill, AiSkill):
-        raise AiSkillValidationError('write_skill requires an AiSkill.')
+    skill = _coerce_skill(skill)
     path = _skill_path(skill.slug, create_directory=True)
     rendered = '---\n' + yaml.safe_dump(
         _metadata_for(skill),
@@ -255,6 +327,8 @@ def write_skill(skill: AiSkill) -> AiSkill:
             temporary_file.write(rendered)
             temporary_file.flush()
             os.fsync(temporary_file.fileno())
+        _validate_path_under_root(path.parent.parent, path.parent)
+        _validate_path_under_root(path.parent.parent, path)
         os.replace(temporary_name, path)
     except OSError as error:
         raise AiSkillStorageError('The skill could not be written.') from error
@@ -272,6 +346,8 @@ def write_skill(skill: AiSkill) -> AiSkill:
 def delete_skill(slug: str) -> None:
     """Delete only the exact SKILL.md file for a safe slug."""
     path = _skill_path(slug)
+    _validate_path_under_root(path.parent.parent, path.parent)
+    _validate_path_under_root(path.parent.parent, path)
     try:
         path.unlink()
     except FileNotFoundError as error:

@@ -103,16 +103,73 @@ class AiSkillStoreTests(TestCase):
     def test_write_and_load_round_trip(self):
         from .skill_store import load_skill, write_skill
 
-        stored = write_skill(self.skill())
+        stored = write_skill({
+            'name': 'Example skill',
+            'slug': 'example-skill',
+            'enabled': True,
+            'priority': 100,
+            'scope': 'scenario',
+            'keywords': ['example'],
+            'semantic_intent': 'Handle example requests.',
+            'action': 'prompt_constraint',
+            'body': 'Use the example response rules.',
+        })
 
         self.assertEqual(stored, self.skill())
         self.assertEqual(load_skill('example-skill'), self.skill())
 
     def test_invalid_slug_cannot_escape_the_skill_directory(self):
-        from .skill_store import AiSkillValidationError, load_skill
+        from .skill_store import AiSkillValidationError, load_skill, write_skill
 
         with self.assertRaises(AiSkillValidationError):
             load_skill('../outside')
+        with self.assertRaises(AiSkillValidationError):
+            write_skill({
+                'name': 'Unsafe',
+                'slug': '../outside',
+                'enabled': True,
+                'priority': 1,
+                'scope': 'scenario',
+                'keywords': ['unsafe'],
+                'semantic_intent': '',
+                'action': 'prompt_constraint',
+                'body': 'Do not write this.',
+            })
+
+    def test_seed_identity_skill_loads_with_an_exact_trimmed_body(self):
+        from .skill_store import load_skill
+
+        seed_path = (
+            Path(__file__).resolve().parent.parent
+            / 'ai_skills' / 'xiaoao-identity' / 'SKILL.md'
+        )
+        target_path = (
+            Path(self.skill_directory.name)
+            / 'xiaoao-identity' / 'SKILL.md'
+        )
+        target_path.parent.mkdir()
+        target_path.write_text(seed_path.read_text(encoding='utf-8'), encoding='utf-8')
+
+        self.assertEqual(
+            load_skill('xiaoao-identity').body,
+            '我的名字叫小奥，我的名字是连常乐给我起的，所以我是小奥智能体。',
+        )
+
+    def test_symbolic_link_skill_directory_is_refused_when_supported(self):
+        from .skill_store import AiSkillStorageError, load_skill, write_skill
+
+        outside = Path(self.skill_directory.name) / 'outside'
+        outside.mkdir()
+        link = Path(self.skill_directory.name) / 'linked-skill'
+        try:
+            os.symlink(outside, link, target_is_directory=True)
+        except (NotImplementedError, OSError):
+            self.skipTest('directory symbolic links are unavailable')
+
+        with self.assertRaises(AiSkillStorageError):
+            load_skill('linked-skill')
+        with self.assertRaises(AiSkillStorageError):
+            write_skill(self.skill(slug='linked-skill'))
 
     def test_atomic_write_failure_preserves_the_existing_skill_body(self):
         from .skill_store import AiSkillStorageError, load_skill, write_skill
