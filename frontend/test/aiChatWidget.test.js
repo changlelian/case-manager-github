@@ -28,6 +28,20 @@ test('renders an accessible, always-on-top global AI assistant launcher and pane
   assert.match(source, /@media \(max-width: 480px\)/)
 })
 
+test('gives the assistant a taller, compact reading layout without reducing body text size', () => {
+  const source = readFileSync(widgetPath, 'utf8')
+
+  assert.match(source, /height:\s*min\(720px, calc\(100vh - 48px\)\)/)
+  assert.match(source, /height:\s*min\(720px, calc\(100vh - 24px\)\)/)
+  const messageStyles = source.match(/\.chat-message\s*\{[\s\S]*?\n\}/)?.[0] || ''
+  const markdownBlockStyles = source.match(/\.chat-message-content :deep\(h1\),[\s\S]*?\n\}/)?.[0] || ''
+
+  assert.match(messageStyles, /padding:\s*8px 10px/)
+  assert.match(messageStyles, /font-size:\s*14px/)
+  assert.match(messageStyles, /line-height:\s*1\.5/)
+  assert.match(markdownBlockStyles, /margin:\s*0 0 5px/)
+})
+
 test('uses only the global assistant contract and presents query sources safely', () => {
   const source = readFileSync(widgetPath, 'utf8')
 

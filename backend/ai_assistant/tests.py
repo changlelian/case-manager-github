@@ -2793,6 +2793,25 @@ class AiAssistantServiceTests(TestCase):
         self.assertEqual(events[-1], ('complete', {}))
         self.assertIn(('chunk', {'text': '完整回答。'}), events)
 
+    def test_stream_ignores_empty_choices_usage_frame_before_done(self):
+        self.create_current_model()
+        response = self.streamed_provider_response([
+            'data: {"choices":[{"delta":{"content":"完整回答。"}}]}',
+            'data: {"choices":[],"usage":{"total_tokens":1}}',
+            'data: [DONE]',
+        ])
+        session = Mock()
+        session.post.return_value = response
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events()
+
+        self.assertEqual(events[-1], ('complete', {}))
+        self.assertIn(('chunk', {'text': '完整回答。'}), events)
+
     def test_stream_buffer_streams_ordinary_bracketed_text_without_waiting_for_done(self):
         buffer = assistant_service._SafeStreamingAnswerBuffer()
 

@@ -304,7 +304,7 @@ onUnmounted(() => {
   z-index: 3001;
   display: flex;
   width: 380px;
-  height: 520px;
+  height: min(720px, calc(100vh - 48px));
   flex-direction: column;
   overflow: hidden;
   border: 1px solid #ebeef5;
@@ -362,16 +362,16 @@ onUnmounted(() => {
   min-height: 0;
   flex: 1;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   overflow-y: auto;
-  padding: 16px;
+  padding: 12px;
   background: #f7f9fc;
 }
 
 .chat-focus {
   justify-content: space-between;
-  gap: 8px;
-  padding: 9px 12px;
+  gap: 6px;
+  padding: 7px 10px;
   border: 1px solid #d9ecff;
   border-radius: 8px;
   background: #ecf5ff;
@@ -398,14 +398,14 @@ onUnmounted(() => {
 }
 
 .chat-empty-state h3 {
-  margin: 4px 0 14px;
+  margin: 2px 0 10px;
   color: #183b68;
   font-size: 22px;
   line-height: 1.3;
 }
 
 .chat-empty-state p {
-  margin: 14px 0 0;
+  margin: 10px 0 0;
   color: #5f7188;
   font-size: 12px;
 }
@@ -413,11 +413,11 @@ onUnmounted(() => {
 .chat-quick-questions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
 .chat-quick-question {
-  padding: 7px 10px;
+  padding: 6px 9px;
   border: 1px solid #c9d8e9;
   border-radius: 999px;
   background: #fff;
@@ -439,10 +439,10 @@ onUnmounted(() => {
 .chat-message {
   width: fit-content;
   max-width: 82%;
-  padding: 9px 12px;
+  padding: 8px 10px;
   border-radius: 12px;
   font-size: 14px;
-  line-height: 1.55;
+  line-height: 1.5;
   white-space: pre-wrap;
 }
 
@@ -477,13 +477,13 @@ onUnmounted(() => {
 .chat-message-content :deep(blockquote),
 .chat-message-content :deep(pre),
 .chat-message-content :deep(table) {
-  margin: 0 0 8px;
+  margin: 0 0 5px;
 }
 
 .chat-message-content :deep(ul),
-.chat-message-content :deep(ol) { padding-left: 20px; }
+.chat-message-content :deep(ol) { padding-left: 18px; }
 .chat-message-content :deep(blockquote) {
-  padding-left: 10px;
+  padding-left: 8px;
   border-left: 3px solid #b6cbe2;
   color: #60758d;
 }
@@ -495,7 +495,7 @@ onUnmounted(() => {
 }
 .chat-message-content :deep(th),
 .chat-message-content :deep(td) {
-  padding: 5px 8px;
+  padding: 4px 6px;
   border: 1px solid #dbe4ee;
   white-space: nowrap;
 }
@@ -508,7 +508,7 @@ onUnmounted(() => {
 }
 .chat-message-content :deep(pre) {
   overflow-x: auto;
-  padding: 10px;
+  padding: 8px;
   border-radius: 6px;
   background: #172536;
   color: #e7eef7;
@@ -518,8 +518,8 @@ onUnmounted(() => {
 
 .chat-message-basis,
 .chat-message-sources {
-  margin-top: 9px;
-  padding-top: 8px;
+  margin-top: 6px;
+  padding-top: 6px;
   border-top: 1px solid #ebeef5;
   color: #606266;
   font-size: 12px;
@@ -532,20 +532,20 @@ onUnmounted(() => {
 }
 
 .chat-message-basis p {
-  margin: 3px 0 0;
+  margin: 2px 0 0;
 }
 
 .chat-source-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 6px;
+  gap: 4px;
+  margin-top: 4px;
 }
 
 .chat-source-card {
   max-width: 100%;
   overflow: hidden;
-  padding: 4px 8px;
+  padding: 3px 7px;
   border: 1px solid #d9ecff;
   border-radius: 6px;
   background: #ecf5ff;
@@ -581,8 +581,8 @@ onUnmounted(() => {
 
 .chat-composer {
   align-items: flex-end;
-  gap: 10px;
-  padding: 12px 16px;
+  gap: 8px;
+  padding: 10px 12px;
   border-top: 1px solid #ebeef5;
   background: #fff;
 }
@@ -631,7 +631,7 @@ onUnmounted(() => {
     right: 12px;
     bottom: 12px;
     width: calc(100vw - 24px);
-    height: min(520px, calc(100vh - 24px));
+    height: min(720px, calc(100vh - 24px));
   }
 }
 </style>
