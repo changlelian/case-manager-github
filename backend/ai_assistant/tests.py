@@ -56,6 +56,7 @@ from .assistant_service import (
     AiAssistantReadAccessDeniedError,
     AssistantFocusNotFoundError,
     _clear_plan_cache,
+    _direct_plan,
     answer_assistant_question,
     resolve_plan,
 )
@@ -2013,6 +2014,47 @@ class AiAssistantServiceTests(TestCase):
         plan, route = resolve_plan(self.member, config, '版本对应的用例数', None)
         self.assertEqual(route, 'direct')
         self.assertEqual(plan['calls'], [{'tool': 'version_case_counts', 'arguments': {}}])
+
+    def test_direct_plan_raw_contracts_cover_each_supported_category(self):
+        focus = {'kind': 'test_case', 'id': self.case.pk}
+        cases = (
+            (
+                '版本用例统计', None,
+                {'tool': 'version_case_counts', 'arguments': {}},
+            ),
+            (
+                '查看操作日志', None,
+                {'tool': 'operation_log_search', 'arguments': {}},
+            ),
+            (
+                '当前用例执行情况', focus,
+                {
+                    'tool': 'execution_summary',
+                    'arguments': {
+                        'test_case_id': self.case.pk,
+                        'group_by': 'status',
+                    },
+                },
+            ),
+        )
+
+        for question, case_focus, expected_call in cases:
+            with self.subTest(question=question):
+                self.assertEqual(
+                    _direct_plan(question, case_focus),
+                    {'calls': [expected_call]},
+                )
+
+    def test_direct_operation_log_plan_is_validated_before_execution(self):
+        config = self.create_current_model()
+
+        plan, route = resolve_plan(self.member, config, '查看操作日志', None)
+
+        self.assertEqual(route, 'direct')
+        self.assertEqual(plan['calls'], [{
+            'tool': 'operation_log_search',
+            'arguments': {'limit': 20},
+        }])
 
     def test_weekly_execution_question_keeps_planner_model_request(self):
         self.create_current_model()

@@ -288,7 +288,7 @@ def _direct_plan(normalized_question, normalized_focus):
         }
     if call is None:
         return None
-    return parse_plan(_json_message({'calls': [call]}))
+    return {'calls': [call]}
 
 
 def _plan_cache_key(user, config, normalized_question, normalized_focus):
@@ -334,7 +334,7 @@ def resolve_plan(user, config, normalized_question, normalized_focus):
     """Return a validated plan and its non-sensitive resolution route."""
     direct_plan = _direct_plan(normalized_question, normalized_focus)
     if direct_plan is not None:
-        return direct_plan, 'direct'
+        return parse_plan(_json_message(direct_plan)), 'direct'
 
     cache_key = _plan_cache_key(
         user, config, normalized_question, normalized_focus,
