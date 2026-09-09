@@ -104,6 +104,17 @@ def _sse_event(event, payload):
     ).encode('utf-8')
 
 
+def _encoded_sse_events(events):
+    """Encode events while ensuring response cancellation closes the service."""
+    try:
+        for event, payload in events:
+            yield _sse_event(event, payload)
+    finally:
+        close = getattr(events, 'close', None)
+        if callable(close):
+            close()
+
+
 class AiAssistantStreamView(APIView):
     permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone]
 
@@ -125,6 +136,6 @@ class AiAssistantStreamView(APIView):
                 status=exc.status_code,
             )
         return StreamingHttpResponse(
-            (_sse_event(event, payload) for event, payload in events),
+            _encoded_sse_events(events),
             content_type='text/event-stream; charset=utf-8',
         )

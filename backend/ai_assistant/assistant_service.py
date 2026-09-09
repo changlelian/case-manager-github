@@ -624,6 +624,7 @@ def _stream_model_messages(config, messages, session):
             yield content
             return
 
+        completed = False
         for line in response.iter_lines(decode_unicode=True):
             if isinstance(line, bytes):
                 line = line.decode('utf-8')
@@ -631,9 +632,12 @@ def _stream_model_messages(config, messages, session):
                 continue
             payload = line[5:].strip()
             if payload == '[DONE]':
+                completed = True
                 break
+            if not payload:
+                raise AiChatServiceError()
             try:
-                content = payload and json.loads(payload)['choices'][0]['delta'].get(
+                content = json.loads(payload)['choices'][0]['delta'].get(
                     'content'
                 )
             except (KeyError, IndexError, TypeError, ValueError) as exc:
@@ -644,6 +648,8 @@ def _stream_model_messages(config, messages, session):
                 raise AiChatServiceError()
             if content:
                 yield content
+        if not completed:
+            raise AiChatServiceError()
     except requests.Timeout as exc:
         raise AiProviderTimeoutError() from exc
     except (

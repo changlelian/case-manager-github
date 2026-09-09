@@ -2722,6 +2722,77 @@ class AiAssistantServiceTests(TestCase):
 
         self.assertIn(('chunk', {'text': '兼容 JSON 回答。'}), events)
 
+    def test_stream_truncated_after_a_delta_emits_safe_error_not_complete(self):
+        self.create_current_model()
+        response = self.streamed_provider_response([
+            'data: {"choices":[{"delta":{"content":"部分回答。"}}]}',
+        ])
+        session = Mock()
+        session.post.return_value = response
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events()
+
+        self.assertEqual(events[-1], ('error', {'code': 'ai_provider_error'}))
+        self.assertNotIn(('complete', {}), events)
+
+    def test_stream_malformed_sse_data_emits_safe_error_not_complete(self):
+        self.create_current_model()
+        response = self.streamed_provider_response([
+            'data: {"choices":[{"delta":{"content":"部分回答。"}}]}',
+            'data:',
+        ])
+        session = Mock()
+        session.post.return_value = response
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events()
+
+        self.assertEqual(events[-1], ('error', {'code': 'ai_provider_error'}))
+        self.assertNotIn(('complete', {}), events)
+
+    def test_stream_invalid_json_sse_data_emits_safe_error_not_complete(self):
+        self.create_current_model()
+        response = self.streamed_provider_response([
+            'data: {"choices":[{"delta":{"content":"部分回答。"}}]}',
+            'data: {not-json}',
+        ])
+        session = Mock()
+        session.post.return_value = response
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events()
+
+        self.assertEqual(events[-1], ('error', {'code': 'ai_provider_error'}))
+        self.assertNotIn(('complete', {}), events)
+
+    def test_stream_done_marker_allows_successful_completion(self):
+        self.create_current_model()
+        response = self.streamed_provider_response([
+            'data: {"choices":[{"delta":{"content":"完整回答。"}}]}',
+            'data: [DONE]',
+        ])
+        session = Mock()
+        session.post.return_value = response
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events()
+
+        self.assertEqual(events[-1], ('complete', {}))
+        self.assertIn(('chunk', {'text': '完整回答。'}), events)
+
     def test_stream_rejects_url_split_across_provider_chunks_without_leaking_prefix(self):
         self.create_current_model()
         response = self.streamed_provider_response([
@@ -2772,6 +2843,30 @@ class AiAssistantServiceTests(TestCase):
         ):
             self.assertEqual(next(events), ('status', {'phase': 'planning'}))
             events.close()
+
+        session.close.assert_called_once()
+
+    def test_stream_response_close_closes_retained_service_generator_session_once(self):
+        self.create_current_model()
+        client = APIClient()
+        client.force_authenticate(user=self.member)
+        session = Mock()
+        events = stream_assistant_question(self.member, '版本用例统计')
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ), patch(
+            'ai_assistant.views.stream_assistant_question',
+            return_value=events,
+        ):
+            response = client.post(
+                '/api/ai/assistant/stream/',
+                {'question': '版本用例统计'},
+                format='json',
+            )
+            next(iter(response.streaming_content))
+            response.close()
 
         session.close.assert_called_once()
 
