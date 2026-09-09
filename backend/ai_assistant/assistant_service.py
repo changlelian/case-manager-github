@@ -401,7 +401,13 @@ def resolve_plan(user, config, normalized_question, normalized_focus, session=No
         cached_plan = _cached_plan(cache_key)
         if cached_plan is not None:
             return cached_plan, 'planner_cache'
-        return resolve_plan(user, config, normalized_question, normalized_focus)
+        return resolve_plan(
+            user,
+            config,
+            normalized_question,
+            normalized_focus,
+            session=session,
+        )
 
     try:
         planner_payload = {

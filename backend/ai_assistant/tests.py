@@ -20,7 +20,7 @@ from orgs.models import Department
 from projects.models import Project, Version
 from system_settings.models import SystemSetting
 from testcases.models import TestCase as TestCaseModel, TestCaseLog
-from . import assistant_service, services
+from . import assistant_service, services, views
 from .assistant_access import (
     ACTIVITY_LOG_SAFE_FIELDS,
     AI_MODEL_SAFE_FIELDS,
@@ -1284,6 +1284,51 @@ class AiAssistantApiTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
         self.assertFalse(getattr(response, 'streaming', False))
         self.assertEqual(response.data['code'], 'ai_model_not_configured')
+
+    def test_stream_password_change_and_inaccessible_focus_are_safe_http_errors(self):
+        self.member.must_change_password = True
+        self.member.save(update_fields=['must_change_password'])
+        password_change = self.client.post(
+            self.stream_url,
+            {'question': 'PRECHECK_QUESTION_SECRET'},
+            format='json',
+        )
+
+        self.assertEqual(password_change.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(getattr(password_change, 'streaming', False))
+        self.assertNotIn('PRECHECK_QUESTION_SECRET', str(password_change.data))
+
+        self.member.must_change_password = False
+        self.member.save(update_fields=['must_change_password'])
+        hidden_owner = User.objects.create_user(
+            username='hidden-focus-owner',
+            password='Password123',
+            role=User.Roles.MANAGER,
+        )
+        hidden_project = Project.objects.create(
+            name='HIDDEN_FOCUS_CONTENT_SECRET',
+            owner=hidden_owner,
+        )
+        hidden_case = TestCaseModel.objects.create(
+            project=hidden_project,
+            title='HIDDEN_FOCUS_CONTENT_SECRET',
+            created_by=hidden_owner,
+            updated_by=hidden_owner,
+        )
+        inaccessible = self.client.post(
+            self.stream_url,
+            {
+                'question': 'PRECHECK_QUESTION_SECRET',
+                'focus': {'kind': 'test_case', 'id': hidden_case.pk},
+            },
+            format='json',
+        )
+
+        self.assertEqual(inaccessible.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertFalse(getattr(inaccessible, 'streaming', False))
+        rendered = str(inaccessible.data)
+        self.assertNotIn('PRECHECK_QUESTION_SECRET', rendered)
+        self.assertNotIn('HIDDEN_FOCUS_CONTENT_SECRET', rendered)
 
     def test_legacy_chat_path_is_not_exposed(self):
         response = self.client.post('/api/ai/chat/', {'question': '旧接口'}, format='json')
@@ -2729,3 +2774,82 @@ class AiAssistantServiceTests(TestCase):
             events.close()
 
         session.close.assert_called_once()
+
+    def test_stream_retry_after_single_flight_wake_keeps_the_same_session(self):
+        config = self.create_current_model()
+        waiter = assistant_service._PlanFlight()
+        waiter.ready.set()
+        owner = assistant_service._PlanFlight()
+        session = Mock()
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ), patch(
+            'ai_assistant.assistant_service._acquire_plan_flight',
+            side_effect=[(None, waiter, False), (None, owner, True)],
+        ), patch(
+            'ai_assistant.assistant_service._cached_plan',
+            return_value=None,
+        ), patch(
+            'ai_assistant.assistant_service._post_model_messages',
+            return_value=self.valid_version_plan(),
+        ) as planner, patch(
+            'ai_assistant.assistant_service._stream_model_messages',
+            return_value=iter(['安全回答。']),
+        ) as answer:
+            events = list(stream_assistant_question(self.member, '单飞重试问题',))
+
+        self.assertEqual(events[-1], ('complete', {}))
+        self.assertIs(planner.call_args.kwargs['session'], session)
+        self.assertIs(answer.call_args.args[2], session)
+
+    def test_successful_stream_frames_do_not_expose_provider_or_raw_context(self):
+        config = self.create_current_model()
+        self.case.title = 'FOCUS_CONTENT_SECRET'
+        self.case.save(update_fields=['title'])
+        planner = self.provider_response(self.valid_version_plan())
+        answer = self.streamed_provider_response([
+            'data: {"choices":[{"delta":{"content":"合法回答文本。"}}]}',
+            b'data: [DONE]',
+        ])
+        session = Mock()
+        session.post.side_effect = [planner, answer]
+        tool_result = {
+            'basis': '允许公开的统计口径。',
+            'records': [{'detail': 'RAW_TOOL_RECORD_SECRET'}],
+            'metrics': {'case_count': 1},
+            'sources': [{
+                'kind': 'version',
+                'id': 987654,
+                'label': '版本 #987654',
+            }],
+        }
+        question = 'QUESTION_SECRET_MUST_NOT_REACH_SSE'
+        focus = {'kind': 'test_case', 'id': self.case.pk}
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ), patch(
+            'ai_assistant.assistant_service.execute_tool',
+            return_value=tool_result,
+        ):
+            events = list(stream_assistant_question(self.member, question, focus=focus))
+
+        frames = b''.join(
+            views._sse_event(event, payload) for event, payload in events
+        ).decode('utf-8')
+        for forbidden in (
+            question,
+            str(self.case.pk),
+            'FOCUS_CONTENT_SECRET',
+            'RAW_TOOL_RECORD_SECRET',
+            config.endpoint,
+            config.model_name,
+            'assistant-provider-secret',
+        ):
+            self.assertNotIn(forbidden, frames)
+        self.assertIn('允许公开的统计口径。', frames)
+        self.assertIn('版本 #987654', frames)
+        self.assertIn('合法回答文本。', frames)
