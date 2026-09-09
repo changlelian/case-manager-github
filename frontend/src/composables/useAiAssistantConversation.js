@@ -45,9 +45,21 @@ const stageMessages = {
   answering: '正在生成回答…',
 }
 
+const progressDetailMessages = {
+  planning: ['正在分析问题关键点…', '正在确认查询范围…', '正在准备查询条件…'],
+  querying: ['正在读取相关数据…', '正在汇总查询结果…', '正在核对统计口径…'],
+  answering: ['正在整理回答结构…', '正在生成可读说明…', '正在补充数据依据…'],
+}
+
 const isAbortError = (error) => error?.name === 'AbortError'
 
-export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {}) => {
+export const useAiAssistantConversation = ({
+  ask,
+  askStream,
+  activeFocus,
+  setInterval: setIntervalImpl = setInterval,
+  clearInterval: clearIntervalImpl = clearInterval,
+} = {}) => {
   const sharedFocus = useAiAssistantFocus()
   const focusRef = activeFocus || sharedFocus.activeFocus
   const streamAsk = askStream || (ask
@@ -77,8 +89,11 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
   const lastErrorCode = ref('')
   const lastRequest = ref(null)
   const replyStage = ref('')
+  const replyProgressDetail = ref('')
   let requestVersion = 0
   let activeRequest = null
+  let replyProgressTimer = null
+  let replyProgressStage = ''
 
   const isCurrentRequest = (request) => request.version === requestVersion
     && sameFocus(request.focus, normalizeFocus(focusRef.value))
@@ -88,6 +103,29 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
     && !isReplying.value
     && isCurrentRequest(lastRequest.value),
   ))
+
+  const clearReplyProgress = () => {
+    if (replyProgressTimer !== null) {
+      clearIntervalImpl(replyProgressTimer)
+      replyProgressTimer = null
+    }
+    replyProgressStage = ''
+    replyProgressDetail.value = ''
+  }
+
+  const startReplyProgress = (stage) => {
+    const details = progressDetailMessages[stage]
+    if (!details || (replyProgressStage === stage && replyProgressTimer !== null)) return
+
+    clearReplyProgress()
+    replyProgressStage = stage
+    let detailIndex = 0
+    replyProgressDetail.value = details[detailIndex]
+    replyProgressTimer = setIntervalImpl(() => {
+      detailIndex = (detailIndex + 1) % details.length
+      replyProgressDetail.value = details[detailIndex]
+    }, 1200)
+  }
 
   const invalidateConversation = () => {
     if (activeRequest?.version === requestVersion) {
@@ -99,6 +137,7 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
     messages.value = []
     isReplying.value = false
     isWaitingForFirstAnswerChunk.value = false
+    clearReplyProgress()
     lastError.value = ''
     lastErrorCode.value = ''
     lastRequest.value = null
@@ -131,6 +170,7 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
 
     isReplying.value = true
     isWaitingForFirstAnswerChunk.value = true
+    startReplyProgress('planning')
     lastError.value = ''
     lastErrorCode.value = ''
 
@@ -164,6 +204,7 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
         onStatus: (stage) => {
           if (!isCurrentRequest(request)) return
           replyStage.value = stageMessages[stage] || ''
+          startReplyProgress(stage)
         },
         onMetadata: (nextMetadata) => {
           if (!isCurrentRequest(request)) return
@@ -194,6 +235,7 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
           assistantMessage.content += pendingAnswerPrefix
           pendingAnswerPrefix = ''
           isWaitingForFirstAnswerChunk.value = false
+          clearReplyProgress()
         },
       }, controller.signal)
 
@@ -232,6 +274,7 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
       if (isCurrentRequest(request)) {
         isReplying.value = false
         isWaitingForFirstAnswerChunk.value = false
+        clearReplyProgress()
         replyStage.value = ''
         if (activeRequest?.version === request.version) activeRequest = null
       }
@@ -272,6 +315,7 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
     lastError,
     lastErrorCode,
     replyStage,
+    replyProgressDetail,
     canRetry,
     openChat,
     closeChat,

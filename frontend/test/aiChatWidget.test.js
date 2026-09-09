@@ -86,6 +86,19 @@ test('shows a single-line streamed reply progress and follows streamed message u
   assert.match(source, /watch\(messages,[\s\S]*?if \(isOpen\.value\)\s*\{[\s\S]*?scrollMessagesToBottom\(\)[\s\S]*?\}[\s\S]*?\{ deep: true \}/)
 })
 
+test('shows the updating processing detail in one clipped line below the reply stage', () => {
+  const source = readFileSync(widgetPath, 'utf8')
+
+  assert.match(source, /const\s*\{[\s\S]*replyProgressDetail[\s\S]*\}\s*=\s*useAiAssistantConversation/)
+  assert.match(source, /<p v-if="replyProgressDetail" class="chat-progress-detail">/)
+  assert.match(source, /\{\{ replyProgressDetail \}\}/)
+  const detailStyles = source.match(/\.chat-progress-detail\s*\{[\s\S]*?\n\}/)?.[0] || ''
+
+  assert.match(detailStyles, /white-space:\s*nowrap/)
+  assert.match(detailStyles, /overflow:\s*hidden/)
+  assert.match(detailStyles, /text-overflow:\s*ellipsis/)
+})
+
 test('keeps Markdown table headers and bodies in one responsive table layout', () => {
   const source = readFileSync(widgetPath, 'utf8')
   const tableStyles = source.match(/\.chat-message-content :deep\(table\)\s*\{[\s\S]*?\n\}/)?.[0] || ''
