@@ -598,6 +598,47 @@ test('waits for the first non-empty answer chunk before creating an assistant me
   assert.equal(await pending, true)
 })
 
+test('rotates one safe progress detail until the first answer chunk arrives', async () => {
+  let handlers
+  let complete
+  let intervalHandler
+  let clearCalls = 0
+  const chat = useAiAssistantConversation({
+    activeFocus: ref(null),
+    setInterval: (nextHandler, delay) => {
+      assert.equal(delay, 1200)
+      intervalHandler = nextHandler
+      return 'progress-timer'
+    },
+    clearInterval: (timer) => {
+      assert.equal(timer, 'progress-timer')
+      clearCalls += 1
+    },
+    askStream: async (_payload, nextHandlers) => new Promise((resolve) => {
+      handlers = nextHandlers
+      complete = resolve
+    }),
+  })
+
+  chat.draft.value = '统计执行情况'
+  const pending = chat.sendMessage()
+  await nextTick()
+
+  assert.equal(chat.replyProgressDetail.value, '正在分析问题关键点…')
+  intervalHandler()
+  assert.equal(chat.replyProgressDetail.value, '正在确认查询范围…')
+
+  handlers.onStatus('querying')
+  assert.equal(chat.replyProgressDetail.value, '正在读取相关数据…')
+
+  handlers.onChunk('正文开始')
+  assert.equal(chat.replyProgressDetail.value, '')
+  assert.equal(clearCalls, 2)
+
+  complete()
+  assert.equal(await pending, true)
+})
+
 test('streamed safe failures and invalidated requests do not commit late chunks', async () => {
   let handlers
   let signal
