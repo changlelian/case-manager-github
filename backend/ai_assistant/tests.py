@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -68,6 +69,94 @@ from .assistant_tools import execute_tool
 from .models import AiModelConfig
 from .serializers import AiModelConfigSerializer
 from .services import _fernet, decrypt_api_key, encrypt_api_key, set_current_model
+
+
+class AiSkillStoreTests(TestCase):
+    def setUp(self):
+        self.skill_directory = TemporaryDirectory()
+        self.settings_override = override_settings(
+            AI_SKILL_DIRECTORY=self.skill_directory.name,
+        )
+        self.settings_override.enable()
+
+    def tearDown(self):
+        self.settings_override.disable()
+        self.skill_directory.cleanup()
+
+    def skill(self, **overrides):
+        from .skill_store import AiSkill
+
+        values = {
+            'name': 'Example skill',
+            'slug': 'example-skill',
+            'enabled': True,
+            'priority': 100,
+            'scope': 'scenario',
+            'keywords': ('example',),
+            'semantic_intent': 'Handle example requests.',
+            'action': 'prompt_constraint',
+            'body': 'Use the example response rules.',
+        }
+        values.update(overrides)
+        return AiSkill(**values)
+
+    def test_write_and_load_round_trip(self):
+        from .skill_store import load_skill, write_skill
+
+        stored = write_skill(self.skill())
+
+        self.assertEqual(stored, self.skill())
+        self.assertEqual(load_skill('example-skill'), self.skill())
+
+    def test_invalid_slug_cannot_escape_the_skill_directory(self):
+        from .skill_store import AiSkillValidationError, load_skill
+
+        with self.assertRaises(AiSkillValidationError):
+            load_skill('../outside')
+
+    def test_atomic_write_failure_preserves_the_existing_skill_body(self):
+        from .skill_store import AiSkillStorageError, load_skill, write_skill
+
+        write_skill(self.skill(body='Original body.'))
+        with patch('ai_assistant.skill_store.os.replace', side_effect=OSError('disk')):
+            with self.assertRaises(AiSkillStorageError):
+                write_skill(self.skill(body='Replacement body.'))
+
+        self.assertEqual(load_skill('example-skill').body, 'Original body.')
+        self.assertEqual(os.listdir(
+            os.path.join(self.skill_directory.name, 'example-skill'),
+        ), ['SKILL.md'])
+
+    def test_malformed_metadata_and_semantic_rules_are_rejected(self):
+        from .skill_store import AiSkillValidationError, load_skill
+
+        skill_path = Path(self.skill_directory.name) / 'broken' / 'SKILL.md'
+        skill_path.parent.mkdir()
+        skill_path.write_text('---\nname: Broken\n---\nBody', encoding='utf-8')
+
+        with self.assertRaises(AiSkillValidationError):
+            load_skill('broken')
+
+        with self.assertRaises(AiSkillValidationError):
+            self.skill(scope='global', action='fixed_reply')
+        with self.assertRaises(AiSkillValidationError):
+            self.skill(keywords=(), semantic_intent='')
+
+    def test_enabled_skills_load_in_priority_order(self):
+        from .skill_store import enabled_skills, list_skills, write_skill
+
+        write_skill(self.skill(slug='later', priority=100))
+        write_skill(self.skill(slug='first', priority=900))
+        write_skill(self.skill(slug='disabled', enabled=False, priority=1000))
+
+        self.assertEqual(
+            [skill.slug for skill in list_skills()],
+            ['disabled', 'first', 'later'],
+        )
+        self.assertEqual(
+            [skill.slug for skill in enabled_skills()],
+            ['first', 'later'],
+        )
 
 
 def retryable_lock_error():
