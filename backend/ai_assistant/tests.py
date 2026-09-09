@@ -154,7 +154,10 @@ class AiSkillStoreTests(TestCase):
 
         self.assertEqual(
             load_skill('xiaoao-identity').body,
-            '我的名字叫小奥，我的名字是连常乐给我起的，所以我是小奥智能体。',
+            (
+                '我的名字叫小奥，我的名字是连常乐给我起的，所以我是小奥智能体。\n'
+                'AI问答不输出任何和AI模型配置、千问模型、模型版本等 相关的描述。'
+            ),
         )
 
     def test_symbolic_link_or_reparse_skill_directory_is_refused(self):
@@ -2720,6 +2723,30 @@ class AiAssistantServiceTests(TestCase):
         }
         return response
 
+    def write_execution_scope_clarification_skill(self):
+        return self.write_skill(
+            name='执行库范围澄清',
+            slug='execution-scope-clarification',
+            priority=200,
+            scope='global',
+            action='prompt_constraint',
+            body=(
+                '当受控数据包含 execution_scope_options，说明测试用例或执行查询没有'
+                '明确执行库项目和版本范围。基于该受控数据思考并用 Markdown 表格列出'
+                '可选项，表格只包含“项目名称”和“版本名称”两列，每个版本单独一行。'
+                '不得编造项目或版本，不得查询宽泛的用例或执行明细，不得执行写入。表格后'
+                '提示：请明确需要查询执行库中的哪个项目、哪个版本号，我再为你查询测试用例。'
+            ),
+        )
+
+    def execution_scope_clarification_answer(self):
+        return (
+            '| 项目名称 | 版本名称 |\n'
+            '| --- | --- |\n'
+            '| Assistant private project | Assistant V1 |\n\n'
+            '请明确需要查询执行库中的哪个项目、哪个版本号，我再为你查询测试用例。'
+        )
+
     def valid_version_plan(self):
         return json.dumps({
             'calls': [{
@@ -2775,22 +2802,29 @@ class AiAssistantServiceTests(TestCase):
         )
         self.assertEqual(post.call_args.kwargs['timeout'], 19)
 
-    def test_unscoped_test_case_question_returns_execution_scope_options_and_exact_prompt(self):
+    def test_unscoped_test_case_question_uses_model_to_render_scope_table(self):
+        self.write_execution_scope_clarification_skill()
+        self.create_current_model()
+        expected_answer = self.execution_scope_clarification_answer()
         with patch(
             'ai_assistant.assistant_service.requests.post',
-            side_effect=AssertionError('scope clarification must not call the provider'),
-        ):
+            return_value=self.provider_response(expected_answer),
+        ) as post:
             result = answer_assistant_question(self.member, '测试用例执行情况怎么样？')
 
-        self.assertIn('项目 #', result['answer'])
-        self.assertIn('代码：ASSISTANT', result['answer'])
-        self.assertIn(f'版本 #{self.version.pk}（Assistant V1）', result['answer'])
-        self.assertTrue(result['answer'].endswith(
-            '请明确需要查询执行库中的哪个项目、哪个版本号，我再为你查询测试用例。',
-        ))
+        self.assertEqual(result['answer'], expected_answer)
         self.assertEqual(
             {(source['kind'], source['id']) for source in result['sources']},
             {('project', self.project.pk), ('version', self.version.pk)},
+        )
+        post.assert_called_once()
+        messages = post.call_args.kwargs['json']['messages']
+        self.assertIn('Markdown 表格', messages[0]['content'])
+        tool_results = json.loads(messages[1]['content'])['tool_results']
+        self.assertEqual(tool_results[0]['tool'], 'execution_scope_options')
+        self.assertEqual(
+            tool_results[0]['records'][0]['project']['name'],
+            self.project.name,
         )
 
     def test_scoped_test_case_question_keeps_the_normal_planner_path(self):
@@ -3598,16 +3632,18 @@ class AiAssistantServiceTests(TestCase):
             'arguments': {'limit': 20},
         }])
 
-    def test_weekly_execution_question_requires_an_execution_scope_without_provider_call(self):
+    def test_unscoped_weekly_execution_question_uses_the_scope_table_constraint(self):
+        self.write_execution_scope_clarification_skill()
+        self.create_current_model()
+        expected_answer = self.execution_scope_clarification_answer()
         with patch(
             'ai_assistant.assistant_service.requests.post',
-            side_effect=AssertionError('unscoped execution must not call the provider'),
-        ):
+            return_value=self.provider_response(expected_answer),
+        ) as post:
             result = answer_assistant_question(self.member, '本周执行情况')
 
-        self.assertTrue(result['answer'].endswith(
-            '请明确需要查询执行库中的哪个项目、哪个版本号，我再为你查询测试用例。',
-        ))
+        self.assertEqual(result['answer'], expected_answer)
+        post.assert_called_once()
 
     def test_cached_planner_plan_skips_second_planner_but_runs_tools_and_answers_twice(self):
         self.create_current_model()
@@ -4243,20 +4279,37 @@ class AiAssistantServiceTests(TestCase):
     def stream_events(self, question='版本用例统计', focus=None):
         return list(stream_assistant_question(self.member, question, focus=focus))
 
-    def test_streamed_unscoped_question_matches_the_normal_scope_clarification(self):
-        normal = answer_assistant_question(self.member, '测试用例执行情况怎么样？')
-        events = self.stream_events('测试用例执行情况怎么样？')
-
-        self.assertEqual(events, [
-            ('status', {'phase': 'querying'}),
-            ('status', {'phase': 'answering'}),
-            ('metadata', {
-                'basis': normal['basis'],
-                'sources': normal['sources'],
-            }),
-            ('chunk', {'text': normal['answer']}),
-            ('complete', {}),
+    def test_streamed_unscoped_question_uses_model_to_render_scope_table(self):
+        self.write_execution_scope_clarification_skill()
+        self.create_current_model()
+        expected_answer = self.execution_scope_clarification_answer()
+        response = self.streamed_provider_response([
+            f'data: {{"choices":[{{"delta":{{"content":{json.dumps(expected_answer)} }} }}]}}',
+            b'data: [DONE]',
         ])
+        session = Mock()
+        session.post.return_value = response
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events('测试用例执行情况怎么样？')
+
+        self.assertEqual(
+            [event for event, _ in events],
+            ['status', 'status', 'status', 'metadata', 'chunk', 'complete'],
+        )
+        self.assertEqual(events[0], ('status', {'phase': 'planning'}))
+        self.assertEqual(
+            ''.join(payload['text'] for event, payload in events if event == 'chunk'),
+            expected_answer,
+        )
+        self.assertEqual(session.post.call_count, 1)
+        self.assertIn(
+            'Markdown 表格',
+            session.post.call_args.kwargs['json']['messages'][0]['content'],
+        )
 
     def test_stream_identity_answer_does_not_use_provider_session(self):
         fixed_reply = (

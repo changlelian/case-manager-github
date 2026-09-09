@@ -48,9 +48,6 @@ _plan_inflight = {}
 
 
 CLARIFICATION_DETAIL = '请换一种更具体的问法，或缩小查询范围。'
-EXECUTION_SCOPE_CLARIFICATION_PROMPT = (
-    '请明确需要查询执行库中的哪个项目、哪个版本号，我再为你查询测试用例。'
-)
 ANSWER_URL_PATTERN = re.compile(
     r'(?:'
     r'\[[^\]\r\n]*\]\s*\([^\)\r\n]*\)'
@@ -461,38 +458,6 @@ def _needs_execution_scope_clarification(normalized_question, normalized_focus):
     return is_case_or_execution_question and not has_named_scope
 
 
-def _is_execution_scope_plan(plan):
-    return plan['calls'] == [{
-        'tool': 'execution_scope_options',
-        'arguments': {},
-    }]
-
-
-def _execution_scope_clarification_response(results):
-    basis, sources = _collect_metadata(results)
-    try:
-        records = results[0][1]['records']
-        lines = []
-        for record in records:
-            project = record['project']
-            versions = record['versions']
-            version_text = '、'.join(
-                f"版本 #{version['id']}（{version['name']}）"
-                for version in versions
-            )
-            lines.append(
-                f"- 项目 #{project['id']}（代码：{project['code']}，名称：{project['name']}）：{version_text}"
-            )
-    except (IndexError, KeyError, TypeError) as exc:
-        raise _clarification_error() from exc
-    heading = '当前可访问的执行库范围：' if lines else '当前没有可访问的执行库项目或版本。'
-    return {
-        'answer': '\n'.join((heading, *lines, '', EXECUTION_SCOPE_CLARIFICATION_PROMPT)),
-        'basis': basis,
-        'sources': sources,
-    }
-
-
 def _plan_cache_key(
     user,
     config,
@@ -784,16 +749,6 @@ def answer_assistant_question(user, question, focus=None):
             route = 'skill_fixed_reply'
             finished_at = time.perf_counter()
             return _fixed_reply_response(fixed_reply)
-
-        direct_plan = _direct_plan(normalized_question, normalized_focus)
-        if direct_plan is not None and _is_execution_scope_plan(direct_plan):
-            route = 'execution_scope_clarification'
-            plan = parse_plan(_json_message(direct_plan))
-            planned_at = time.perf_counter()
-            results = _execute_plan(user, plan)
-            tools_finished_at = time.perf_counter()
-            finished_at = tools_finished_at
-            return _execution_scope_clarification_response(results)
 
         config = _current_enabled_model()
         route = 'planner'
@@ -1200,46 +1155,6 @@ def stream_assistant_question(user, question, focus=None):
                 )
 
         return fixed_reply_events()
-
-    direct_plan = _direct_plan(normalized_question, normalized_focus)
-    if direct_plan is not None and _is_execution_scope_plan(direct_plan):
-        def execution_scope_events():
-            outcome = 'success'
-            plan = None
-            planned_at = None
-            tools_finished_at = None
-            try:
-                plan = parse_plan(_json_message(direct_plan))
-                planned_at = time.perf_counter()
-                yield 'status', {'phase': 'querying'}
-                response = _execution_scope_clarification_response(
-                    _execute_plan(user, plan),
-                )
-                tools_finished_at = time.perf_counter()
-                yield 'status', {'phase': 'answering'}
-                yield 'metadata', {
-                    'basis': response['basis'],
-                    'sources': response['sources'],
-                }
-                yield 'chunk', {'text': response['answer']}
-                yield 'complete', {}
-            except GeneratorExit:
-                outcome = 'cancelled'
-                raise
-            except Exception as exc:
-                outcome = _safe_outcome(exc)
-                yield 'error', {'code': outcome}
-            finally:
-                _log_stream_latency(
-                    'execution_scope_clarification',
-                    outcome,
-                    started_at,
-                    planned_at,
-                    tools_finished_at,
-                    plan,
-                )
-
-        return execution_scope_events()
 
     try:
         config = _current_enabled_model()
