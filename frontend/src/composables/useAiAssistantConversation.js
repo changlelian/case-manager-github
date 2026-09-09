@@ -137,17 +137,20 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
 
     const controller = new AbortController()
     activeRequest = { ...request, controller }
-    let assistantMessage = null
+    let assistantIndex = -1
     let metadata = { basis: '', sources: [] }
+    const getAssistantMessage = () => assistantIndex >= 0 ? messages.value[assistantIndex] : null
     const ensureAssistantMessage = () => {
+      let assistantMessage = getAssistantMessage()
       if (!assistantMessage && isCurrentRequest(request)) {
-        assistantMessage = {
+        messages.value.push({
           role: 'assistant',
           content: '',
           basis: metadata.basis,
           sources: metadata.sources,
-        }
-        messages.value.push(assistantMessage)
+        })
+        assistantIndex = messages.value.length - 1
+        assistantMessage = getAssistantMessage()
       }
       return assistantMessage
     }
@@ -165,6 +168,7 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
             basis: typeof nextMetadata?.basis === 'string' ? nextMetadata.basis.trim() : '',
             sources: normalizeSources(nextMetadata?.sources),
           }
+          const assistantMessage = getAssistantMessage()
           if (assistantMessage) {
             assistantMessage.basis = metadata.basis
             assistantMessage.sources = metadata.sources
@@ -176,7 +180,7 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
         },
       }, controller.signal)
 
-      const answer = assistantMessage?.content.trim() || ''
+      const answer = getAssistantMessage()?.content.trim() || ''
       if (!answer) {
         throw new Error('AI returned an empty answer')
       }
@@ -197,6 +201,7 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
         return false
       }
 
+      const assistantMessage = getAssistantMessage()
       if (assistantMessage && !assistantMessage.content.trim()) {
         messages.value = messages.value.filter((message) => message !== assistantMessage)
       }

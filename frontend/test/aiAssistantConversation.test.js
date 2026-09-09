@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 
 import { useAiAssistantConversation } from '../src/composables/useAiAssistantConversation.js'
 import { useAiAssistantFocus } from '../src/composables/useAiAssistantFocus.js'
@@ -527,6 +527,41 @@ test('streamed conversation appends chunks to one assistant message and resets i
       sources: [{ kind: 'execution', id: 42, label: '用例 #42 执行状态' }],
     },
   ])
+})
+
+test('streamed chunks update proxied assistant content before completion and notify deep observers', async () => {
+  let handlers
+  let complete
+  const chat = useAiAssistantConversation({
+    activeFocus: ref(null),
+    askStream: async (_payload, nextHandlers) => {
+      handlers = nextHandlers
+      await new Promise((resolve) => { complete = resolve })
+    },
+  })
+  const observedContents = []
+  const stop = watch(chat.messages, (messages) => {
+    observedContents.push(messages
+      .filter((message) => message.role === 'assistant')
+      .map((message) => message.content)
+      .join(''))
+  }, { deep: true, flush: 'sync' })
+  chat.draft.value = '请分段回答'
+  const pending = chat.sendMessage()
+
+  handlers.onStatus('answering')
+  handlers.onChunk('第一段')
+  await nextTick()
+  assert.equal(chat.messages.value.at(-1).content, '第一段')
+
+  handlers.onChunk('，第二段')
+  await nextTick()
+  assert.equal(chat.messages.value.at(-1).content, '第一段，第二段')
+  assert.deepEqual(observedContents.filter(Boolean), ['第一段', '第一段，第二段'])
+
+  complete()
+  assert.equal(await pending, true)
+  stop()
 })
 
 test('streamed safe failures and invalidated requests do not commit late chunks', async () => {
