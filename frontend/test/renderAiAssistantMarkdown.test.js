@@ -54,6 +54,38 @@ test('preserves safe link attributes after sanitization', () => {
   assert.match(html, /rel="noopener noreferrer"/);
 });
 
+test('uses the imported sanitizer without relying on globalThis.DOMPurify', () => {
+  const previous = globalThis.DOMPurify;
+  globalThis.DOMPurify = { sanitize() { throw new Error('global sanitizer used'); } };
+  try {
+    const window = new JSDOM('').window;
+    globalThis.window = window;
+    const html = renderAiAssistantMarkdown('**安全**');
+    assert.match(html, /<strong>安全<\/strong>/);
+  } finally {
+    delete globalThis.window;
+    if (previous === undefined) delete globalThis.DOMPurify;
+    else globalThis.DOMPurify = previous;
+  }
+});
+
+test('does not register hooks on an injected purifier', () => {
+  const window = new JSDOM('').window;
+  const purifier = createDOMPurify(window);
+  let hookCalls = 0;
+  const addHook = purifier.addHook;
+  purifier.addHook = () => { hookCalls += 1; };
+  try {
+    const first = createAiAssistantMarkdownRenderer({ sanitizer: purifier });
+    const second = createAiAssistantMarkdownRenderer({ sanitizer: purifier });
+    assert.equal(hookCalls, 0);
+    assert.match(first('[安全](https://example.com)'), /target="_blank"/);
+    assert.match(second('[安全](https://example.com)'), /rel="noopener noreferrer"/);
+  } finally {
+    purifier.addHook = addHook;
+  }
+});
+
 test('escapes source text when sanitizer throws', () => {
   const render = createAiAssistantMarkdownRenderer({ sanitizer: { sanitize() { throw new Error('boom'); } } });
   assert.equal(render('<b>原始内容</b>'), '&lt;b&gt;原始内容&lt;/b&gt;');
