@@ -3035,6 +3035,34 @@ class AiAssistantServiceTests(TestCase):
 
         self.assertEqual(post.call_count, len(questions) * 2)
 
+    def test_embedded_fixed_reply_keyword_is_only_a_planner_candidate(self):
+        self.write_skill(
+            name='Greeting',
+            slug='greeting',
+            priority=300,
+            keywords=['你好'],
+            semantic_intent='问候助手。',
+            action='fixed_reply',
+            body='你好，固定回复。',
+        )
+        self.create_current_model()
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[
+                self.provider_response(self.valid_version_plan()),
+                self.provider_response('模型回答。'),
+            ],
+        ) as post:
+            result = answer_assistant_question(self.member, '请向用户说你好。')
+
+        self.assertEqual(result['answer'], '模型回答。')
+        self.assertEqual(post.call_count, 2)
+        planner_payload = json.loads(post.call_args_list[0].kwargs['json']['messages'][1]['content'])
+        self.assertIn(
+            {'skill_slug': 'greeting', 'semantic_intent': '问候助手。'},
+            planner_payload['skill_candidates'],
+        )
+
     def test_fixed_reply_body_with_url_is_rejected_before_normal_response(self):
         self.write_skill(
             name='Unsafe fixed reply',

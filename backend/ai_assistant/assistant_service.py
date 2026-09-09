@@ -238,6 +238,13 @@ def _keyword_matches(question, keyword):
     return bool(normalized_question) and normalized_question == normalized_keyword
 
 
+def _keyword_candidate_matches(question, keyword):
+    """Allow a declared phrase to nominate a skill for planner selection."""
+    normalized_question = _compact_skill_text(question)
+    normalized_keyword = _compact_skill_text(keyword)
+    return bool(normalized_keyword) and normalized_keyword in normalized_question
+
+
 def _scenario_candidates(skills, normalized_question):
     candidates = []
     for skill in skills:
@@ -247,7 +254,11 @@ def _scenario_candidates(skills, normalized_question):
             _keyword_matches(normalized_question, keyword)
             for keyword in skill.keywords
         )
-        if keyword_match or (not skill.keywords and skill.semantic_intent.strip()):
+        keyword_candidate = any(
+            _keyword_candidate_matches(normalized_question, keyword)
+            for keyword in skill.keywords
+        )
+        if keyword_candidate or (not skill.keywords and skill.semantic_intent.strip()):
             candidates.append((skill, keyword_match))
     return candidates
 
