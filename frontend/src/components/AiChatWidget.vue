@@ -40,7 +40,12 @@
           class="chat-message"
           :class="`chat-message--${message.role}`"
         >
-          <div class="chat-message-content">{{ message.content }}</div>
+          <div
+            v-if="message.role === 'assistant'"
+            class="chat-message-content"
+            v-html="renderAiAssistantMarkdown(message.content)"
+          ></div>
+          <div v-else class="chat-message-content">{{ message.content }}</div>
           <div v-if="message.role === 'assistant' && message.basis" class="chat-message-basis">
             <span>统计口径</span>
             <p>{{ message.basis }}</p>
@@ -116,6 +121,7 @@ import { useRouter } from 'vue-router'
 import { ChatDotRound, Close, Minus, Promotion } from '@element-plus/icons-vue'
 import { askAiAssistant } from '@/api/aiAssistant'
 import { getSourceRoute } from '@/composables/aiAssistantSources'
+import { renderAiAssistantMarkdown } from '@/composables/renderAiAssistantMarkdown'
 import { useAiAssistantConversation } from '@/composables/useAiAssistantConversation'
 import { useAiAssistantFocus } from '@/composables/useAiAssistantFocus'
 

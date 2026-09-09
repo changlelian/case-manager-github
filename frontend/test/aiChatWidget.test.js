@@ -52,3 +52,12 @@ test('mounts exactly one shared widget inside the protected layout', () => {
   assert.match(source, /import AiChatWidget from '\.\/AiChatWidget\.vue'/)
   assert.equal(source.match(/<AiChatWidget\s*\/>/g).length, 1)
 })
+
+test('renders assistant content as markdown while keeping user content as text', () => {
+  const source = readFileSync(widgetPath, 'utf8')
+
+  assert.match(source, /import\s+\{?\s*renderAiAssistantMarkdown\s*\}?\s+from\s+'@\/composables\/renderAiAssistantMarkdown'/)
+  assert.match(source, /v-if="message\.role === 'assistant'"[\s\S]*v-html="renderAiAssistantMarkdown\(message\.content\)"/)
+  assert.match(source, /v-else[\s\S]*\{\{\s*message\.content\s*\}\}/)
+  assert.doesNotMatch(source, /v-html="message\.content"/)
+})
