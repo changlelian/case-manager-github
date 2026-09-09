@@ -39,7 +39,19 @@ test('gives the assistant a taller, compact reading layout without reducing body
   assert.match(messageStyles, /padding:\s*8px 10px/)
   assert.match(messageStyles, /font-size:\s*14px/)
   assert.match(messageStyles, /line-height:\s*1\.5/)
-  assert.match(markdownBlockStyles, /margin:\s*0 0 5px/)
+  assert.match(markdownBlockStyles, /margin:\s*0 0 4px/)
+})
+
+test('keeps assistant markdown lists compact without changing user-entered line breaks', () => {
+  const source = readFileSync(widgetPath, 'utf8')
+  const assistantContentStyles = source.match(/\.chat-message--assistant \.chat-message-content\s*\{[\s\S]*?\n\}/)?.[0] || ''
+  const userContentStyles = source.match(/\.chat-message-content\s*\{[\s\S]*?\n\}/)?.[0] || ''
+
+  assert.match(assistantContentStyles, /white-space:\s*normal/)
+  assert.match(userContentStyles, /white-space:\s*pre-wrap/)
+  assert.match(source, /\.chat-message-content :deep\(p\),[\s\S]*?margin:\s*0 0 3px/)
+  assert.match(source, /\.chat-message-content :deep\(li\)\s*\{[\s\S]*?margin:\s*0/)
+  assert.match(source, /\.chat-message-content :deep\(li \+ li\)\s*\{[\s\S]*?margin-top:\s*2px/)
 })
 
 test('uses only the global assistant contract and presents query sources safely', () => {
