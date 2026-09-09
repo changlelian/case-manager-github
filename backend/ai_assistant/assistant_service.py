@@ -14,7 +14,6 @@ import time
 from collections import OrderedDict
 from collections.abc import Mapping
 from copy import deepcopy
-from difflib import SequenceMatcher
 from threading import Event, RLock
 
 import requests
@@ -227,29 +226,16 @@ def _skill_signature(skills):
 
 
 def _compact_skill_text(value):
-    return ''.join(char for char in value if char.isalnum() or '\u4e00' <= char <= '\u9fff')
+    if not isinstance(value, str):
+        return ''
+    return ''.join(char for char in value.casefold() if char.isalnum())
 
 
 def _keyword_matches(question, keyword):
-    """Conservative whole-question matching for administrator supplied keywords."""
-    compact_question = _compact_skill_text(question)
-    compact_keyword = _compact_skill_text(keyword)
-    if not compact_question or not compact_keyword:
-        return False
-    if compact_question == compact_keyword:
-        return True
-    business_markers = (
-        '查询', '统计', '用例', '配置', '当前', '版本', '标题', '数量',
-        '包含', '列表', '项目', '执行', '数据',
-    )
-    if any(marker in compact_question for marker in business_markers):
-        return False
-    # A short conversational wording variant may insert particles or replace a
-    # single verb, but longer business questions never qualify as a fallback.
-    return (
-        len(compact_question) <= len(compact_keyword) + 4
-        and SequenceMatcher(None, compact_question, compact_keyword).ratio() >= 0.35
-    )
+    """Match only a normalized administrator-supplied keyword phrase."""
+    normalized_question = _compact_skill_text(question)
+    normalized_keyword = _compact_skill_text(keyword)
+    return bool(normalized_question) and normalized_question == normalized_keyword
 
 
 def _scenario_candidates(skills, normalized_question):
@@ -268,22 +254,33 @@ def _scenario_candidates(skills, normalized_question):
 
 def _fixed_reply_response(skill):
     return {
-        'answer': skill.body,
+        'answer': _validate_answer_content(skill.body),
         'basis': f'AI Skill：{skill.name}。未查询业务数据或模型配置。',
         'sources': [],
     }
 
 
 def _keyword_fixed_reply(candidates):
-    matched = [
-        skill for skill, keyword_match in candidates
-        if keyword_match and skill.action == 'fixed_reply'
-    ]
+    matched = [skill for skill, keyword_match in candidates if keyword_match]
     if not matched:
         return None
     highest_priority = max(skill.priority for skill in matched)
     winners = [skill for skill in matched if skill.priority == highest_priority]
-    return winners[0] if len(winners) == 1 else None
+    if len(winners) != 1 or winners[0].action != 'fixed_reply':
+        return None
+    return winners[0]
+
+
+def _direct_prompt_skill(candidates):
+    """Use an existing direct tool plan only for one clear keyword constraint."""
+    if not candidates or any(not keyword_match for _, keyword_match in candidates):
+        return None
+    matched = [skill for skill, _ in candidates]
+    highest_priority = max(skill.priority for skill in matched)
+    winners = [skill for skill in matched if skill.priority == highest_priority]
+    if len(winners) == 1 and winners[0].action == 'prompt_constraint':
+        return winners[0]
+    return None
 
 
 def _global_prompt_constraints(skills):
@@ -519,8 +516,16 @@ def resolve_plan(
 ):
     """Return a validated plan and its non-sensitive resolution route."""
     direct_plan = _direct_plan(normalized_question, normalized_focus)
-    if direct_plan is not None:
+    if direct_plan is not None and not candidates:
         return parse_plan(_json_message(direct_plan)), 'direct'
+    if direct_plan is not None:
+        direct_skill = _direct_prompt_skill(candidates)
+        if direct_skill is not None:
+            direct_plan['skill_slug'] = direct_skill.slug
+            return parse_plan(
+                _json_message(direct_plan),
+                candidate_slugs=[skill.slug for skill, _ in candidates],
+            ), 'direct'
 
     cache_key = _plan_cache_key(
         user,
@@ -1028,6 +1033,14 @@ class _SafeStreamingAnswerBuffer:
             self._emitted_backslashes = 0
 
 
+def _safe_streaming_fixed_reply(skill):
+    """Apply the normal answer policy and streaming URL checks to fixed text."""
+    answer = _fixed_reply_response(skill)['answer']
+    buffer = _SafeStreamingAnswerBuffer()
+    released = buffer.feed(answer)
+    return released + buffer.finalize()
+
+
 def _log_stream_latency(
     route, outcome, started_at, planned_at, tools_finished_at, plan,
 ):
@@ -1076,16 +1089,21 @@ def stream_assistant_question(user, question, focus=None):
         def fixed_reply_events():
             outcome = 'success'
             try:
+                fixed_response = _fixed_reply_response(fixed_reply)
+                safe_text = _safe_streaming_fixed_reply(fixed_reply)
                 yield 'status', {'phase': 'answering'}
                 yield 'metadata', {
-                    'basis': _fixed_reply_response(fixed_reply)['basis'],
+                    'basis': fixed_response['basis'],
                     'sources': [],
                 }
-                yield 'chunk', {'text': fixed_reply.body}
+                yield 'chunk', {'text': safe_text}
                 yield 'complete', {}
             except GeneratorExit:
                 outcome = 'cancelled'
                 raise
+            except Exception as exc:
+                outcome = _safe_outcome(exc)
+                yield 'error', {'code': outcome}
             finally:
                 _log_stream_latency(
                     'skill_fixed_reply', outcome, started_at, None, None, None,
@@ -1129,12 +1147,13 @@ def stream_assistant_question(user, question, focus=None):
             if selected_skill is not None and selected_skill.action == 'fixed_reply':
                 route = 'skill_fixed_reply'
                 fixed_response = _fixed_reply_response(selected_skill)
+                safe_text = _safe_streaming_fixed_reply(selected_skill)
                 yield 'status', {'phase': 'answering'}
                 yield 'metadata', {
                     'basis': fixed_response['basis'],
                     'sources': [],
                 }
-                yield 'chunk', {'text': fixed_response['answer']}
+                yield 'chunk', {'text': safe_text}
                 yield 'complete', {}
                 return
             yield 'status', {'phase': 'querying'}

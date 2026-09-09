@@ -2584,7 +2584,12 @@ class AiAssistantServiceTests(TestCase):
             name='小奥身份',
             slug='xiaoao-identity',
             priority=100,
-            keywords=['你是谁', '你叫什么名字', '谁给你起的名字', '你是什么模型'],
+            keywords=[
+                '你是谁', '你叫什么名字', '谁给你起的名字', '你是什么模型',
+                '你是什么大模型', '你用什么模型', '你底层是什么模型',
+                '小奥用的是什么模型', '谁给小奥命名', '你的名字是谁起的',
+                '小奥的名字是谁取的',
+            ],
             semantic_intent='仅用于回答助手自身名称、命名来源或身份的问题。',
             action='fixed_reply',
             body='我的名字叫小奥，我的名字是连常乐给我起的，所以我是小奥智能体。',
@@ -2935,6 +2940,128 @@ class AiAssistantServiceTests(TestCase):
             'SECOND_CONSTRAINT',
             post.call_args_list[3].kwargs['json']['messages'][0]['content'],
         )
+
+    def test_keyword_prompt_constraint_applies_to_a_direct_plan_final_answer(self):
+        self.write_skill(
+            name='Direct constraint',
+            slug='direct-constraint',
+            priority=300,
+            keywords=['版本用例统计'],
+            semantic_intent='版本统计需要指定格式。',
+            body='DIRECT_PLAN_CONSTRAINT',
+        )
+        self.create_current_model()
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            return_value=self.provider_response('已完成统计。'),
+        ) as post:
+            answer_assistant_question(self.member, '版本用例统计')
+
+        self.assertEqual(post.call_count, 1)
+        self.assertIn(
+            'DIRECT_PLAN_CONSTRAINT',
+            post.call_args.kwargs['json']['messages'][0]['content'],
+        )
+
+    def test_semantic_only_candidate_uses_planner_for_direct_plan_question(self):
+        self.write_skill(
+            name='Direct semantic constraint',
+            slug='direct-semantic-constraint',
+            priority=300,
+            semantic_intent='版本统计需要语义选择的格式。',
+            body='DIRECT_SEMANTIC_CONSTRAINT',
+        )
+        self.create_current_model()
+        selected_plan = json.dumps({
+            'calls': [{
+                'tool': 'version_case_counts',
+                'arguments': {'version_id': self.version.pk},
+            }],
+            'skill_slug': 'direct-semantic-constraint',
+        })
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[
+                self.provider_response(selected_plan),
+                self.provider_response('已完成统计。'),
+            ],
+        ) as post:
+            answer_assistant_question(self.member, '版本用例统计')
+
+        self.assertEqual(post.call_count, 2)
+        self.assertIn(
+            'DIRECT_SEMANTIC_CONSTRAINT',
+            post.call_args_list[1].kwargs['json']['messages'][0]['content'],
+        )
+
+    def test_higher_priority_prompt_skill_prevents_keyword_fixed_reply_bypass(self):
+        self.write_skill(
+            name='Identity formatting',
+            slug='identity-formatting',
+            priority=200,
+            keywords=['你是谁'],
+            semantic_intent='身份问题使用受控格式。',
+            body='IDENTITY_PROMPT_CONSTRAINT',
+        )
+        self.create_current_model()
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[
+                self.provider_response(self.valid_version_plan()),
+                self.provider_response('模型回答。'),
+            ],
+        ) as post:
+            result = answer_assistant_question(self.member, '你是谁')
+
+        self.assertEqual(result['answer'], '模型回答。')
+        self.assertEqual(post.call_count, 2)
+
+    def test_identity_keyword_matching_never_falls_back_for_business_questions(self):
+        self.create_current_model()
+        questions = ('你的模型是否启用', '测试结果是什么', '当前模型配置是什么？')
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[
+                self.provider_response(self.valid_version_plan()),
+                self.provider_response('模型回答。'),
+            ] * len(questions),
+        ) as post:
+            for question in questions:
+                with self.subTest(question=question):
+                    self.assertEqual(
+                        answer_assistant_question(self.member, question)['answer'],
+                        '模型回答。',
+                    )
+
+        self.assertEqual(post.call_count, len(questions) * 2)
+
+    def test_fixed_reply_body_with_url_is_rejected_before_normal_response(self):
+        self.write_skill(
+            name='Unsafe fixed reply',
+            slug='unsafe-fixed-reply',
+            priority=300,
+            keywords=['危险固定回复'],
+            semantic_intent='危险固定回复。',
+            action='fixed_reply',
+            body='请访问 https://example.invalid。',
+        )
+        with self.assertRaises(services.AiChatServiceError):
+            answer_assistant_question(self.member, '危险固定回复')
+
+    def test_stream_fixed_reply_body_with_url_is_rejected_without_chunk(self):
+        self.write_skill(
+            name='Unsafe fixed reply',
+            slug='unsafe-fixed-reply',
+            priority=300,
+            keywords=['危险固定回复'],
+            semantic_intent='危险固定回复。',
+            action='fixed_reply',
+            body='请访问 https://example.invalid。',
+        )
+
+        events = self.stream_events('危险固定回复')
+
+        self.assertEqual(events, [('error', {'code': 'ai_provider_error'})])
 
     def test_invalid_or_unknown_plan_returns_clarification_without_running_tools_or_answering(self):
         self.create_current_model()
