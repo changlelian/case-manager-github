@@ -19,6 +19,8 @@ const safeErrorCodes = new Set([
   'ai_query_needs_clarification',
 ])
 
+const normalizeUnauthorizedCode = (code) => code === 'token_not_valid_single_session' ? code : ''
+
 const toSafeError = (code) => ({ code: safeErrorCodes.has(code) ? code : '' })
 
 const isAbortError = (error) => error?.name === 'AbortError'
@@ -82,21 +84,25 @@ const parseEvent = (record, handlers) => {
   return eventName === 'complete'
 }
 
-export const createAiAssistantClient = (post) => ({ question, focus } = {}) => {
+export const createAiAssistantClient = (post) => ({ question, focus } = {}, options = {}) => {
   const payload = createPayload({ question, focus })
+  const config = options.signal ? { timeout: 125000, signal: options.signal } : { timeout: 125000 }
 
-  return post('ai/assistant/query/', payload, { timeout: 125000 })
+  return post('ai/assistant/query/', payload, config)
 }
 
-export const askAiAssistant = async (params) => {
+export const askAiAssistant = async (params, options) => {
   const { default: api } = await import('./index.js')
-  return createAiAssistantClient(api.post.bind(api))(params)
+  return createAiAssistantClient(api.post.bind(api))(params, options)
 }
 
 const fallbackToJson = async (params, handlers, signal, askJson) => {
   try {
-    const response = await askJson(params)
+    if (signal?.aborted) throw createAbortError()
+    const response = await askJson(params, { signal })
+    if (signal?.aborted) throw createAbortError()
     handlers.onMetadata?.({ basis: response?.basis, sources: response?.sources })
+    if (signal?.aborted) throw createAbortError()
     handlers.onChunk?.(typeof response?.answer === 'string' ? response.answer : '')
     return response
   } catch (error) {
@@ -104,7 +110,18 @@ const fallbackToJson = async (params, handlers, signal, askJson) => {
   }
 }
 
-export const askAiAssistantStream = async (params, handlers = {}, signal, askJson = askAiAssistant) => {
+const handleUnauthorizedFetchResponse = async (error) => {
+  const { handleUnauthorizedResponse } = await import('./index.js')
+  return handleUnauthorizedResponse(error)
+}
+
+export const askAiAssistantStream = async (
+  params,
+  handlers = {},
+  signal,
+  askJson = askAiAssistant,
+  handleUnauthorized = handleUnauthorizedFetchResponse,
+) => {
   const fetchRequest = globalThis.fetch
   if (typeof fetchRequest !== 'function' || typeof globalThis.ReadableStream === 'undefined') {
     return fallbackToJson(params, handlers, signal, askJson)
@@ -132,7 +149,14 @@ export const askAiAssistantStream = async (params, handlers = {}, signal, askJso
   }
 
   if (!response?.ok) {
-    throw toSafeError(await readSafeErrorCode(response || {}))
+    const code = await readSafeErrorCode(response || {})
+    if (response?.status === 401) {
+      await handleUnauthorized({
+        config: {},
+        response: { status: 401, data: { code: normalizeUnauthorizedCode(code) } },
+      })
+    }
+    throw toSafeError(code)
   }
 
   const contentType = response.headers?.get?.('content-type') || ''
@@ -143,6 +167,7 @@ export const askAiAssistantStream = async (params, handlers = {}, signal, askJso
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
+  let completed = false
 
   try {
     while (true) {
@@ -154,17 +179,27 @@ export const askAiAssistantStream = async (params, handlers = {}, signal, askJso
         const record = buffer.slice(0, separatorIndex)
         const separator = buffer.match(/\r?\n\r?\n/)[0]
         buffer = buffer.slice(separatorIndex + separator.length)
-        if (parseEvent(record, handlers)) return undefined
+        if (parseEvent(record, handlers)) {
+          completed = true
+          return undefined
+        }
         separatorIndex = buffer.search(/\r?\n\r?\n/)
       }
 
       if (done) break
     }
+
+    if (!completed) throw toSafeError('ai_provider_error')
   } catch (error) {
     if (isAbortError(error) || signal?.aborted) throw toSafeFailure(error, signal)
     if (error && Object.prototype.hasOwnProperty.call(error, 'code')) throw toSafeError(error.code)
     throw toSafeError('ai_provider_error')
+  } finally {
+    try {
+      await reader.cancel?.()
+    } catch {
+      // The request is already terminating; release the reader lock regardless.
+    }
+    reader.releaseLock?.()
   }
-
-  return undefined
 }

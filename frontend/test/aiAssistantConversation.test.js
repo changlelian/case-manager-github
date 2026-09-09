@@ -104,6 +104,23 @@ test('stream client whitelists payload and auth, parses split UTF-8 SSE frames',
   ])
 })
 
+test('AI assistant JSON client forwards an optional abort signal without changing its default config', async () => {
+  const calls = []
+  const controller = new AbortController()
+  const ask = createAiAssistantClient((...args) => {
+    calls.push(args)
+    return Promise.resolve({ answer: 'ok' })
+  })
+
+  await ask({ question: '可取消的 JSON 请求' }, { signal: controller.signal })
+
+  assert.deepEqual(calls, [[
+    'ai/assistant/query/',
+    { question: '可取消的 JSON 请求' },
+    { timeout: 125000, signal: controller.signal },
+  ]])
+})
+
 test('stream client falls back to JSON response when event streams are unavailable', async () => {
   const originalFetch = globalThis.fetch
   const originalLocalStorage = globalThis.localStorage
@@ -182,6 +199,251 @@ test('stream client preserves an identifiable abort when fetch uses a generic er
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test('stream client rejects a chunked stream that reaches EOF before complete', async () => {
+  const originalFetch = globalThis.fetch
+  const encoder = new TextEncoder()
+  let reads = 0
+  globalThis.fetch = async () => ({
+    ok: true,
+    headers: { get: () => 'text/event-stream' },
+    body: { getReader: () => ({
+      read: async () => reads++ === 0
+        ? { done: false, value: encoder.encode('event: chunk\ndata: {"text":"不完整回答"}\n\n') }
+        : { done: true },
+    }) },
+  })
+
+  try {
+    await assert.rejects(
+      askAiAssistantStream({ question: 'EOF 失败' }),
+      (error) => {
+        assert.deepEqual(error, { code: 'ai_provider_error' })
+        return true
+      },
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('stream client rejects a malformed complete event at EOF', async () => {
+  const originalFetch = globalThis.fetch
+  const encoder = new TextEncoder()
+  let reads = 0
+  globalThis.fetch = async () => ({
+    ok: true,
+    headers: { get: () => 'text/event-stream' },
+    body: { getReader: () => ({
+      read: async () => reads++ === 0
+        ? { done: false, value: encoder.encode('event: complete\ndata: {not-json}\n\n') }
+        : { done: true },
+    }) },
+  })
+
+  try {
+    await assert.rejects(
+      askAiAssistantStream({ question: '坏 complete' }),
+      (error) => {
+        assert.deepEqual(error, { code: 'ai_provider_error' })
+        return true
+      },
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('stream reader cancels and releases its lock for every terminal outcome', async () => {
+  const originalFetch = globalThis.fetch
+  const encoder = new TextEncoder()
+  const cases = [
+    { frame: 'event: complete\ndata: {}\n\n', handlers: {}, expected: undefined },
+    { frame: 'event: error\ndata: {"code":"ai_provider_timeout"}\n\n', handlers: {}, expected: { code: 'ai_provider_timeout' } },
+    { frame: 'event: chunk\ndata: {"text":"callback"}\n\n', handlers: { onChunk: () => { throw new Error('callback failure') } }, expected: { code: 'ai_provider_error' } },
+  ]
+
+  try {
+    for (const current of cases) {
+      let reads = 0
+      let cancelled = 0
+      let released = 0
+      globalThis.fetch = async () => ({
+        ok: true,
+        headers: { get: () => 'text/event-stream' },
+        body: { getReader: () => ({
+          read: async () => reads++ === 0
+            ? { done: false, value: encoder.encode(current.frame) }
+            : { done: true },
+          cancel: async () => { cancelled += 1 },
+          releaseLock: () => { released += 1 },
+        }) },
+      })
+
+      if (current.expected) {
+        await assert.rejects(askAiAssistantStream({ question: '清理' }, current.handlers), (error) => {
+          assert.deepEqual(error, current.expected)
+          return true
+        })
+      } else {
+        await askAiAssistantStream({ question: '清理' }, current.handlers)
+      }
+      assert.equal(cancelled, 1)
+      assert.equal(released, 1)
+    }
+
+    let cancelled = 0
+    let released = 0
+    const controller = new AbortController()
+    globalThis.fetch = async (_url, { signal }) => ({
+      ok: true,
+      headers: { get: () => 'text/event-stream' },
+      body: { getReader: () => ({
+        read: () => new Promise((resolve, reject) => {
+          if (signal.aborted) {
+            reject(new TypeError('interrupted'))
+            return
+          }
+          signal.addEventListener('abort', () => reject(new TypeError('interrupted')))
+        }),
+        cancel: async () => { cancelled += 1 },
+        releaseLock: () => { released += 1 },
+      }) },
+    })
+    const pending = askAiAssistantStream({ question: '取消清理' }, {}, controller.signal)
+    controller.abort()
+    await assert.rejects(pending, (error) => error?.name === 'AbortError')
+    assert.equal(cancelled, 1)
+    assert.equal(released, 1)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('JSON fallback receives and honors an abort signal before invoking callbacks', async () => {
+  const originalFetch = globalThis.fetch
+  const controller = new AbortController()
+  let requestSignal
+  let resolveRequest
+  let requestStarted
+  const started = new Promise((resolve) => { requestStarted = resolve })
+  const events = []
+  globalThis.fetch = async () => ({ ok: true, headers: { get: () => 'application/json' } })
+
+  try {
+    const pending = askAiAssistantStream(
+      { question: '中止回退' },
+      { onMetadata: () => events.push('metadata'), onChunk: () => events.push('chunk') },
+      controller.signal,
+      (_payload, options) => new Promise((resolve) => {
+        requestSignal = options?.signal
+        resolveRequest = resolve
+        requestStarted()
+      }),
+    )
+    await started
+    controller.abort()
+    resolveRequest({ answer: '不应显示', basis: '', sources: [] })
+
+    await assert.rejects(pending, (error) => error?.name === 'AbortError')
+    assert.equal(requestSignal, controller.signal)
+    assert.equal(requestSignal.aborted, true)
+    assert.deepEqual(events, [])
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('legacy JSON requests receive abort signals and ignore close, minimize, and focus late answers', async () => {
+  for (const action of ['close', 'minimize', 'focus']) {
+    const activeFocus = ref({ kind: 'test_case', id: 42 })
+    let resolveRequest
+    let requestSignal
+    let requestStarted
+    const started = new Promise((resolve) => { requestStarted = resolve })
+    const chat = useAiAssistantConversation({
+      activeFocus,
+      ask: (_payload, options) => new Promise((resolve) => {
+        requestSignal = options?.signal
+        resolveRequest = resolve
+        requestStarted()
+      }),
+    })
+    chat.openChat()
+    chat.draft.value = `${action} 回退请求`
+    const pending = chat.sendMessage()
+    await started
+
+    if (action === 'close') chat.closeChat()
+    if (action === 'minimize') chat.minimizeChat()
+    if (action === 'focus') activeFocus.value = { kind: 'test_case', id: 99 }
+    resolveRequest({ answer: '迟到的 JSON 回答', basis: '', sources: [] })
+
+    assert.equal(requestSignal.aborted, true, action)
+    assert.equal(await pending, false, action)
+    assert.deepEqual(chat.messages.value, [], action)
+    assert.equal(chat.lastError.value, '', action)
+  }
+})
+
+test('stream HTTP 401 delegates only a normalized status and code to the centralized handler', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async () => ({
+    ok: false,
+    status: 401,
+    headers: { get: () => 'application/json' },
+    json: async () => ({ code: 'token_not_valid_single_session', detail: 'SECRET' }),
+  })
+
+  try {
+    await assert.rejects(
+      askAiAssistantStream(
+        { question: '未授权' },
+        {},
+        undefined,
+        undefined,
+        (error) => calls.push(error),
+      ),
+      (error) => {
+        assert.deepEqual(error, { code: '' })
+        return true
+      },
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+
+  assert.deepEqual(calls, [{
+    config: {},
+    response: { status: 401, data: { code: 'token_not_valid_single_session' } },
+  }])
+})
+
+test('stream HTTP 401 drops unknown server codes before centralized handling', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async () => ({
+    ok: false,
+    status: 401,
+    headers: { get: () => 'application/json' },
+    json: async () => ({ code: 'provider-secret-code', detail: 'SECRET' }),
+  })
+
+  try {
+    await assert.rejects(
+      askAiAssistantStream({ question: '未授权未知码' }, {}, undefined, undefined, (error) => calls.push(error)),
+      (error) => {
+        assert.deepEqual(error, { code: '' })
+        return true
+      },
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+
+  assert.deepEqual(calls, [{ config: {}, response: { status: 401, data: { code: '' } } }])
 })
 
 test('phase SSE statuses drive all Chinese reply stages through the default conversation client', async () => {
@@ -607,7 +869,7 @@ test('maps only known source records to permission-safe application routes', () 
 test('AI assistant client uses only the global endpoint and whitelisted request fields', async () => {
   const source = await readFile(apiPath, 'utf8')
 
-  assert.match(source, /return post\(\s*['"]ai\/assistant\/query\/['"]\s*,\s*payload\s*,\s*\{\s*timeout:\s*125000\s*}\s*\)/)
+  assert.match(source, /return post\(\s*['"]ai\/assistant\/query\/['"]\s*,\s*payload\s*,\s*config\s*\)/)
   assert.match(source, /const normalizeFocus = \(focus\) =>/)
   assert.match(source, /return normalizedFocus \? \{ question, focus: normalizedFocus \} : \{ question \}/)
   assert.doesNotMatch(source, /test_case_id|context_fields|page_text|pageText|document\.body|innerText/)

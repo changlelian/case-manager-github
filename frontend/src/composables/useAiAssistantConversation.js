@@ -51,9 +51,19 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
   const sharedFocus = useAiAssistantFocus()
   const focusRef = activeFocus || sharedFocus.activeFocus
   const streamAsk = askStream || (ask
-    ? async (payload, handlers) => {
-      const response = await ask(payload)
+    ? async (payload, handlers, signal) => {
+      const response = await ask(payload, { signal })
+      if (signal?.aborted) {
+        const error = new Error('The request was aborted')
+        error.name = 'AbortError'
+        throw error
+      }
       handlers.onMetadata?.({ basis: response?.basis, sources: response?.sources })
+      if (signal?.aborted) {
+        const error = new Error('The request was aborted')
+        error.name = 'AbortError'
+        throw error
+      }
       handlers.onChunk?.(typeof response?.answer === 'string' ? response.answer : '')
       return response
     }
