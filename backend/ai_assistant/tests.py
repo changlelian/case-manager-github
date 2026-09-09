@@ -4,7 +4,7 @@ import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -13,6 +13,7 @@ from cryptography.fernet import Fernet
 from django.core.exceptions import ImproperlyConfigured
 from django.db import IntegrityError, OperationalError, transaction
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework import serializers, status
 from rest_framework.test import APIClient
 
@@ -1472,10 +1473,26 @@ class AiSkillApiTests(TestCase):
         )
         self.assertEqual(AiSkillAudit.objects.get(slug='example-skill').updated_by, self.admin)
 
+        sibling_response = self.admin_client.post(
+            self.list_url,
+            self.payload(
+                slug='sibling-skill',
+                name='Sibling skill',
+                body='Sibling skill body.',
+            ),
+            format='json',
+        )
+        self.assertEqual(sibling_response.status_code, status.HTTP_201_CREATED)
+        root_file = Path(self.skill_directory.name) / 'README.txt'
+        root_file.write_text('Keep this file.', encoding='utf-8')
+
         delete_response = self.admin_client.delete(self.detail_url())
         self.assertEqual(delete_response.status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse((Path(self.skill_directory.name) / 'example-skill').exists())
         self.assertFalse(AiSkillAudit.objects.filter(slug='example-skill').exists())
+        self.assertEqual(load_skill('sibling-skill').body, 'Sibling skill body.')
+        self.assertTrue(AiSkillAudit.objects.filter(slug='sibling-skill').exists())
+        self.assertEqual(root_file.read_text(encoding='utf-8'), 'Keep this file.')
 
     def test_non_admin_is_forbidden_for_every_skill_verb(self):
         from .skill_store import write_skill
@@ -1497,13 +1514,79 @@ class AiSkillApiTests(TestCase):
     def test_invalid_and_unexpected_skill_fields_return_safe_bad_request(self):
         response = self.admin_client.post(
             self.list_url,
-            self.payload(slug='../escape', extra_field='not allowed'),
+            self.payload(slug='../escape'),
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('Skill slug is invalid.', str(response.data))
+        self.assertNotIn(self.skill_directory.name, str(response.data))
+
+        response = self.admin_client.post(
+            self.list_url,
+            self.payload(extra_field='not allowed'),
             format='json',
         )
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertNotIn(self.skill_directory.name, str(response.data))
         self.assertNotIn('extra_field', str(response.data))
+
+    def test_patch_rejects_preexisting_skill_that_exceeds_api_content_limits(self):
+        from .skill_store import write_skill
+
+        overlimit_payloads = (
+            self.payload(slug='long-body', body='x' * 12001),
+            self.payload(slug='many-keywords', keywords=[f'keyword-{i}' for i in range(21)]),
+            self.payload(slug='long-keyword', keywords=['x' * 81]),
+        )
+        for skill_payload in overlimit_payloads:
+            with self.subTest(slug=skill_payload['slug']):
+                write_skill(skill_payload)
+                skill_path = (
+                    Path(self.skill_directory.name)
+                    / skill_payload['slug']
+                    / 'SKILL.md'
+                )
+                original_content = skill_path.read_text(encoding='utf-8')
+
+                response = self.admin_client.patch(
+                    self.detail_url(skill_payload['slug']),
+                    {'name': 'Renamed skill'},
+                    format='json',
+                )
+
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertEqual(skill_path.read_text(encoding='utf-8'), original_content)
+
+    def test_patch_updates_audit_timestamp_and_user(self):
+        self.admin_client.post(self.list_url, self.payload(), format='json')
+        second_admin = User.objects.create_user(
+            username='ai-skill-second-admin',
+            password='Password123',
+            role=User.Roles.ADMIN,
+        )
+        second_admin.must_change_password = False
+        second_admin.save(update_fields=['must_change_password'])
+
+        from .models import AiSkillAudit
+
+        prior_timestamp = timezone.now() - timedelta(days=1)
+        AiSkillAudit.objects.filter(slug='example-skill').update(
+            updated_at=prior_timestamp,
+        )
+        self.admin_client.force_authenticate(user=second_admin)
+
+        response = self.admin_client.patch(
+            self.detail_url(),
+            {'body': 'Updated by a second administrator.'},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        audit = AiSkillAudit.objects.get(slug='example-skill')
+        self.assertEqual(audit.updated_by, second_admin)
+        self.assertGreater(audit.updated_at, prior_timestamp)
 
     def test_duplicate_slug_returns_a_safe_bad_request_without_overwriting_file(self):
         self.admin_client.post(self.list_url, self.payload(), format='json')

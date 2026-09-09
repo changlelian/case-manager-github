@@ -131,6 +131,15 @@ class AiSkillWriteSerializer(serializers.Serializer):
     action = serializers.CharField()
     body = serializers.CharField(max_length=12000)
 
+    @staticmethod
+    def _validate_api_limits(skill):
+        if len(skill.body) > 12000:
+            raise serializers.ValidationError('Skill body is too long.')
+        if len(skill.keywords) > 20 or any(
+            len(keyword) > 80 for keyword in skill.keywords
+        ):
+            raise serializers.ValidationError('Skill keywords are invalid.')
+
     def validate(self, attrs):
         unexpected_fields = set(self.initial_data) - set(self.fields)
         if unexpected_fields:
@@ -154,4 +163,5 @@ class AiSkillWriteSerializer(serializers.Serializer):
             self.skill = AiSkill(**values)
         except AiSkillValidationError as error:
             raise serializers.ValidationError(str(error)) from error
+        self._validate_api_limits(self.skill)
         return attrs
