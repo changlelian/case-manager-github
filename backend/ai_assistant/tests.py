@@ -55,7 +55,9 @@ from .assistant_service import (
     AiAssistantClarificationError,
     AiAssistantReadAccessDeniedError,
     AssistantFocusNotFoundError,
+    _clear_plan_cache,
     answer_assistant_question,
+    resolve_plan,
 )
 from .assistant_tools import execute_tool
 from .models import AiModelConfig
@@ -1751,6 +1753,7 @@ class AiAssistantServiceTests(TestCase):
     """The global assistant never sends unbounded business data to a provider."""
 
     def setUp(self):
+        _clear_plan_cache()
         self.owner = User.objects.create_user(
             username='assistant-owner',
             password='Password123',
@@ -1914,6 +1917,7 @@ class AiAssistantServiceTests(TestCase):
             RuntimeError('unexpected tool failure'),
         ):
             with self.subTest(tool_error=tool_error):
+                _clear_plan_cache()
                 with patch(
                     'ai_assistant.assistant_service.requests.post',
                     return_value=planner,
@@ -1961,66 +1965,126 @@ class AiAssistantServiceTests(TestCase):
         self.assertNotIn('title', planner_payload['focus'])
         self.assertNotIn('steps', planner_payload['focus'])
 
-    def test_focused_plan_can_query_only_the_current_dev_case(self):
+    def test_exact_direct_focused_question_uses_one_answer_request_and_expected_tool(self):
         self.create_current_model()
-        planner = self.provider_response(json.dumps({
-            'calls': [
-                {
-                    'tool': 'search_test_cases',
-                    'arguments': {'test_case_id': self.case.pk},
-                },
-                {
-                    'tool': 'execution_summary',
-                    'arguments': {'test_case_id': self.case.pk},
-                },
-            ],
-        }))
         answer = self.provider_response('当前用例执行状态为失败。')
 
         with patch(
             'ai_assistant.assistant_service.requests.post',
-            side_effect=[planner, answer],
+            return_value=answer,
         ) as post:
             result = answer_assistant_question(
                 self.member,
-                '当前这个用例的执行状态是什么？',
+                '当前这个用例的执行状态',
                 focus={'kind': 'test_case', 'id': self.case.pk},
             )
 
-        self.assertEqual(result['sources'], [
-            {
-                'kind': 'test_case',
-                'id': self.case.pk,
-                'label': f'测试用例 #{self.case.pk}',
-            },
-            {
-                'kind': 'execution',
-                'id': self.case.pk,
-                'label': f'测试执行 #{self.case.pk}',
-            },
-        ])
-        planner_body = post.call_args_list[0].kwargs['json']
-        planner_payload = json.loads(planner_body['messages'][1]['content'])
-        described_tools = {
-            tool['tool']: tool['arguments'] for tool in planner_payload['tools']
-        }
-        self.assertIn('test_case_id', described_tools['search_test_cases'])
-        self.assertIn('test_case_id', described_tools['execution_summary'])
-        self.assertIn('当前/这个用例', planner_body['messages'][0]['content'])
-
-        answer_payload = json.loads(
-            post.call_args_list[1].kwargs['json']['messages'][1]['content']
-        )
+        self.assertEqual(result['sources'], [{
+            'kind': 'execution',
+            'id': self.case.pk,
+            'label': f'测试执行 #{self.case.pk}',
+        }])
+        self.assertEqual(post.call_count, 1)
+        answer_payload = json.loads(post.call_args.kwargs['json']['messages'][1]['content'])
         tool_results = answer_payload['tool_results']
-        self.assertEqual(tool_results[0]['metrics'], {'total': 1, 'returned': 1})
-        self.assertEqual(
-            [record['id'] for record in tool_results[0]['records']],
-            [self.case.pk],
-        )
-        self.assertEqual(tool_results[1]['metrics']['total'], 1)
-        self.assertEqual(tool_results[1]['metrics']['status_counts'], {
+        self.assertEqual(len(tool_results), 1)
+        self.assertEqual(tool_results[0]['tool'], 'execution_summary')
+        self.assertEqual(tool_results[0]['metrics']['total'], 1)
+        self.assertEqual(tool_results[0]['metrics']['status_counts'], {
             'pass': 0, 'fail': 1, 'na': 0, 'pending': 0,
         })
+
+    def test_exact_version_question_uses_direct_plan_and_one_provider_request(self):
+        config = self.create_current_model()
+        answer = self.provider_response('已统计版本用例。')
+        tool_result = {
+            'basis': '固定统计口径。', 'records': [],
+            'metrics': {'case_count': 0}, 'sources': [],
+        }
+
+        with patch('ai_assistant.assistant_service.requests.post', return_value=answer) as post, patch(
+            'ai_assistant.assistant_service.execute_tool', return_value=tool_result,
+        ) as execute:
+            result = answer_assistant_question(self.member, '版本用例统计')
+
+        self.assertEqual(result['answer'], '已统计版本用例。')
+        self.assertEqual(post.call_count, 1)
+        execute.assert_called_once_with(self.member, 'version_case_counts', {})
+        plan, route = resolve_plan(self.member, config, '版本对应的用例数', None)
+        self.assertEqual(route, 'direct')
+        self.assertEqual(plan['calls'], [{'tool': 'version_case_counts', 'arguments': {}}])
+
+    def test_weekly_execution_question_keeps_planner_model_request(self):
+        self.create_current_model()
+        planner = self.provider_response(self.valid_version_plan())
+        answer = self.provider_response('已完成查询。')
+
+        with patch('ai_assistant.assistant_service.requests.post', side_effect=[planner, answer]) as post:
+            answer_assistant_question(self.member, '本周执行情况')
+
+        self.assertEqual(post.call_count, 2)
+
+    def test_cached_planner_plan_skips_second_planner_but_runs_tools_and_answers_twice(self):
+        self.create_current_model()
+        planner = self.provider_response(self.valid_version_plan())
+        answer = self.provider_response('已完成查询。')
+        tool_result = {
+            'basis': '固定统计口径。', 'records': [],
+            'metrics': {'case_count': 0}, 'sources': [],
+        }
+
+        with patch('ai_assistant.assistant_service.requests.post', side_effect=[planner, answer, answer]) as post, patch(
+            'ai_assistant.assistant_service.execute_tool', return_value=tool_result,
+        ) as execute:
+            answer_assistant_question(self.member, '缓存规划测试')
+            answer_assistant_question(self.member, '缓存规划测试')
+
+        self.assertEqual(post.call_count, 3)
+        self.assertEqual(execute.call_count, 2)
+
+    def test_planner_cache_key_changes_for_user_focus_and_model_update(self):
+        config = self.create_current_model()
+        planner = self.provider_response(self.valid_version_plan())
+        with patch('ai_assistant.assistant_service._post_model_messages', return_value=self.valid_version_plan()) as post:
+            _, first_route = resolve_plan(self.member, config, '缓存失效测试', None)
+            _, second_route = resolve_plan(self.member, config, '缓存失效测试', None)
+            _, user_route = resolve_plan(self.owner, config, '缓存失效测试', None)
+            _, focus_route = resolve_plan(
+                self.member, config, '缓存失效测试', {'kind': 'test_case', 'id': self.case.pk},
+            )
+            config.name = 'Assistant model updated'
+            config.save()
+            _, update_route = resolve_plan(self.member, config, '缓存失效测试', None)
+
+        self.assertEqual(
+            (first_route, second_route, user_route, focus_route, update_route),
+            ('planner', 'planner_cache', 'planner', 'planner', 'planner'),
+        )
+        self.assertEqual(post.call_count, 4)
+
+    def test_latency_log_contains_measurements_without_question_or_sensitive_values(self):
+        self.create_current_model()
+        planner = self.provider_response(self.valid_version_plan())
+        answer = self.provider_response('已完成查询。')
+        question = '问题不得出现在日志中 SECRET-LIKE-VALUE'
+
+        with patch('ai_assistant.assistant_service.requests.post', side_effect=[planner, answer]), patch(
+            'ai_assistant.assistant_service.time.perf_counter', side_effect=[1.0, 1.1, 1.3, 1.6],
+        ), patch('ai_assistant.assistant_service.logger.info') as info:
+            answer_assistant_question(self.member, question)
+
+        info.assert_called_once()
+        logged = ' '.join(str(item) for item in info.call_args.args)
+        self.assertIn('planner_ms=%d', logged)
+        self.assertIn('tools_ms=%d', logged)
+        self.assertIn('answer_ms=%d', logged)
+        self.assertIn('total_ms=%d', logged)
+        self.assertNotIn(question, logged)
+        self.assertNotIn('SECRET-LIKE-VALUE', logged)
+        self.assertEqual(
+            info.call_args.args[1:],
+            ('planner', 100, 200, 300, 600, 1),
+        )
 
     def test_model_errors_are_safe_and_do_not_leak_provider_configuration(self):
         with self.assertRaises(services.AiModelNotConfiguredError) as missing:
@@ -2114,6 +2178,7 @@ class AiAssistantServiceTests(TestCase):
 
         for model_answer in url_answers:
             with self.subTest(model_answer=model_answer):
+                _clear_plan_cache()
                 with patch(
                     'ai_assistant.assistant_service.requests.post',
                     side_effect=[planner, self.provider_response(model_answer)],

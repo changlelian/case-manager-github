@@ -7,8 +7,13 @@ separate answer request.
 """
 
 import json
+import logging
 import re
+import time
+from collections import OrderedDict
 from collections.abc import Mapping
+from copy import deepcopy
+from threading import RLock
 
 import requests
 from django.core.exceptions import ImproperlyConfigured
@@ -28,6 +33,13 @@ from .services import (
     _current_enabled_model,
     decrypt_api_key,
 )
+
+
+logger = logging.getLogger(__name__)
+PLAN_CACHE_CAPACITY = 128
+PLAN_CACHE_TTL_SECONDS = 60
+_plan_cache = OrderedDict()
+_plan_cache_lock = RLock()
 
 
 CLARIFICATION_DETAIL = '请换一种更具体的问法，或缩小查询范围。'
@@ -255,6 +267,96 @@ def parse_plan(content):
         raise _clarification_error() from exc
 
 
+def _direct_plan(normalized_question, normalized_focus):
+    calls_by_question = {
+        '版本用例统计': {'tool': 'version_case_counts', 'arguments': {}},
+        '版本对应的用例数': {'tool': 'version_case_counts', 'arguments': {}},
+        '查看操作日志': {'tool': 'operation_log_search', 'arguments': {}},
+    }
+    call = calls_by_question.get(normalized_question)
+    if call is None and (
+        normalized_question in ('当前用例执行情况', '当前这个用例的执行状态')
+        and normalized_focus is not None
+        and normalized_focus['kind'] == 'test_case'
+    ):
+        call = {
+            'tool': 'execution_summary',
+            'arguments': {
+                'test_case_id': normalized_focus['id'],
+                'group_by': 'status',
+            },
+        }
+    if call is None:
+        return None
+    return parse_plan(_json_message({'calls': [call]}))
+
+
+def _plan_cache_key(user, config, normalized_question, normalized_focus):
+    updated_at = getattr(config, 'updated_at', None)
+    return (
+        getattr(user, 'pk', None),
+        config.pk,
+        updated_at.isoformat() if updated_at is not None else None,
+        normalized_question,
+        tuple(sorted(normalized_focus.items())) if normalized_focus else None,
+    )
+
+
+def _cached_plan(cache_key):
+    now = time.monotonic()
+    with _plan_cache_lock:
+        cached = _plan_cache.get(cache_key)
+        if cached is None:
+            return None
+        expires_at, plan = cached
+        if expires_at <= now:
+            del _plan_cache[cache_key]
+            return None
+        _plan_cache.move_to_end(cache_key)
+        return deepcopy(plan)
+
+
+def _cache_plan(cache_key, plan):
+    with _plan_cache_lock:
+        _plan_cache[cache_key] = (time.monotonic() + PLAN_CACHE_TTL_SECONDS, deepcopy(plan))
+        _plan_cache.move_to_end(cache_key)
+        while len(_plan_cache) > PLAN_CACHE_CAPACITY:
+            _plan_cache.popitem(last=False)
+
+
+def _clear_plan_cache():
+    """Clear the process-local cache, primarily for deterministic tests."""
+    with _plan_cache_lock:
+        _plan_cache.clear()
+
+
+def resolve_plan(user, config, normalized_question, normalized_focus):
+    """Return a validated plan and its non-sensitive resolution route."""
+    direct_plan = _direct_plan(normalized_question, normalized_focus)
+    if direct_plan is not None:
+        return direct_plan, 'direct'
+
+    cache_key = _plan_cache_key(
+        user, config, normalized_question, normalized_focus,
+    )
+    cached_plan = _cached_plan(cache_key)
+    if cached_plan is not None:
+        return cached_plan, 'planner_cache'
+
+    planner_payload = {
+        'question': normalized_question,
+        'focus': normalized_focus,
+        'tools': TOOL_DESCRIPTIONS,
+    }
+    planner_content = _post_model_messages(config, [
+        {'role': 'system', 'content': PLANNER_SYSTEM_PROMPT},
+        {'role': 'user', 'content': _json_message(planner_payload)},
+    ])
+    plan = parse_plan(planner_content)
+    _cache_plan(cache_key, plan)
+    return deepcopy(plan), 'planner'
+
+
 def _execute_plan(user, plan):
     results = []
     try:
@@ -338,18 +440,13 @@ def answer_assistant_question(user, question, focus=None):
     normalized_question = _normalize_question(question)
     normalized_focus = _validate_focus(user, focus)
     config = _current_enabled_model()
-
-    planner_payload = {
-        'question': normalized_question,
-        'focus': normalized_focus,
-        'tools': TOOL_DESCRIPTIONS,
-    }
-    planner_content = _post_model_messages(config, [
-        {'role': 'system', 'content': PLANNER_SYSTEM_PROMPT},
-        {'role': 'user', 'content': _json_message(planner_payload)},
-    ])
-    plan = parse_plan(planner_content)
+    started_at = time.perf_counter()
+    plan, route = resolve_plan(
+        user, config, normalized_question, normalized_focus,
+    )
+    planned_at = time.perf_counter()
     results = _execute_plan(user, plan)
+    tools_finished_at = time.perf_counter()
     projected_results = _project_tool_results(results)
     basis, sources = _collect_metadata(results)
 
@@ -361,4 +458,14 @@ def answer_assistant_question(user, question, focus=None):
         {'role': 'system', 'content': ANSWER_SYSTEM_PROMPT},
         {'role': 'user', 'content': _json_message(answer_payload)},
     ]))
+    answered_at = time.perf_counter()
+    logger.info(
+        'ai_assistant_query_latency route=%s planner_ms=%d tools_ms=%d answer_ms=%d total_ms=%d tool_count=%d',
+        route,
+        round((planned_at - started_at) * 1000),
+        round((tools_finished_at - planned_at) * 1000),
+        round((answered_at - tools_finished_at) * 1000),
+        round((answered_at - started_at) * 1000),
+        len(plan['calls']),
+    )
     return {'answer': answer, 'basis': basis, 'sources': sources}
