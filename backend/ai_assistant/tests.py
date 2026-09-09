@@ -341,6 +341,19 @@ class AiSkillStoreTests(TestCase):
             ['first', 'later'],
         )
 
+    def test_skill_lockfile_does_not_grow_on_repeated_acquisition(self):
+        from .skill_store import skill_lock
+
+        lock_path = Path(self.skill_directory.name) / '.example-skill.lock'
+        with skill_lock('example-skill'):
+            pass
+        initial_size = lock_path.stat().st_size
+        with skill_lock('example-skill'):
+            pass
+
+        self.assertEqual(initial_size, 1)
+        self.assertEqual(lock_path.stat().st_size, initial_size)
+
 
 def retryable_lock_error():
     error = OperationalError('database is locked')

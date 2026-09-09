@@ -272,9 +272,10 @@ def _acquire_skill_lock(lock_file) -> None:
     if os.name == 'nt':
         import msvcrt
 
-        lock_file.seek(0)
-        lock_file.write(b'\0')
-        lock_file.flush()
+        lock_file.seek(0, os.SEEK_END)
+        if lock_file.tell() == 0:
+            lock_file.write(b'\0')
+            lock_file.flush()
         lock_file.seek(0)
         msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
         return
