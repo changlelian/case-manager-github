@@ -253,27 +253,46 @@
           </el-tab-pane>
 
           <el-tab-pane label="变更记录">
-             <div class="log-container">
-               <el-timeline>
-                 <el-timeline-item
-                   v-for="(log, index) in logs"
-                   :key="index"
-                   :timestamp="new Date(log.created_at).toLocaleString()"
-                   placement="top"
-                   :type="log.action === 'Create' ? 'success' : 'primary'"
-                 >
-                   <el-card class="log-card">
-                     <h4>{{ log.operator_name || 'Unknown' }} 执行了 {{ log.action }}</h4>
-                     <pre v-if="log.content" class="log-content">{{ log.content }}</pre>
-                   </el-card>
-                 </el-timeline-item>
-                 <el-timeline-item v-if="logs.length === 0" timestamp="暂无日志" placement="top">
-                 </el-timeline-item>
-               </el-timeline>
-               <div v-if="hasMoreLogs" class="log-load-more">
-                 <el-button link type="primary" :loading="logsLoading" @click="loadMoreLogs">加载更多记录</el-button>
-               </div>
-             </div>
+            <div class="log-container">
+              <div class="log-summary">
+                <span>按时间倒序</span>
+                <span v-if="logsTotal">共 {{ logsTotal }} 条，已显示 {{ logs.length }} 条</span>
+              </div>
+
+              <el-timeline v-if="logs.length">
+                <el-timeline-item
+                  v-for="log in logs"
+                  :key="log.id"
+                  :timestamp="new Date(log.created_at).toLocaleString()"
+                  placement="top"
+                  :type="log.action === 'Create' ? 'success' : 'primary'"
+                >
+                  <div class="log-event">
+                    <div class="log-event-header">
+                      <span class="log-operator">{{ log.operator_name || '系统' }}</span>
+                      <span class="log-action" :class="getLogActionClass(log.action)">
+                        {{ getLogActionLabel(log.action) }}
+                      </span>
+                    </div>
+                    <div v-if="getLogDetails(log.content).length" class="log-details">
+                      <div v-for="(detail, detailIndex) in getLogDetails(log.content)" :key="detailIndex" class="log-change-row">
+                        <template v-if="detail.field">
+                          <span class="log-field">{{ detail.field }}</span>
+                          <span class="log-before">{{ detail.before }}</span>
+                          <span class="log-arrow">→</span>
+                          <span class="log-after">{{ detail.after }}</span>
+                        </template>
+                        <span v-else class="log-summary-text">{{ detail.summary }}</span>
+                      </div>
+                    </div>
+                  </div>
+                </el-timeline-item>
+              </el-timeline>
+              <el-empty v-else :image-size="48" description="暂无变更记录" />
+              <div v-if="hasMoreLogs" class="log-load-more">
+                <el-button link type="primary" :loading="logsLoading" @click="loadMoreLogs">加载更多记录</el-button>
+              </div>
+            </div>
           </el-tab-pane>
         </el-tabs>
       </div>
@@ -387,6 +406,79 @@ const editingContent = ref('')
 
 const canComment = computed(() => Boolean(isExistingTestCase.value))
 const hasMoreLogs = computed(() => logs.value.length < logsTotal.value)
+
+const logActionLabels = {
+  Create: '新建用例',
+  Update: '更新用例',
+  Import: '导入用例',
+  Delete: '移入回收站',
+  Restore: '恢复用例'
+}
+
+const logFieldLabels = {
+  project: '所属项目',
+  version: '关联版本',
+  module: '模块名称',
+  test_item: '测试项',
+  title: '用例标题',
+  priority: '优先级',
+  type: '用例类型',
+  status: '执行状态',
+  assigned_to: '执行人',
+  preconditions: '前置条件',
+  steps: '测试步骤',
+  test_data: '测试数据',
+  expected: '预期结果'
+}
+
+const displayLogValue = (value) => {
+  const normalizedValue = String(value ?? '').trim()
+  return normalizedValue || '未填写'
+}
+
+const getLogActionLabel = (action) => logActionLabels[action] || action || '更新用例'
+const getLogActionClass = (action) => `log-action--${String(action || '').toLowerCase()}`
+
+const getLogDetails = (content) => {
+  if (typeof content !== 'string' || !content.trim()) return []
+
+  return content.split('\n').map((line) => {
+    const text = line.trim()
+    if (!text) return null
+
+    const assigned = text.match(/^Assigned to\s+(.+)$/i)
+    if (assigned) {
+      return { field: '执行人', before: '未分配', after: assigned[1].trim() }
+    }
+
+    const importedFromVersion = text.match(/^Imported from version\s+(.+)$/i)
+    if (importedFromVersion) {
+      return { summary: `从版本 ${importedFromVersion[1].trim()} 导入` }
+    }
+
+    const summaries = {
+      'Created test case': '已创建此用例',
+      'Imported via file': '从文件导入',
+      'Moved to Recycle Bin': '已移入回收站',
+      'Batch moved to Recycle Bin': '批量移入回收站',
+      'Restored from Recycle Bin': '已从回收站恢复'
+    }
+    if (summaries[text]) return { summary: summaries[text] }
+
+    const change = text.match(/^([^:]+):\s*(.*?)\s*->\s*(.*)$/)
+    if (change) {
+      const [, field, before, after] = change
+      return {
+        field: logFieldLabels[field.trim()] || field.trim(),
+        before: displayLogValue(before),
+        after: displayLogValue(after)
+      }
+    }
+
+    if (text.startsWith('Batch update:')) return { summary: '已批量更新用例字段' }
+    return { summary: text }
+  }).filter(Boolean)
+}
 
 const form = reactive({
   project: null,
@@ -799,24 +891,99 @@ onUnmounted(clearFocus)
   margin-bottom: 15px;
 }
 .log-container {
-  padding: 10px;
-  max-height: 300px;
-  overflow-y: auto;
+  padding: 0;
 }
-.log-card h4 {
-  margin: 0 0 10px;
-  font-size: 14px;
-  color: #333;
+.log-summary {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  color: #909399;
+  font-size: 12px;
 }
-.log-content {
-  margin: 0;
-  white-space: pre-wrap;
-  background: #f5f7fa;
-  padding: 10px;
-  border-radius: 4px;
-  font-family: monospace;
-  font-size: 13px;
-  color: #666;
+.log-event {
+  padding: 10px 12px;
+  border: 1px solid #ebeef5;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 3px 10px rgba(31, 35, 41, 0.05);
+}
+.log-event-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  line-height: 20px;
+}
+.log-operator {
+  color: #303133;
+  font-weight: 600;
+}
+.log-action {
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: #337ecc;
+  background: #ecf5ff;
+  font-size: 12px;
+}
+.log-action--create,
+.log-action--import,
+.log-action--restore {
+  color: #529b2e;
+  background: #f0f9eb;
+}
+.log-action--delete {
+  color: #f56c6c;
+  background: #fef0f0;
+}
+.log-details {
+  display: grid;
+  gap: 5px;
+  margin-top: 8px;
+}
+.log-change-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-height: 26px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  color: #606266;
+  background: #f7f9fc;
+  font-size: 12px;
+  line-height: 18px;
+}
+.log-field {
+  min-width: 72px;
+  color: #475467;
+  font-weight: 600;
+}
+.log-before {
+  max-width: 36ch;
+  overflow: hidden;
+  color: #98a2b3;
+  text-decoration: line-through;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.log-arrow {
+  color: #b2b9c5;
+}
+.log-after {
+  max-width: 36ch;
+  overflow: hidden;
+  color: #337ecc;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.log-summary-text {
+  color: #667085;
+}
+.log-load-more {
+  padding: 4px 0 0;
+  text-align: center;
 }
 .comments-section {
   padding: 10px 0;

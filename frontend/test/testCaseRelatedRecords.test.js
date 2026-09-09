@@ -18,3 +18,19 @@ test('keeps member notes available in view mode and loads case logs page by page
   assert.match(formSource, /const loadMoreLogs = \(\) => fetchLogs\(\{ append: true \}\)/)
   assert.match(formSource, /@click="loadMoreLogs"/)
 })
+
+test('renders change records as compact localized timeline events', () => {
+  const formSource = readFileSync(formPath, 'utf8')
+
+  assert.match(formSource, /const logActionLabels = \{[\s\S]*Update: '更新用例'/)
+  assert.match(formSource, /const logFieldLabels = \{[\s\S]*assigned_to: '执行人'/)
+  assert.match(formSource, /const getLogDetails = \(content\) =>/)
+  assert.match(formSource, /class="log-event"/)
+  assert.match(formSource, /class="log-change-row"/)
+  assert.match(formSource, /v-if="hasMoreLogs"/)
+  const logContainerStyles = formSource.match(/\.log-container\s*\{[\s\S]*?\n\}/)?.[0] || ''
+
+  assert.match(logContainerStyles, /padding:\s*0/)
+  assert.doesNotMatch(logContainerStyles, /max-height:\s*300px/)
+  assert.doesNotMatch(formSource, /<el-card class="log-card">/)
+})
