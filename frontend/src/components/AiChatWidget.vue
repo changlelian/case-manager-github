@@ -465,23 +465,32 @@ onUnmounted(() => {
   white-space: pre-wrap;
 }
 
+.chat-message--assistant .chat-message-content {
+  white-space: normal;
+}
+
+.chat-message-content :deep(p),
+.chat-message-content :deep(ul),
+.chat-message-content :deep(ol) {
+  margin: 0 0 3px;
+}
+
 .chat-message-content :deep(h1),
 .chat-message-content :deep(h2),
 .chat-message-content :deep(h3),
 .chat-message-content :deep(h4),
 .chat-message-content :deep(h5),
 .chat-message-content :deep(h6),
-.chat-message-content :deep(p),
-.chat-message-content :deep(ul),
-.chat-message-content :deep(ol),
 .chat-message-content :deep(blockquote),
 .chat-message-content :deep(pre),
 .chat-message-content :deep(table) {
-  margin: 0 0 5px;
+  margin: 0 0 4px;
 }
 
 .chat-message-content :deep(ul),
 .chat-message-content :deep(ol) { padding-left: 18px; }
+.chat-message-content :deep(li) { margin: 0; }
+.chat-message-content :deep(li + li) { margin-top: 2px; }
 .chat-message-content :deep(blockquote) {
   padding-left: 8px;
   border-left: 3px solid #b6cbe2;
