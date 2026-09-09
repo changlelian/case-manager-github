@@ -31,8 +31,9 @@ test('renders an accessible, always-on-top global AI assistant launcher and pane
 test('uses only the global assistant contract and presents query sources safely', () => {
   const source = readFileSync(widgetPath, 'utf8')
 
-  assert.match(source, /askAiAssistant/)
   assert.match(source, /useAiAssistantConversation/)
+  assert.match(source, /useAiAssistantConversation\(\{\s*activeFocus\s*\}\)/)
+  assert.doesNotMatch(source, /askAiAssistant/)
   assert.match(source, /useAiAssistantFocus/)
   assert.match(source, /getSourceRoute/)
   assert.match(source, /查询测试用例、执行情况、版本统计、操作日志、人员或系统配置/)
@@ -44,6 +45,14 @@ test('uses only the global assistant contract and presents query sources safely'
   assert.doesNotMatch(source, /askAiChat|useAiChatConversation|useAiTestCaseContext/)
   assert.doesNotMatch(source, /selectedContextFields|contextFields|context_fields|test_case_id/)
   assert.doesNotMatch(source, /value="preconditions"|value="steps"|value="test_data"|value="expected"/)
+})
+
+test('shows streamed reply progress and follows streamed message updates only while open', () => {
+  const source = readFileSync(widgetPath, 'utf8')
+
+  assert.match(source, /const\s*\{[\s\S]*replyStage[\s\S]*\}\s*=\s*useAiAssistantConversation/)
+  assert.match(source, /<div v-if="isReplying" class="chat-message chat-message--assistant chat-thinking" aria-live="polite">\s*\{\{ replyStage \|\| 'AI 正在思考…' \}\}\s*<\/div>/)
+  assert.match(source, /watch\(messages,[\s\S]*?if \(isOpen\.value\)\s*\{[\s\S]*?scrollMessagesToBottom\(\)[\s\S]*?\}[\s\S]*?\{ deep: true \}/)
 })
 
 test('mounts exactly one shared widget inside the protected layout', () => {

@@ -83,8 +83,8 @@
           </div>
         </div>
 
-        <div v-if="isReplying" class="chat-message chat-message--assistant chat-thinking">
-          AI 正在思考…
+        <div v-if="isReplying" class="chat-message chat-message--assistant chat-thinking" aria-live="polite">
+          {{ replyStage || 'AI 正在思考…' }}
         </div>
 
         <div v-if="lastError" class="chat-error" role="alert">
@@ -133,7 +133,6 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ChatDotRound, Close, Minus, Promotion } from '@element-plus/icons-vue'
-import { askAiAssistant } from '@/api/aiAssistant'
 import { getSourceRoute } from '@/composables/aiAssistantSources'
 import { renderAiAssistantMarkdown } from '@/composables/renderAiAssistantMarkdown'
 import { useAiAssistantConversation } from '@/composables/useAiAssistantConversation'
@@ -145,6 +144,7 @@ const {
   draft,
   messages,
   isReplying,
+  replyStage,
   lastError,
   lastErrorCode,
   canRetry,
@@ -153,7 +153,7 @@ const {
   minimizeChat,
   sendMessage,
   retryLastMessage,
-} = useAiAssistantConversation({ ask: askAiAssistant, activeFocus })
+} = useAiAssistantConversation({ activeFocus })
 const router = useRouter()
 const inputRef = ref(null)
 const messagesRef = ref(null)
@@ -258,6 +258,12 @@ watch(isReplying, (replying, wasReplying) => {
     focusInput()
   }
 })
+
+watch(messages, () => {
+  if (isOpen.value) {
+    scrollMessagesToBottom()
+  }
+}, { deep: true })
 
 onMounted(() => {
   window.addEventListener('keydown', handleKeydown)
