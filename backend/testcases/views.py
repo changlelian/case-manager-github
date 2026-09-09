@@ -1391,9 +1391,23 @@ class TestCaseViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['get'])
     def logs(self, request, pk=None):
         test_case = self.get_object()
+        try:
+            limit = int(request.query_params.get('limit', 20))
+        except (TypeError, ValueError):
+            limit = 20
+        try:
+            offset = int(request.query_params.get('offset', 0))
+        except (TypeError, ValueError):
+            offset = 0
+
+        limit = min(max(limit, 1), 50)
+        offset = max(offset, 0)
         logs = test_case.logs.all()
-        serializer = TestCaseLogSerializer(logs, many=True)
-        return Response(serializer.data)
+        serializer = TestCaseLogSerializer(logs[offset:offset + limit], many=True)
+        return Response({
+            'count': logs.count(),
+            'results': serializer.data,
+        })
 
 
 class TestCaseCommentViewSet(viewsets.ModelViewSet):

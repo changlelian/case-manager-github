@@ -308,3 +308,46 @@ class DashboardProjectFilterTest(TestCase):
         self.assertEqual(case_log['version_id'], self.version_a.id)
         self.assertEqual(case_log['library'], self.version_a.category)
         self.assertEqual(case_log['version_name'], self.version_a.name)
+
+
+class TestCaseLogPaginationTest(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = User.objects.create_superuser(
+            username='log_pagination_admin', password='password', role='admin'
+        )
+        self.admin.must_change_password = False
+        self.admin.save(update_fields=['must_change_password'])
+        self.project = Project.objects.create(name='日志分页项目', owner=self.admin)
+        self.version = Version.objects.create(project=self.project, name='v1.0')
+        self.test_case = TestCaseModel.objects.create(
+            project=self.project,
+            version=self.version,
+            title='日志分页用例',
+            created_by=self.admin,
+        )
+        TestCaseLog.objects.bulk_create([
+            TestCaseLog(
+                test_case=self.test_case,
+                operator=self.admin,
+                action='Update',
+                content=f'status: pending -> pass ({index})',
+            )
+            for index in range(55)
+        ])
+
+    def test_logs_are_paginated_and_limit_is_capped(self):
+        self.client.force_authenticate(user=self.admin)
+        url = f'/api/testcases/{self.test_case.id}/logs/'
+
+        first_page = self.client.get(url, {'limit': 20, 'offset': 0})
+        middle_page = self.client.get(url, {'limit': 20, 'offset': 20})
+        last_page = self.client.get(url, {'limit': 20, 'offset': 40})
+        capped_page = self.client.get(url, {'limit': 100, 'offset': 0})
+
+        self.assertEqual(first_page.status_code, status.HTTP_200_OK)
+        self.assertEqual(first_page.data['count'], 55)
+        self.assertEqual(len(first_page.data['results']), 20)
+        self.assertEqual(len(middle_page.data['results']), 20)
+        self.assertEqual(len(last_page.data['results']), 15)
+        self.assertEqual(len(capped_page.data['results']), 50)
