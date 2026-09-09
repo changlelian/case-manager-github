@@ -1,7 +1,9 @@
 import json
+from contextlib import contextmanager
+from threading import Lock
 
+from django.db import DatabaseError, transaction
 from django.http import StreamingHttpResponse
-from django.db import transaction
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound
@@ -33,6 +35,8 @@ from .skill_store import (
     delete_skill,
     list_skills,
     load_skill,
+    restore_skill,
+    snapshot_skill,
     write_skill,
 )
 
@@ -79,6 +83,38 @@ class AiModelConfigViewSet(viewsets.ModelViewSet):
         return Response(self.get_serializer(config).data)
 
 
+class AiSkillApiCoordinator:
+    """Serialize file and audit changes for each skill slug in this process."""
+
+    _locks = {}
+    _locks_guard = Lock()
+
+    @classmethod
+    @contextmanager
+    def locked(cls, slug):
+        with cls._locks_guard:
+            entry = cls._locks.get(slug)
+            if entry is None:
+                lock, users = Lock(), 0
+            else:
+                lock, users = entry
+            cls._locks[slug] = (lock, users + 1)
+        acquired = False
+        try:
+            lock.acquire()
+            acquired = True
+            yield
+        finally:
+            if acquired:
+                lock.release()
+            with cls._locks_guard:
+                _, users = cls._locks[slug]
+                if users == 1:
+                    del cls._locks[slug]
+                else:
+                    cls._locks[slug] = (lock, users - 1)
+
+
 class AiSkillViewSet(viewsets.GenericViewSet):
     serializer_class = AiSkillSerializer
     permission_classes = [
@@ -87,6 +123,11 @@ class AiSkillViewSet(viewsets.GenericViewSet):
         IsAiModelAdmin,
     ]
     http_method_names = ['get', 'post', 'patch', 'delete', 'head', 'options']
+
+    def get_serializer_class(self):
+        if self.action in {'create', 'partial_update'}:
+            return AiSkillWriteSerializer
+        return AiSkillSerializer
 
     def _storage_error_response(self, error):
         if isinstance(error, AiSkillNotFoundError):
@@ -123,6 +164,20 @@ class AiSkillViewSet(viewsets.GenericViewSet):
             status=status_code,
         )
 
+    @staticmethod
+    def _metadata_error_response():
+        return Response(
+            {'detail': 'AI skill metadata could not be updated.'},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+
+    @staticmethod
+    def _restore_snapshot(snapshot):
+        try:
+            restore_skill(snapshot)
+        except (AiSkillValidationError, AiSkillStorageError):
+            pass
+
     def _load_skill(self, slug):
         try:
             return load_skill(slug)
@@ -132,6 +187,8 @@ class AiSkillViewSet(viewsets.GenericViewSet):
     def list(self, request):
         try:
             skills = list_skills()
+        except AiSkillNotFoundError:
+            skills = []
         except (AiSkillNotFoundError, AiSkillValidationError, AiSkillStorageError) as error:
             return self._storage_error_response(error)
         audits = {
@@ -158,61 +215,82 @@ class AiSkillViewSet(viewsets.GenericViewSet):
     def create(self, request):
         serializer = AiSkillWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        try:
-            load_skill(serializer.skill.slug)
-        except AiSkillNotFoundError:
-            pass
-        except (AiSkillValidationError, AiSkillStorageError) as error:
-            return self._storage_error_response(error)
-        else:
-            return Response(
-                {'detail': 'A skill with this slug already exists.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        try:
-            skill = write_skill(serializer.skill)
-        except (AiSkillValidationError, AiSkillStorageError) as error:
-            return self._storage_error_response(error)
-        with transaction.atomic():
-            audit, _ = AiSkillAudit.objects.update_or_create(
-                slug=skill.slug,
-                defaults={'updated_by': request.user},
-            )
-        return self._response_for_skill(skill, audit, status.HTTP_201_CREATED)
+        with AiSkillApiCoordinator.locked(serializer.skill.slug):
+            try:
+                snapshot_skill(serializer.skill.slug)
+            except AiSkillNotFoundError:
+                pass
+            except (AiSkillValidationError, AiSkillStorageError) as error:
+                return self._storage_error_response(error)
+            else:
+                return Response(
+                    {'detail': 'A skill with this slug already exists.'},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            try:
+                skill = write_skill(serializer.skill)
+            except (AiSkillValidationError, AiSkillStorageError) as error:
+                return self._storage_error_response(error)
+            try:
+                with transaction.atomic():
+                    audit, _ = AiSkillAudit.objects.update_or_create(
+                        slug=skill.slug,
+                        defaults={'updated_by': request.user},
+                    )
+            except DatabaseError:
+                try:
+                    delete_skill(skill.slug)
+                except (AiSkillValidationError, AiSkillStorageError):
+                    pass
+                return self._metadata_error_response()
+            return self._response_for_skill(skill, audit, status.HTTP_201_CREATED)
 
     def partial_update(self, request, pk=None):
-        current_skill = self._load_skill(pk)
-        if isinstance(current_skill, Response):
-            return current_skill
-        serializer = AiSkillWriteSerializer(
-            current_skill,
-            data=request.data,
-            partial=True,
-        )
-        serializer.is_valid(raise_exception=True)
-        if serializer.skill.slug != pk:
-            return Response(
-                {'detail': 'A skill slug cannot be changed.'},
-                status=status.HTTP_400_BAD_REQUEST,
+        with AiSkillApiCoordinator.locked(pk):
+            try:
+                snapshot = snapshot_skill(pk)
+            except (AiSkillNotFoundError, AiSkillValidationError, AiSkillStorageError) as error:
+                return self._storage_error_response(error)
+            serializer = AiSkillWriteSerializer(
+                snapshot.skill,
+                data=request.data,
+                partial=True,
             )
-        try:
-            skill = write_skill(serializer.skill)
-        except (AiSkillValidationError, AiSkillStorageError) as error:
-            return self._storage_error_response(error)
-        with transaction.atomic():
-            audit, _ = AiSkillAudit.objects.update_or_create(
-                slug=skill.slug,
-                defaults={'updated_by': request.user},
-            )
-        return self._response_for_skill(skill, audit)
+            serializer.is_valid(raise_exception=True)
+            if serializer.skill.slug != pk:
+                return Response(
+                    {'detail': 'A skill slug cannot be changed.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            try:
+                skill = write_skill(serializer.skill)
+            except (AiSkillValidationError, AiSkillStorageError) as error:
+                return self._storage_error_response(error)
+            try:
+                with transaction.atomic():
+                    audit, _ = AiSkillAudit.objects.update_or_create(
+                        slug=skill.slug,
+                        defaults={'updated_by': request.user},
+                    )
+            except DatabaseError:
+                self._restore_snapshot(snapshot)
+                return self._metadata_error_response()
+            return self._response_for_skill(skill, audit)
 
     def destroy(self, request, pk=None):
-        try:
-            delete_skill(pk)
-        except (AiSkillNotFoundError, AiSkillValidationError, AiSkillStorageError) as error:
-            return self._storage_error_response(error)
-        AiSkillAudit.objects.filter(slug=pk).delete()
-        return Response(status=status.HTTP_204_NO_CONTENT)
+        with AiSkillApiCoordinator.locked(pk):
+            try:
+                snapshot = snapshot_skill(pk)
+                delete_skill(pk)
+            except (AiSkillNotFoundError, AiSkillValidationError, AiSkillStorageError) as error:
+                return self._storage_error_response(error)
+            try:
+                with transaction.atomic():
+                    AiSkillAudit.objects.filter(slug=pk).delete()
+            except DatabaseError:
+                self._restore_snapshot(snapshot)
+                return self._metadata_error_response()
+            return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class AiAssistantQueryView(APIView):

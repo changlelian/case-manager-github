@@ -108,6 +108,14 @@ class AiSkill:
         object.__setattr__(self, 'keywords', tuple(keywords))
 
 
+@dataclass(frozen=True)
+class AiSkillSnapshot:
+    """A validated skill and its exact on-disk bytes for safe restoration."""
+
+    skill: AiSkill
+    content: bytes
+
+
 def _validate_slug(slug: object) -> str:
     if not isinstance(slug, str) or not _SLUG_RE.fullmatch(slug):
         raise AiSkillValidationError('Skill slug is invalid.')
@@ -318,6 +326,19 @@ def load_skill(slug: str) -> AiSkill:
     return _parse_skill(path)
 
 
+def snapshot_skill(slug: str) -> AiSkillSnapshot:
+    """Capture a validated skill together with its exact file content."""
+    path = _skill_path(slug)
+    skill = _parse_skill(path)
+    try:
+        content = path.read_bytes()
+    except FileNotFoundError as error:
+        raise AiSkillNotFoundError('The skill does not exist.') from error
+    except OSError as error:
+        raise AiSkillStorageError('The skill could not be read.') from error
+    return AiSkillSnapshot(skill=skill, content=content)
+
+
 def list_skills() -> list[AiSkill]:
     """Load all skills, highest-priority first."""
     root = _ensure_root(create=False)
@@ -415,6 +436,46 @@ def write_skill(skill: AiSkill | Mapping[str, object]) -> AiSkill:
         if not directory_already_exists and not write_complete:
             _remove_new_empty_skill_directory(root, path.parent)
     return skill
+
+
+def restore_skill(snapshot: AiSkillSnapshot) -> AiSkill:
+    """Atomically restore an exact, previously captured skill file."""
+    if (
+        not isinstance(snapshot, AiSkillSnapshot)
+        or not isinstance(snapshot.skill, AiSkill)
+    ):
+        raise AiSkillValidationError('Skill snapshot is invalid.')
+    if not isinstance(snapshot.content, bytes):
+        raise AiSkillValidationError('Skill snapshot is invalid.')
+    root = _ensure_root(create=True)
+    path = _skill_path(snapshot.skill.slug, create_directory=True)
+    temporary_name = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode='wb',
+            dir=path.parent,
+            prefix='.skill-',
+            suffix='.tmp',
+            delete=False,
+        ) as temporary_file:
+            temporary_name = temporary_file.name
+            temporary_file.write(snapshot.content)
+            temporary_file.flush()
+            os.fsync(temporary_file.fileno())
+        _validate_path_under_root(root, path.parent)
+        _validate_path_under_root(root, path)
+        os.replace(temporary_name, path)
+    except OSError as error:
+        raise AiSkillStorageError('The skill could not be restored.') from error
+    finally:
+        if temporary_name:
+            try:
+                os.unlink(temporary_name)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass
+    return snapshot.skill
 
 
 def delete_skill(slug: str) -> None:

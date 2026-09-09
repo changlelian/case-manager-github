@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 import requests
 from cryptography.fernet import Fernet
 from django.core.exceptions import ImproperlyConfigured
-from django.db import IntegrityError, OperationalError, transaction
+from django.db import DatabaseError, IntegrityError, OperationalError, transaction
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework import serializers, status
@@ -1599,9 +1599,106 @@ class AiSkillApiTests(TestCase):
 
         from .skill_store import load_skill
 
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(load_skill('example-skill').body, 'Use the example response rules.')
         self.assertNotIn(self.skill_directory.name, str(response.data))
+
+    def test_create_restores_file_state_when_audit_write_fails(self):
+        with patch(
+            'ai_assistant.views.AiSkillAudit.objects.update_or_create',
+            side_effect=DatabaseError('database unavailable'),
+        ):
+            self.admin_client.raise_request_exception = False
+            try:
+                response = self.admin_client.post(
+                    self.list_url,
+                    self.payload(),
+                    format='json',
+                )
+            finally:
+                self.admin_client.raise_request_exception = True
+
+        from .models import AiSkillAudit
+        from .skill_store import AiSkillNotFoundError, load_skill
+
+        self.assertEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        self.assertEqual(response.data['detail'], 'AI skill metadata could not be updated.')
+        with self.assertRaises(AiSkillNotFoundError):
+            load_skill('example-skill')
+        self.assertFalse(AiSkillAudit.objects.filter(slug='example-skill').exists())
+
+    def test_patch_restores_exact_file_and_audit_state_when_audit_write_fails(self):
+        self.admin_client.post(self.list_url, self.payload(), format='json')
+        skill_path = Path(self.skill_directory.name) / 'example-skill' / 'SKILL.md'
+        original_file = skill_path.read_bytes()
+
+        with patch(
+            'ai_assistant.views.AiSkillAudit.objects.update_or_create',
+            side_effect=DatabaseError('database unavailable'),
+        ):
+            self.admin_client.raise_request_exception = False
+            try:
+                response = self.admin_client.patch(
+                    self.detail_url(),
+                    {'body': 'This update must be rolled back.'},
+                    format='json',
+                )
+            finally:
+                self.admin_client.raise_request_exception = True
+
+        from .models import AiSkillAudit
+
+        self.assertEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        self.assertEqual(response.data['detail'], 'AI skill metadata could not be updated.')
+        self.assertEqual(skill_path.read_bytes(), original_file)
+        self.assertEqual(
+            AiSkillAudit.objects.get(slug='example-skill').updated_by,
+            self.admin,
+        )
+
+    def test_delete_restores_exact_file_and_audit_state_when_audit_delete_fails(self):
+        self.admin_client.post(self.list_url, self.payload(), format='json')
+        skill_path = Path(self.skill_directory.name) / 'example-skill' / 'SKILL.md'
+        original_file = skill_path.read_bytes()
+
+        with patch('ai_assistant.views.AiSkillAudit.objects.filter') as audit_filter:
+            audit_filter.return_value.delete.side_effect = DatabaseError('database unavailable')
+            self.admin_client.raise_request_exception = False
+            try:
+                response = self.admin_client.delete(self.detail_url())
+            finally:
+                self.admin_client.raise_request_exception = True
+
+        from .models import AiSkillAudit
+
+        self.assertEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        self.assertEqual(response.data['detail'], 'AI skill metadata could not be updated.')
+        self.assertEqual(skill_path.read_bytes(), original_file)
+        self.assertEqual(
+            AiSkillAudit.objects.get(slug='example-skill').updated_by,
+            self.admin,
+        )
+
+    def test_missing_skill_directory_lists_as_empty(self):
+        Path(self.skill_directory.name).rmdir()
+
+        response = self.admin_client.get(self.list_url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['count'], 0)
+        self.assertEqual(response.data['results'], [])
+
+    def test_skill_viewset_uses_write_schema_for_mutating_actions(self):
+        from .serializers import AiSkillSerializer, AiSkillWriteSerializer
+        from .views import AiSkillViewSet
+
+        viewset = AiSkillViewSet()
+        viewset.action = 'create'
+        self.assertIs(viewset.get_serializer_class(), AiSkillWriteSerializer)
+        viewset.action = 'partial_update'
+        self.assertIs(viewset.get_serializer_class(), AiSkillWriteSerializer)
+        viewset.action = 'retrieve'
+        self.assertIs(viewset.get_serializer_class(), AiSkillSerializer)
 
     def test_missing_skill_returns_not_found(self):
         response = self.admin_client.get(self.detail_url('missing-skill'))
