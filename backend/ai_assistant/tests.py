@@ -2651,6 +2651,63 @@ class AiAssistantServiceTests(TestCase):
         post.assert_not_called()
         execute.assert_not_called()
 
+    def test_identity_questions_return_fixed_reply_without_model_dependency(self):
+        fixed_reply = (
+            '我的名字叫小奥，我的名字是连常乐给我起的，所以我是小奥智能体。'
+        )
+        fixed_basis = '内置身份技能回复，未查询业务数据或模型配置。'
+        questions = (
+            '你是谁',
+            '你叫什么名字',
+            '谁给你起的名字',
+            '你是什么大模型',
+            '你用什么模型',
+            '你底层是什么模型',
+        )
+
+        with patch('ai_assistant.assistant_service.requests.post') as post, patch(
+            'ai_assistant.assistant_service._current_enabled_model',
+            side_effect=AssertionError('identity should bypass model config'),
+        ) as get_model:
+            for question in questions:
+                with self.subTest(question=question):
+                    post.reset_mock()
+                    result = answer_assistant_question(self.member, question)
+                    self.assertEqual(result, {
+                        'answer': fixed_reply,
+                        'basis': fixed_basis,
+                        'sources': [],
+                    })
+                    get_model.assert_not_called()
+                    post.assert_not_called()
+
+    def test_model_configuration_question_remains_normal_provider_flow(self):
+        fixed_reply = '这是模型配置问题的正常回答。'
+        self.create_current_model()
+        planner = self.provider_response(self.valid_version_plan())
+        answer = self.provider_response(fixed_reply)
+        tool_result = {
+            'basis': '固定统计口径。',
+            'records': [],
+            'metrics': {'case_count': 0},
+            'sources': [],
+        }
+
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[planner, answer],
+        ) as post, patch(
+            'ai_assistant.assistant_service.execute_tool',
+            return_value=tool_result,
+        ):
+            result = answer_assistant_question(
+                self.member,
+                '当前模型配置是什么？',
+            )
+
+        self.assertEqual(result['answer'], fixed_reply)
+        self.assertEqual(post.call_count, 2)
+
     def streamed_provider_response(self, chunks, content_type='text/event-stream'):
         response = Mock()
         response.raise_for_status.return_value = None
@@ -2660,6 +2717,32 @@ class AiAssistantServiceTests(TestCase):
 
     def stream_events(self, question='版本用例统计', focus=None):
         return list(stream_assistant_question(self.member, question, focus=focus))
+
+    def test_stream_identity_answer_does_not_use_provider_session(self):
+        fixed_reply = (
+            '我的名字叫小奥，我的名字是连常乐给我起的，所以我是小奥智能体。'
+        )
+        fixed_basis = '内置身份技能回复，未查询业务数据或模型配置。'
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            ) as session, patch(
+            'ai_assistant.assistant_service._current_enabled_model',
+            side_effect=AssertionError('identity should bypass model config'),
+        ) as get_model:
+            events = self.stream_events('小奥用的是什么模型？')
+
+        self.assertEqual(events, [
+            ('status', {'phase': 'answering'}),
+            ('metadata', {
+                'basis': fixed_basis,
+                'sources': [],
+            }),
+            ('chunk', {'text': fixed_reply}),
+            ('complete', {}),
+        ])
+        get_model.assert_not_called()
+        session.assert_not_called()
 
     def test_direct_stream_uses_one_session_provider_call_and_safe_event_order(self):
         self.create_current_model()
