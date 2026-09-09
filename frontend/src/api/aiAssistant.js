@@ -29,6 +29,12 @@ const createAbortError = () => {
   return error
 }
 
+const toSafeFailure = (error, signal) => {
+  if (isAbortError(error)) return error
+  if (signal?.aborted) return createAbortError()
+  return toSafeError(error?.response?.data?.code || error?.code || 'ai_provider_error')
+}
+
 const readSafeErrorCode = async (response) => {
   const contentType = response.headers?.get?.('content-type') || ''
   if (!/application\/json/i.test(contentType) || typeof response.json !== 'function') {
@@ -62,8 +68,9 @@ const parseEvent = (record, handlers) => {
     return false
   }
 
-  if (eventName === 'status' && ['planning', 'querying', 'answering'].includes(payload?.stage)) {
-    handlers.onStatus?.(payload.stage)
+  const phase = payload?.phase || payload?.stage
+  if (eventName === 'status' && ['planning', 'querying', 'answering'].includes(phase)) {
+    handlers.onStatus?.(phase)
   } else if (eventName === 'metadata' && payload && typeof payload === 'object' && !Array.isArray(payload)) {
     handlers.onMetadata?.(payload)
   } else if (eventName === 'chunk' && typeof payload?.text === 'string') {
@@ -86,17 +93,21 @@ export const askAiAssistant = async (params) => {
   return createAiAssistantClient(api.post.bind(api))(params)
 }
 
-const fallbackToJson = async (params, handlers, askJson) => {
-  const response = await askJson(params)
-  handlers.onMetadata?.({ basis: response?.basis, sources: response?.sources })
-  handlers.onChunk?.(typeof response?.answer === 'string' ? response.answer : '')
-  return response
+const fallbackToJson = async (params, handlers, signal, askJson) => {
+  try {
+    const response = await askJson(params)
+    handlers.onMetadata?.({ basis: response?.basis, sources: response?.sources })
+    handlers.onChunk?.(typeof response?.answer === 'string' ? response.answer : '')
+    return response
+  } catch (error) {
+    throw toSafeFailure(error, signal)
+  }
 }
 
 export const askAiAssistantStream = async (params, handlers = {}, signal, askJson = askAiAssistant) => {
   const fetchRequest = globalThis.fetch
   if (typeof fetchRequest !== 'function' || typeof globalThis.ReadableStream === 'undefined') {
-    return fallbackToJson(params, handlers, askJson)
+    return fallbackToJson(params, handlers, signal, askJson)
   }
 
   let token = ''
@@ -117,9 +128,7 @@ export const askAiAssistantStream = async (params, handlers = {}, signal, askJso
       signal,
     })
   } catch (error) {
-    if (isAbortError(error)) throw error
-    if (signal?.aborted) throw createAbortError()
-    throw toSafeError('ai_provider_error')
+    throw toSafeFailure(error, signal)
   }
 
   if (!response?.ok) {
@@ -128,7 +137,7 @@ export const askAiAssistantStream = async (params, handlers = {}, signal, askJso
 
   const contentType = response.headers?.get?.('content-type') || ''
   if (!/text\/event-stream/i.test(contentType) || typeof response.body?.getReader !== 'function') {
-    return fallbackToJson(params, handlers, askJson)
+    return fallbackToJson(params, handlers, signal, askJson)
   }
 
   const reader = response.body.getReader()
@@ -152,8 +161,7 @@ export const askAiAssistantStream = async (params, handlers = {}, signal, askJso
       if (done) break
     }
   } catch (error) {
-    if (isAbortError(error)) throw error
-    if (signal?.aborted) throw createAbortError()
+    if (isAbortError(error) || signal?.aborted) throw toSafeFailure(error, signal)
     if (error && Object.prototype.hasOwnProperty.call(error, 'code')) throw toSafeError(error.code)
     throw toSafeError('ai_provider_error')
   }

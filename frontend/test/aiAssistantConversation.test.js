@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 
 import { useAiAssistantConversation } from '../src/composables/useAiAssistantConversation.js'
 import { useAiAssistantFocus } from '../src/composables/useAiAssistantFocus.js'
@@ -49,7 +49,7 @@ test('stream client whitelists payload and auth, parses split UTF-8 SSE frames',
   const originalFetch = globalThis.fetch
   const originalLocalStorage = globalThis.localStorage
   const encoder = new TextEncoder()
-  const text = 'event: status\r\ndata: {"stage":"answering"}\r\n\r\nevent: metadata\r\ndata: {"basis":"统计依据","sources":[]}\r\n\r\nevent: chunk\r\ndata: {"text":"你好，世界"}\r\n\r\nevent: complete\r\ndata: {}\r\n\r\n'
+  const text = 'event: status\r\ndata: {"phase":"answering"}\r\n\r\nevent: metadata\r\ndata: {"basis":"统计依据","sources":[]}\r\n\r\nevent: chunk\r\ndata: {"text":"你好，世界"}\r\n\r\nevent: complete\r\ndata: {}\r\n\r\n'
   const bytes = encoder.encode(text)
   const calls = []
   const events = []
@@ -137,6 +137,37 @@ test('stream client falls back to JSON response when event streams are unavailab
   ])
 })
 
+test('JSON fallback exposes only a safe error code', async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => ({ ok: true, headers: { get: () => 'application/json' } })
+
+  try {
+    await assert.rejects(
+      askAiAssistantStream(
+        { question: '备用失败' },
+        {},
+        undefined,
+        async () => {
+          throw {
+            response: { data: { code: 'ai_provider_timeout', detail: 'SECRET' } },
+            message: 'provider message',
+            detail: 'SECRET',
+          }
+        },
+      ),
+      (error) => {
+        assert.deepEqual(error, { code: 'ai_provider_timeout' })
+        assert.equal('detail' in error, false)
+        assert.equal('message' in error, false)
+        assert.equal('response' in error, false)
+        return true
+      },
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 test('stream client preserves an identifiable abort when fetch uses a generic error', async () => {
   const originalFetch = globalThis.fetch
   const controller = new AbortController()
@@ -151,6 +182,58 @@ test('stream client preserves an identifiable abort when fetch uses a generic er
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test('phase SSE statuses drive all Chinese reply stages through the default conversation client', async () => {
+  const originalFetch = globalThis.fetch
+  const encoder = new TextEncoder()
+  const bytes = encoder.encode('event: status\ndata: {"phase":"planning"}\n\nevent: status\ndata: {"phase":"querying"}\n\nevent: status\ndata: {"phase":"answering"}\n\nevent: chunk\ndata: {"text":"阶段完成"}\n\nevent: complete\ndata: {}\n\n')
+  globalThis.fetch = async () => {
+    let read = false
+    return {
+      ok: true,
+      headers: { get: () => 'text/event-stream; charset=utf-8' },
+      body: { getReader: () => ({ read: async () => {
+        if (read) return { done: true }
+        read = true
+        return { done: false, value: bytes }
+      } }) },
+    }
+  }
+
+  try {
+    const chat = useAiAssistantConversation({ activeFocus: ref(null) })
+    const stages = []
+    watch(chat.replyStage, (stage) => {
+      if (stage) stages.push(stage)
+    }, { flush: 'sync' })
+    chat.draft.value = '阶段应该显示吗？'
+
+    assert.equal(await chat.sendMessage(), true)
+    assert.deepEqual(stages, ['正在识别问题…', '正在查询数据…', '正在生成回答…'])
+    assert.equal(chat.replyStage.value, '')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('a current AbortError clears a planning reply stage without surfacing an error', async () => {
+  const chat = useAiAssistantConversation({
+    activeFocus: ref(null),
+    askStream: async (_payload, handlers) => {
+      handlers.onStatus('planning')
+      const error = new Error('aborted')
+      error.name = 'AbortError'
+      throw error
+    },
+  })
+  chat.draft.value = '中止中的请求'
+
+  assert.equal(await chat.sendMessage(), false)
+  assert.equal(chat.isReplying.value, false)
+  assert.equal(chat.replyStage.value, '')
+  assert.equal(chat.lastError.value, '')
+  assert.equal(chat.lastErrorCode.value, '')
 })
 
 test('streamed conversation appends chunks to one assistant message and resets its stage', async () => {

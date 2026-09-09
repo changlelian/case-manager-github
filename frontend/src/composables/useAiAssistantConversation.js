@@ -199,6 +199,7 @@ export const useAiAssistantConversation = ({ ask, askStream, activeFocus } = {})
     } finally {
       if (isCurrentRequest(request)) {
         isReplying.value = false
+        replyStage.value = ''
         if (activeRequest?.version === request.version) activeRequest = null
       }
     }
