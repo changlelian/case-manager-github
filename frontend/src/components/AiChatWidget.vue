@@ -385,7 +385,7 @@ onUnmounted(() => {
 
 .chat-empty-eyebrow {
   display: block;
-  color: #6885a7;
+  color: #5f7188;
   font-size: 12px;
   font-weight: 600;
   letter-spacing: .04em;
@@ -400,7 +400,7 @@ onUnmounted(() => {
 
 .chat-empty-state p {
   margin: 14px 0 0;
-  color: #78899e;
+  color: #5f7188;
   font-size: 12px;
 }
 

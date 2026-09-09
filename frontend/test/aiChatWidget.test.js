@@ -84,3 +84,12 @@ test('keeps header controls legible and composer states visually distinct', () =
   assert.match(disabledComposerStyles, /border-color:\s*#d8e0e8/)
   assert.match(disabledComposerStyles, /cursor:\s*not-allowed/)
 })
+
+test('uses accessible contrast for welcome helper text', () => {
+  const source = readFileSync(widgetPath, 'utf8')
+
+  const eyebrowStyles = source.match(/\.chat-empty-eyebrow\s*\{[\s\S]*?\}/)?.[0] || ''
+  const capabilityStyles = source.match(/\.chat-empty-state p\s*\{[\s\S]*?\}/)?.[0] || ''
+  assert.match(eyebrowStyles, /color:\s*#5f7188/)
+  assert.match(capabilityStyles, /color:\s*#5f7188/)
+})
