@@ -562,6 +562,42 @@ def _normalize_execution_scope_name(value):
     return re.sub(r'\s+', '', str(value or '')).casefold()
 
 
+def semantic_execution_scope_candidates(user, question):
+    """Return bounded accessible scope metadata that the planner may choose from."""
+    normalized_question = _normalize_execution_scope_name(question)
+    if not normalized_question:
+        return []
+
+    queryset = accessible_versions(user)
+    project_rows = queryset.order_by().values(
+        'project_id', 'project__name',
+    ).distinct().order_by('project_id')[:EXECUTION_SCOPE_PROJECT_LIMIT]
+    candidates = []
+    for project_row in project_rows:
+        project_name = project_row['project__name']
+        normalized_project_name = _normalize_execution_scope_name(project_name)
+        versions = queryset.filter(project_id=project_row['project_id']).order_by(
+            'id',
+        ).values('id', 'name', 'category')[:EXECUTION_SCOPE_VERSION_LIMIT]
+        for version in versions:
+            normalized_version_name = _normalize_execution_scope_name(version['name'])
+            if not (
+                normalized_project_name
+                and normalized_version_name
+                and normalized_project_name in normalized_question
+                and normalized_version_name in normalized_question
+            ):
+                continue
+            candidates.append({
+                'project_id': project_row['project_id'],
+                'project_name': project_name,
+                'version_id': version['id'],
+                'version_name': version['name'],
+                'library_type': Version.Category(version['category']).label,
+            })
+    return candidates
+
+
 def resolve_named_execution_scope(user, question):
     """Return IDs only when one accessible project/version pair matches."""
     normalized_question = _normalize_execution_scope_name(question)
