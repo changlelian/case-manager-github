@@ -16,7 +16,7 @@
 - Modify: `frontend/test/aiChatWidget.test.js:9-24,151-159`
 - Modify: `frontend/src/components/AiChatWidget.vue:15-24,340-365`
 
-- [ ] **Step 1: 写入失败的组件源码断言**
+- [x] **Step 1: 写入失败的组件源码断言**
 
 在 `renders an accessible, always-on-top global AI assistant launcher and panel` 和 `presents the Xiaoao assistant welcome area and quick questions` 中，将旧标题断言替换为：
 
@@ -26,13 +26,13 @@ assert.match(source, /aria-hidden="true"><ChatDotRound \/><\/el-icon>/)
 assert.match(source, />小奥AI助手</)
 ```
 
-- [ ] **Step 2: 运行定向测试并确认失败**
+- [x] **Step 2: 运行定向测试并确认失败**
 
 Run: `node --test test/aiChatWidget.test.js`
 
 Expected: FAIL，原因是现有组件仍使用“小奥用例AI助手”，且没有 `.chat-header-title` 容器。
 
-- [ ] **Step 3: 以最小改动实现标题区**
+- [x] **Step 3: 以最小改动实现标题区**
 
 将标题区替换为：
 
@@ -58,19 +58,19 @@ Expected: FAIL，原因是现有组件仍使用“小奥用例AI助手”，且�
 
 保持 `.chat-header h2` 的 16px 字号、`id="ai-assistant-title"` 和右侧控制按钮不变。
 
-- [ ] **Step 4: 运行定向测试并确认通过**
+- [x] **Step 4: 运行定向测试并确认通过**
 
 Run: `node --test test/aiChatWidget.test.js`
 
 Expected: PASS，所有 `AiChatWidget` 源码断言通过。
 
-- [ ] **Step 5: 运行完整前端验证**
+- [x] **Step 5: 运行完整前端验证**
 
 Run: `node --test test/*.test.js && npm run build`
 
 Expected: 110 个或更多前端测试全部通过，Vite 生产构建成功。
 
-- [ ] **Step 6: 提交实现**
+- [x] **Step 6: 提交实现**
 
 ```bash
 git add frontend/src/components/AiChatWidget.vue frontend/test/aiChatWidget.test.js
