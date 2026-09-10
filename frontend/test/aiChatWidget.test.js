@@ -13,7 +13,9 @@ test('renders an accessible, always-on-top global AI assistant launcher and pane
   assert.match(source, /aria-label="打开 AI 智能体"/)
   assert.match(source, /z-index:\s*3000/)
   assert.match(source, /v-if="isOpen"/)
-  assert.match(source, />小奥用例AI助手</)
+  assert.match(source, /class="chat-header-title"/)
+  assert.match(source, /aria-hidden="true"><ChatDotRound \/><\/el-icon>/)
+  assert.match(source, />小奥AI助手</)
   assert.match(source, /aria-label="最小化 AI 智能体"/)
   assert.match(source, /aria-label="关闭 AI 智能体"/)
   assert.match(source, /z-index:\s*3001/)
@@ -151,7 +153,8 @@ test('renders assistant content as markdown while keeping user content as text',
 test('presents the Xiaoao assistant welcome area and quick questions', () => {
   const source = readFileSync(widgetPath, 'utf8')
 
-  assert.match(source, />小奥用例AI助手</)
+  assert.match(source, /class="chat-header-title"/)
+  assert.match(source, />小奥AI助手</)
   assert.match(source, /开始一次数据查询/)
   assert.match(source, /你想了解什么？/)
   assert.match(source, /const quickQuestions = \['本周执行情况', '版本用例统计', '查看操作日志'\]/)

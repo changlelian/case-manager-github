@@ -13,7 +13,10 @@
   <transition name="chat-panel">
     <section v-if="isOpen" class="chat-panel" role="dialog" aria-modal="false" aria-labelledby="ai-assistant-title">
       <header class="chat-header">
-        <h2 id="ai-assistant-title">小奥用例AI助手</h2>
+        <div class="chat-header-title">
+          <el-icon aria-hidden="true"><ChatDotRound /></el-icon>
+          <h2 id="ai-assistant-title">小奥AI助手</h2>
+        </div>
         <div class="chat-header-actions">
           <el-button text circle aria-label="最小化 AI 智能体" @click="minimizeAndRestoreFocus">
             <el-icon><Minus /></el-icon>
@@ -338,6 +341,7 @@ onUnmounted(() => {
 }
 
 .chat-header,
+.chat-header-title,
 .chat-header-actions,
 .chat-focus,
 .chat-error,
@@ -359,6 +363,15 @@ onUnmounted(() => {
   margin: 0;
   color: inherit;
   font-size: 16px;
+}
+
+.chat-header-title {
+  gap: 6px;
+}
+
+.chat-header-title .el-icon {
+  flex: 0 0 auto;
+  font-size: 18px;
 }
 
 .chat-header-actions {
