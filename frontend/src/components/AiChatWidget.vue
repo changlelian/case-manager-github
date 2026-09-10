@@ -164,6 +164,7 @@ const router = useRouter()
 const inputRef = ref(null)
 const messagesRef = ref(null)
 const launcherRef = ref(null)
+const savedMessagesScrollTop = ref(null)
 const userRole = computed(() => localStorage.getItem('user_role') || '')
 const isAdmin = computed(() => userRole.value === 'admin')
 const quickQuestions = ['本周执行情况', '版本用例统计', '查看操作日志']
@@ -194,6 +195,20 @@ const scrollMessagesToBottom = async () => {
   }
 }
 
+const saveMessagesScrollPosition = () => {
+  const element = messagesRef.value
+  savedMessagesScrollTop.value = element ? element.scrollTop : null
+}
+
+const restoreMessagesScrollPosition = async () => {
+  await nextTick()
+  const element = messagesRef.value
+
+  if (element && savedMessagesScrollTop.value !== null) {
+    element.scrollTop = savedMessagesScrollTop.value
+  }
+}
+
 const getRoutableSources = (sources) => (Array.isArray(sources) ? sources : [])
   .map((source) => ({ source, route: getSourceRoute(source, userRole.value) }))
   .filter((item) => item.route)
@@ -210,17 +225,20 @@ const handleRetry = async () => {
   return retrying
 }
 
-const openChat = () => {
+const openChat = async () => {
   openConversationChat()
-  focusInput()
+  await restoreMessagesScrollPosition()
+  await focusInput()
 }
 
 const minimizeAndRestoreFocus = async () => {
+  saveMessagesScrollPosition()
   minimizeChat()
   await restoreLauncherFocus()
 }
 
 const closeAndRestoreFocus = async () => {
+  savedMessagesScrollTop.value = null
   closeChat()
   await restoreLauncherFocus()
 }
@@ -309,7 +327,7 @@ onUnmounted(() => {
   bottom: 24px;
   z-index: 3001;
   display: flex;
-  width: 380px;
+  width: min(440px, calc(100vw - 48px));
   height: min(720px, calc(100vh - 48px));
   flex-direction: column;
   overflow: hidden;
