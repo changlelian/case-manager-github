@@ -42,6 +42,19 @@ test('gives the assistant a taller, compact reading layout without reducing body
   assert.match(markdownBlockStyles, /margin:\s*0 0 4px/)
 })
 
+test('widens the desktop widget and restores chat scroll position after minimizing', () => {
+  const source = readFileSync(widgetPath, 'utf8')
+
+  assert.match(source, /width:\s*min\(440px, calc\(100vw - 48px\)\)/)
+  assert.match(source, /@media \(max-width: 480px\)[\s\S]*?width:\s*calc\(100vw - 24px\)/)
+  assert.match(source, /const savedMessagesScrollTop = ref\(null\)/)
+  assert.match(source, /const saveMessagesScrollPosition = \(\) => \{[\s\S]*?savedMessagesScrollTop\.value = element \? element\.scrollTop : null/)
+  assert.match(source, /const restoreMessagesScrollPosition = async \(\) => \{[\s\S]*?element\.scrollTop = savedMessagesScrollTop\.value/)
+  assert.match(source, /const openChat = async \(\) => \{[\s\S]*?await restoreMessagesScrollPosition\(\)/)
+  assert.match(source, /const minimizeAndRestoreFocus = async \(\) => \{[\s\S]*?saveMessagesScrollPosition\(\)[\s\S]*?minimizeChat\(\)/)
+  assert.match(source, /const closeAndRestoreFocus = async \(\) => \{[\s\S]*?savedMessagesScrollTop\.value = null[\s\S]*?closeChat\(\)/)
+})
+
 test('keeps assistant markdown lists compact without changing user-entered line breaks', () => {
   const source = readFileSync(widgetPath, 'utf8')
   const assistantContentStyles = source.match(/\.chat-message--assistant \.chat-message-content\s*\{[\s\S]*?\n\}/)?.[0] || ''

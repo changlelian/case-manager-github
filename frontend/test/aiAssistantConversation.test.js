@@ -355,8 +355,8 @@ test('JSON fallback receives and honors an abort signal before invoking callback
   }
 })
 
-test('legacy JSON requests receive abort signals and ignore close, minimize, and focus late answers', async () => {
-  for (const action of ['close', 'minimize', 'focus']) {
+test('legacy JSON requests receive abort signals and ignore close and focus late answers', async () => {
+  for (const action of ['close', 'focus']) {
     const activeFocus = ref({ kind: 'test_case', id: 42 })
     let resolveRequest
     let requestSignal
@@ -385,6 +385,42 @@ test('legacy JSON requests receive abort signals and ignore close, minimize, and
     assert.deepEqual(chat.messages.value, [], action)
     assert.equal(chat.lastError.value, '', action)
   }
+})
+
+test('minimizing keeps legacy JSON messages, draft, and pending answer', async () => {
+  let resolveRequest
+  let requestSignal
+  let requestStarted
+  const started = new Promise((resolve) => { requestStarted = resolve })
+  const chat = useAiAssistantConversation({
+    activeFocus: ref(null),
+    ask: (_payload, options) => new Promise((resolve) => {
+      requestSignal = options?.signal
+      resolveRequest = resolve
+      requestStarted()
+    }),
+  })
+  chat.openChat()
+  chat.draft.value = '最小化后继续接收回答'
+  const pending = chat.sendMessage()
+  await started
+  chat.draft.value = '最小化后保留的草稿'
+
+  chat.minimizeChat()
+
+  assert.equal(requestSignal.aborted, false)
+  assert.equal(chat.isOpen.value, false)
+  assert.equal(chat.draft.value, '最小化后保留的草稿')
+  assert.deepEqual(chat.messages.value, [{ role: 'user', content: '最小化后继续接收回答' }])
+
+  resolveRequest({ answer: '后台完成的回答', basis: '', sources: [] })
+  assert.equal(await pending, true)
+  chat.openChat()
+  assert.equal(chat.isOpen.value, true)
+  assert.deepEqual(chat.messages.value, [
+    { role: 'user', content: '最小化后继续接收回答' },
+    { role: 'assistant', content: '后台完成的回答', basis: '', sources: [] },
+  ])
 })
 
 test('stream HTTP 401 delegates only a normalized status and code to the centralized handler', async () => {
@@ -678,8 +714,8 @@ test('streamed safe failures and invalidated requests do not commit late chunks'
   assert.equal(failureChat.replyStage.value, '')
 })
 
-test('close, minimize, and focus changes abort stream requests and ignore late events', async () => {
-  for (const action of ['close', 'minimize', 'focus']) {
+test('close and focus changes abort stream requests and ignore late events', async () => {
+  for (const action of ['close', 'focus']) {
     const activeFocus = ref({ kind: 'test_case', id: 42 })
     let handlers
     let signal
@@ -711,6 +747,44 @@ test('close, minimize, and focus changes abort stream requests and ignore late e
     assert.equal(chat.lastError.value, '', action)
     assert.equal(chat.replyStage.value, '', action)
   }
+})
+
+test('minimizing keeps a stream request active and restores its chat history', async () => {
+  let handlers
+  let signal
+  let complete
+  const chat = useAiAssistantConversation({
+    activeFocus: ref(null),
+    askStream: (_payload, nextHandlers, nextSignal) => new Promise((resolve) => {
+      handlers = nextHandlers
+      signal = nextSignal
+      complete = resolve
+    }),
+  })
+  chat.openChat()
+  chat.draft.value = '最小化后保留流式回答'
+  const pending = chat.sendMessage()
+  chat.draft.value = '继续编辑的草稿'
+
+  chat.minimizeChat()
+  chat.openChat()
+
+  assert.equal(signal.aborted, false)
+  assert.equal(chat.isOpen.value, true)
+  assert.equal(chat.isReplying.value, true)
+
+  handlers.onStatus('answering')
+  handlers.onChunk('流式回答仍在继续。')
+  complete()
+
+  assert.equal(signal.aborted, false)
+  assert.equal(await pending, true)
+  assert.equal(chat.isOpen.value, true)
+  assert.equal(chat.draft.value, '继续编辑的草稿')
+  assert.deepEqual(chat.messages.value, [
+    { role: 'user', content: '最小化后保留流式回答' },
+    { role: 'assistant', content: '流式回答仍在继续。', basis: '', sources: [] },
+  ])
 })
 
 test('submits a global question with exactly the question field', async () => {
@@ -928,24 +1002,24 @@ test('closing clears in-memory chat and invalidates a pending request without cl
   assert.deepEqual(chat.messages.value, [])
 })
 
-test('minimizing clears in-memory chat and invalidates a pending request', async () => {
-  let resolveAnswer
+test('minimizing preserves completed in-memory chat history', async () => {
   const chat = useAiAssistantConversation({
     activeFocus: ref(null),
-    ask: () => new Promise((resolve) => {
-      resolveAnswer = resolve
-    }),
+    ask: async () => ({ answer: '已完成的回答', basis: '', sources: [] }),
   })
   chat.openChat()
-  chat.draft.value = '最小化后不应显示这个回答'
-  const pendingRequest = chat.sendMessage()
+  chat.draft.value = '已完成的问题'
+  await chat.sendMessage()
+  chat.draft.value = '最小化后保留的草稿'
 
   chat.minimizeChat()
-  resolveAnswer({ answer: '旧回答', basis: '', sources: [] })
 
   assert.equal(chat.isOpen.value, false)
-  assert.equal(await pendingRequest, false)
-  assert.deepEqual(chat.messages.value, [])
+  assert.equal(chat.draft.value, '最小化后保留的草稿')
+  assert.deepEqual(chat.messages.value, [
+    { role: 'user', content: '已完成的问题' },
+    { role: 'assistant', content: '已完成的回答', basis: '', sources: [] },
+  ])
 })
 
 test('maps only known source records to permission-safe application routes', () => {
