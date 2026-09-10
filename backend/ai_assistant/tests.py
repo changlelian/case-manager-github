@@ -2464,6 +2464,27 @@ class AiAssistantToolTests(TestCase):
             {('execution', self.visible_baseline.pk)},
         )
 
+    def test_semantic_execution_scope_candidates_are_bounded_and_permission_filtered(self):
+        candidates = assistant_tools.semantic_execution_scope_candidates(
+            self.member,
+            '查询 Visible project 执行库 Visible execution V1 都分给谁了',
+        )
+
+        self.assertEqual(candidates, [{
+            'project_id': self.visible_project.pk,
+            'project_name': 'Visible project',
+            'version_id': self.dev_version.pk,
+            'version_name': 'Visible execution V1',
+            'library_type': '执行库',
+        }])
+        self.assertEqual(
+            assistant_tools.semantic_execution_scope_candidates(
+                self.member,
+                '查询 Visible project 的执行情况',
+            ),
+            [],
+        )
+
     def test_resolve_named_execution_scope_matches_an_accessible_baseline_version(self):
         self.assertEqual(
             assistant_tools.resolve_named_execution_scope(
@@ -3052,6 +3073,105 @@ class AiAssistantServiceTests(TestCase):
             'project_id': self.project.pk,
             'version_id': self.version.pk,
         })
+
+    def test_semantic_execution_scope_uses_candidate_selection_for_assignee_summary(self):
+        baseline_version = Version.objects.create(
+            project=self.project,
+            name='Assistant V',
+            category=Version.Category.TEST_LIBRARY,
+        )
+        self.create_current_model()
+        plan = json.dumps({
+            'calls': [{
+                'tool': 'execution_summary',
+                'arguments': {
+                    'project_id': self.project.pk,
+                    'version_id': self.version.pk,
+                    'group_by': 'assignee',
+                },
+            }],
+        })
+
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[
+                self.provider_response(plan),
+                self.provider_response('已按执行者汇总。'),
+            ],
+        ) as post:
+            result = answer_assistant_question(
+                self.member,
+                f'查询 {self.project.name} 执行库 {self.version.name} 都分给谁了',
+            )
+
+        self.assertEqual(result['answer'], '已按执行者汇总。')
+        self.assertEqual(post.call_count, 2)
+        planner_payload = json.loads(
+            post.call_args_list[0].kwargs['json']['messages'][1]['content'],
+        )
+        self.assertNotIn('execution_scope', planner_payload)
+        self.assertEqual(planner_payload['execution_scope_candidates'], [{
+            'project_id': self.project.pk,
+            'project_name': self.project.name,
+            'version_id': self.version.pk,
+            'version_name': self.version.name,
+            'library_type': '执行库',
+        }, {
+            'project_id': self.project.pk,
+            'project_name': self.project.name,
+            'version_id': baseline_version.pk,
+            'version_name': baseline_version.name,
+            'library_type': '基线库',
+        }])
+
+    def test_semantic_execution_scope_rejects_scope_options(self):
+        Version.objects.create(
+            project=self.project,
+            name='Assistant V',
+            category=Version.Category.TEST_LIBRARY,
+        )
+        config = self.create_current_model()
+        question = f'查询 {self.project.name} 执行库 {self.version.name} 都分给谁了'
+        scope_options_plan = json.dumps({
+            'calls': [{'tool': 'execution_scope_options', 'arguments': {}}],
+        })
+
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            return_value=self.provider_response(scope_options_plan),
+        ) as post:
+            with self.assertRaises(AiAssistantPlanError):
+                resolve_plan(self.member, config, question, None)
+
+        post.assert_called_once()
+
+    def test_semantic_execution_scope_rejects_candidate_outside_selection(self):
+        Version.objects.create(
+            project=self.project,
+            name='Assistant V',
+            category=Version.Category.TEST_LIBRARY,
+        )
+        config = self.create_current_model()
+        question = f'查询 {self.project.name} 执行库 {self.version.name} 都分给谁了'
+        outside_candidate_plan = json.dumps({
+            'calls': [{
+                'tool': 'execution_summary',
+                'arguments': {
+                    'project_id': self.project.pk,
+                    'version_id': self.version.pk + 1000,
+                    'group_by': 'assignee',
+                },
+            }],
+        })
+
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            return_value=self.provider_response(outside_candidate_plan),
+        ) as post:
+            with self.assertRaises(AiAssistantPlanError):
+                resolve_plan(self.member, config, question, None)
+
+        post.assert_called_once()
 
     def test_named_execution_scope_rejects_a_scope_options_plan(self):
         config = self.create_current_model()
