@@ -17,14 +17,14 @@
 - Modify: `frontend/test/readmeReleaseNotes.test.js:8-24`
 - Create: `frontend/test/loginVersion.test.js`
 
-- [ ] **Step 1: 将仪表盘源码断言调整为新行为**
+- [x] **Step 1: 将仪表盘源码断言调整为新行为**
 
 将首个测试改为断言如下关键源码片段：
 
 ```js
 assert.match(dashboardSource, /v-for="note in latestReleaseNotes"/)
 assert.match(dashboardSource, /v-if="historicalReleaseNotes\.length"/)
-assert.match(dashboardSource, /<el-collapse v-model="activeReleaseHistory"/)
+assert.match(dashboardSource, /<el-collapse[^>]*v-model="activeReleaseHistory"/)
 assert.match(dashboardSource, /const activeReleaseHistory = ref\(\[\]\)/)
 assert.match(dashboardSource, /const latestReleaseDate = computed/)
 assert.match(dashboardSource, /const latestReleaseNotes = computed/)
@@ -32,7 +32,7 @@ assert.match(dashboardSource, /const historicalReleaseNotes = computed/)
 assert.match(dashboardSource, /v3\.0\.0/)
 ```
 
-- [ ] **Step 2: 将 README 测试改为验证 v3.0.0 与历史版本**
+- [x] **Step 2: 将 README 测试改为验证 v3.0.0 与历史版本**
 
 将测试名称改为 `documents the current v3.0.0 release while retaining v2.1.0 history`，断言 README 包含：
 
@@ -45,7 +45,7 @@ assert.match(dashboardSource, /v3\.0\.0/)
 '### v2.1.0（2026-09-02）',
 ```
 
-- [ ] **Step 3: 创建登录页版本断言**
+- [x] **Step 3: 创建登录页版本断言**
 
 创建 `frontend/test/loginVersion.test.js`：
 
@@ -64,7 +64,7 @@ test('shows the current v3.0.0 version on the login page', () => {
 })
 ```
 
-- [ ] **Step 4: 运行定向测试并确认失败**
+- [x] **Step 4: 运行定向测试并确认失败**
 
 Run: `node --test test/dashboardReleaseNotes.test.js test/readmeReleaseNotes.test.js test/loginVersion.test.js`
 
@@ -77,7 +77,7 @@ Expected: FAIL，因为当前仪表盘未区分最新和历史条目，README �
 - Modify: `frontend/src/views/Login.vue:47-50`
 - Modify: `README.md:3-50`
 
-- [ ] **Step 1: 向 `releaseNotes` 顶部加入 v3.0.0 条目**
+- [x] **Step 1: 向 `releaseNotes` 顶部加入 v3.0.0 条目**
 
 在现有 v2.1.0 条目前加入两条 `2026-09-10 / v3.0.0` 记录：
 
@@ -102,7 +102,7 @@ Expected: FAIL，因为当前仪表盘未区分最新和历史条目，README �
 },
 ```
 
-- [ ] **Step 2: 为最新与历史更新声明响应式分组状态**
+- [x] **Step 2: 为最新与历史更新声明响应式分组状态**
 
 在 `releaseNotes` 后增加：
 
@@ -113,7 +113,7 @@ const latestReleaseNotes = computed(() => releaseNotes.filter((note) => note.dat
 const historicalReleaseNotes = computed(() => releaseNotes.filter((note) => note.date !== latestReleaseDate.value))
 ```
 
-- [ ] **Step 3: 修改仪表盘模板为最新直显、历史折叠**
+- [x] **Step 3: 修改仪表盘模板为最新直显、历史折叠**
 
 保留每个 `article.release-note` 的现有内容，但最新区循环改为 `latestReleaseNotes`。在其后仅当 `historicalReleaseNotes.length` 非零时，渲染：
 
@@ -144,11 +144,11 @@ const historicalReleaseNotes = computed(() => releaseNotes.filter((note) => note
 </el-collapse>
 ```
 
-- [ ] **Step 4: 添加折叠区域的局部样式**
+- [x] **Step 4: 添加折叠区域的局部样式**
 
 在 `Dashboard.vue` 的更新说明样式旁增加 `.release-history`、`.release-history-title` 和 `.release-history-list` 样式：折叠标题保持 14px、深色文字、无额外边框；历史条目复用 `.release-note` 的网格布局并与最新区留出 8px 间距。移动端继续让 `.release-note` 单列显示。
 
-- [ ] **Step 5: 同步登录页与 README**
+- [x] **Step 5: 同步登录页与 README**
 
 将 `Login.vue` 中的文案改为：
 
@@ -158,13 +158,13 @@ const historicalReleaseNotes = computed(() => releaseNotes.filter((note) => note
 
 将 README 顶部改为 `当前版本：**v3.0.0**`，在 `## 更新说明` 下、AI 智能体说明之前加入 `### v3.0.0（2026-09-10）`，按“小奥 AI 助手”“只读测试数据查询”“模型与 Skill 管理”“用例详情体验”四个小节写入与 `releaseNotes` 对应的用户可见内容，保留其后的 v2.1.0 原文。
 
-- [ ] **Step 6: 运行定向测试并确认通过**
+- [x] **Step 6: 运行定向测试并确认通过**
 
 Run: `node --test test/dashboardReleaseNotes.test.js test/readmeReleaseNotes.test.js test/loginVersion.test.js`
 
 Expected: PASS，仪表盘、README 和登录页的 v3.0.0 断言全部通过。
 
-- [ ] **Step 7: 执行完整前端验证并提交**
+- [x] **Step 7: 执行完整前端验证并提交**
 
 Run: `node --test test/*.test.js && npm run build`
 
