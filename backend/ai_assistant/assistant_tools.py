@@ -173,9 +173,7 @@ def search_test_cases(user, arguments):
 
 
 def execution_summary(user, arguments):
-    queryset = accessible_test_cases_for_agent(user).filter(
-        version__category=Version.Category.DEV_LIBRARY,
-    )
+    queryset = accessible_test_cases_for_agent(user)
     for argument_key, lookup in (
         ('project_id', 'project_id'),
         ('version_id', 'version_id'),
@@ -223,7 +221,7 @@ def execution_summary(user, arguments):
     source_ids = queryset.values_list('id', flat=True)[:SOURCE_LIMIT]
     return _result(
         'execution_summary',
-        '基于当前权限范围内执行库测试用例的状态和负责人汇总，不触发执行或写入。',
+        '基于当前权限范围内基线库和执行库测试用例的状态和负责人汇总，不触发执行或写入。',
         records,
         {
             'total': aggregates['total'],
@@ -516,10 +514,8 @@ def ai_model_summary(user, arguments):
 
 
 def execution_scope_options(user, arguments):
-    """Return only bounded execution-library project and version selectors."""
-    queryset = accessible_versions(user).filter(
-        category=Version.Category.DEV_LIBRARY,
-    )
+    """Return only bounded baseline and execution-library scope selectors."""
+    queryset = accessible_versions(user)
     project_count = queryset.order_by().values('project_id').distinct().count()
     project_rows = queryset.order_by().values(
         'project_id', 'project__name', 'project__code',
@@ -530,7 +526,7 @@ def execution_scope_options(user, arguments):
     for project_row in project_rows:
         project_id = project_row['project_id']
         versions = list(queryset.filter(project_id=project_id).order_by('id').values(
-            'id', 'name',
+            'id', 'name', 'category',
         )[:EXECUTION_SCOPE_VERSION_LIMIT])
         records.append({
             'project': {
@@ -538,14 +534,18 @@ def execution_scope_options(user, arguments):
                 'name': project_row['project__name'],
                 'code': project_row['project__code'],
             },
-            'versions': versions,
+            'versions': [{
+                'id': version['id'],
+                'name': version['name'],
+                'library_type': Version.Category(version['category']).label,
+            } for version in versions],
         })
         source_values.append(('project', project_id))
         source_values.extend(('version', version['id']) for version in versions)
 
     return _result(
         'execution_scope_options',
-        '基于当前权限范围内执行库项目及版本的受限列表，不包含用例正文或执行明细。',
+        '基于当前权限范围内基线库和执行库项目及版本的受限列表，不包含用例正文或执行明细。',
         records,
         {
             'project_count': project_count,
@@ -563,15 +563,15 @@ def _normalize_execution_scope_name(value):
 
 
 def resolve_named_execution_scope(user, question):
-    """Return IDs only when one accessible execution project/version pair matches."""
+    """Return IDs only when one accessible project/version pair matches."""
     normalized_question = _normalize_execution_scope_name(question)
     if not normalized_question:
         return None
 
     matches = []
-    rows = accessible_versions(user).filter(
-        category=Version.Category.DEV_LIBRARY,
-    ).values('project_id', 'project__name', 'id', 'name')
+    rows = accessible_versions(user).values(
+        'project_id', 'project__name', 'id', 'name',
+    )
     for row in rows:
         project_name = _normalize_execution_scope_name(row['project__name'])
         version_name = _normalize_execution_scope_name(row['name'])

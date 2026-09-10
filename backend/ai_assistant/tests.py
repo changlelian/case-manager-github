@@ -2367,9 +2367,9 @@ class AiAssistantToolTests(TestCase):
             {record['id'] for record in results['search_test_cases']['records']},
             {self.visible_pass.pk, self.visible_fail.pk, self.hidden_case.pk},
         )
-        self.assertEqual(results['execution_summary']['metrics']['total'], 3)
+        self.assertEqual(results['execution_summary']['metrics']['total'], 4)
         self.assertEqual(results['execution_summary']['metrics']['status_counts'], {
-            'pass': 1, 'fail': 2, 'na': 0, 'pending': 0,
+            'pass': 1, 'fail': 2, 'na': 0, 'pending': 1,
         })
         member_execution = execute_tool(
             self.admin,
@@ -2405,7 +2405,7 @@ class AiAssistantToolTests(TestCase):
         )
         self.assertEqual(results['ai_model_summary']['records'][0]['id'], self.ai_model.pk)
 
-    def test_execution_scope_options_lists_only_accessible_execution_versions(self):
+    def test_execution_scope_options_lists_accessible_baseline_and_execution_versions(self):
         result = execute_tool(self.member, 'execution_scope_options', {})
 
         self.assertEqual(result['records'], [{
@@ -2417,6 +2417,11 @@ class AiAssistantToolTests(TestCase):
             'versions': [{
                 'id': self.dev_version.pk,
                 'name': 'Visible execution V1',
+                'library_type': '执行库',
+            }, {
+                'id': self.case_version.pk,
+                'name': 'Visible baseline V1',
+                'library_type': '基线库',
             }],
         }])
         self.assertEqual(result['metrics'], {
@@ -2430,6 +2435,44 @@ class AiAssistantToolTests(TestCase):
             {
                 ('project', self.visible_project.pk),
                 ('version', self.dev_version.pk),
+                ('version', self.case_version.pk),
+            },
+        )
+
+    def test_execution_summary_includes_accessible_baseline_cases(self):
+        result = execute_tool(
+            self.member,
+            'execution_summary',
+            {
+                'project_id': self.visible_project.pk,
+                'version_id': self.case_version.pk,
+            },
+        )
+
+        self.assertEqual(result['metrics'], {
+            'total': 1,
+            'status_counts': {'pass': 0, 'fail': 0, 'na': 0, 'pending': 1},
+            'assigned': 0,
+            'unassigned': 1,
+            'group_by': 'status',
+        })
+        self.assertEqual(result['records'], [
+            {'group': {'status': 'pending'}, 'case_count': 1},
+        ])
+        self.assertEqual(
+            {(source['kind'], source['id']) for source in result['sources']},
+            {('execution', self.visible_baseline.pk)},
+        )
+
+    def test_resolve_named_execution_scope_matches_an_accessible_baseline_version(self):
+        self.assertEqual(
+            assistant_tools.resolve_named_execution_scope(
+                self.member,
+                '查询 Visible project 的 Visible baseline V1 执行情况',
+            ),
+            {
+                'project_id': self.visible_project.pk,
+                'version_id': self.case_version.pk,
             },
         )
 
@@ -2471,6 +2514,17 @@ class AiAssistantToolTests(TestCase):
                 '查询 Visible project 的 Visible execution V1 执行情况',
             ),
         )
+        Version.objects.create(
+            project=self.visible_project,
+            name='Visible baseline V1',
+            category=Version.Category.DEV_LIBRARY,
+        )
+        self.assertIsNone(
+            resolver(
+                self.member,
+                '查询 Visible project 的 Visible baseline V1 执行情况',
+            ),
+        )
 
     def test_member_permissions_restrict_cross_project_and_admin_data(self):
         cases = execute_tool(self.member, 'search_test_cases', {'query': 'login'})
@@ -2479,7 +2533,7 @@ class AiAssistantToolTests(TestCase):
             {self.visible_pass.pk, self.visible_fail.pk},
         )
         execution = execute_tool(self.member, 'execution_summary', {})
-        self.assertEqual(execution['metrics']['total'], 2)
+        self.assertEqual(execution['metrics']['total'], 3)
         self.assertNotIn(
             self.hidden_case.pk,
             {source['id'] for source in execution['sources']},
