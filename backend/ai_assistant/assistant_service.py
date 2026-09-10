@@ -27,7 +27,12 @@ from .assistant_contracts import (
     AiAssistantSourceSerializer,
     AiAssistantToolPlanSerializer,
 )
-from .assistant_tools import SOURCE_LIMIT, TOOL_RESULT_LIMIT, execute_tool
+from .assistant_tools import (
+    SOURCE_LIMIT,
+    TOOL_RESULT_LIMIT,
+    execute_tool,
+    resolve_named_execution_scope,
+)
 from .services import (
     AiChatServiceError,
     AiModelNotConfiguredError,
@@ -91,6 +96,8 @@ PLANNER_SYSTEM_PROMPT = (
     '焦点不会限制其他全局问题；问题未明确指当前用例时，不得自动传入 test_case_id。'
     '当测试用例或执行问题未明确项目和版本范围时，调用 '
     'execution_scope_options，不得改用宽泛的用例或执行汇总查询。'
+    '当请求载荷提供 execution_scope 时，测试用例、执行和版本统计查询必须使用其中 '
+    '支持的精确 project_id 与 version_id，且不得调用 execution_scope_options。'
 )
 
 ANSWER_SYSTEM_PROMPT = (
@@ -414,8 +421,12 @@ def parse_plan(content, candidate_slugs=()):
         raise _clarification_error() from exc
 
 
-def _direct_plan(normalized_question, normalized_focus):
-    if _needs_execution_scope_clarification(normalized_question, normalized_focus):
+def _direct_plan(normalized_question, normalized_focus, execution_scope=None):
+    if _needs_execution_scope_clarification(
+        normalized_question,
+        normalized_focus,
+        execution_scope=execution_scope,
+    ):
         return {'calls': [{'tool': 'execution_scope_options', 'arguments': {}}]}
     calls_by_question = {
         '版本用例统计': {'tool': 'version_case_counts', 'arguments': {}},
@@ -440,17 +451,26 @@ def _direct_plan(normalized_question, normalized_focus):
     return {'calls': [call]}
 
 
-def _needs_execution_scope_clarification(normalized_question, normalized_focus):
-    """Detect an unscoped case/execution request before any provider call."""
-    if normalized_focus is not None:
-        return False
+def _is_execution_scope_question(normalized_question):
+    """Return whether the request needs an execution-library scope."""
     has_specific_case_search = any(
         term in normalized_question for term in ('标题', '名称', '名字', '包含')
     )
-    is_case_or_execution_question = (
+    return (
         '执行' in normalized_question
         or ('测试用例' in normalized_question and not has_specific_case_search)
     )
+
+
+def _needs_execution_scope_clarification(
+    normalized_question,
+    normalized_focus,
+    execution_scope=None,
+):
+    """Detect an unscoped case/execution request before any provider call."""
+    if normalized_focus is not None or execution_scope is not None:
+        return False
+    is_case_or_execution_question = _is_execution_scope_question(normalized_question)
     has_named_scope = (
         ('项目' in normalized_question and '版本' in normalized_question)
         or '当前版本' in normalized_question
@@ -463,6 +483,7 @@ def _plan_cache_key(
     config,
     normalized_question,
     normalized_focus,
+    execution_scope,
     skills_signature,
 ):
     updated_at = getattr(config, 'updated_at', None)
@@ -482,6 +503,7 @@ def _plan_cache_key(
         ),
         normalized_question,
         tuple(sorted(normalized_focus.items())) if normalized_focus else None,
+        tuple(sorted(execution_scope.items())) if execution_scope else None,
         skills_signature,
     )
 
@@ -553,6 +575,26 @@ def _clone_flight_error(error):
     return AiChatServiceError()
 
 
+def _validate_named_execution_scope_plan(plan, execution_scope):
+    """Keep an already resolved scope from falling back to broad selectors."""
+    if execution_scope is None:
+        return
+
+    scoped_tools = {
+        'search_test_cases',
+        'execution_summary',
+        'version_case_counts',
+    }
+    for call in plan['calls']:
+        if call['tool'] == 'execution_scope_options':
+            raise AiAssistantPlanError('Resolved execution scope cannot request options.')
+        if call['tool'] in scoped_tools and (
+            call['arguments'].get('project_id') != execution_scope['project_id']
+            or call['arguments'].get('version_id') != execution_scope['version_id']
+        ):
+            raise AiAssistantPlanError('Resolved execution scope must be used exactly.')
+
+
 def resolve_plan(
     user,
     config,
@@ -563,7 +605,19 @@ def resolve_plan(
     session=None,
 ):
     """Return a validated plan and its non-sensitive resolution route."""
-    direct_plan = _direct_plan(normalized_question, normalized_focus)
+    execution_scope = (
+        resolve_named_execution_scope(user, normalized_question)
+        if (
+            normalized_focus is None
+            and _is_execution_scope_question(normalized_question)
+        )
+        else None
+    )
+    direct_plan = _direct_plan(
+        normalized_question,
+        normalized_focus,
+        execution_scope=execution_scope,
+    )
     if direct_plan is not None and not candidates:
         return parse_plan(_json_message(direct_plan)), 'direct'
     if direct_plan is not None:
@@ -582,6 +636,7 @@ def resolve_plan(
         config,
         normalized_question,
         normalized_focus,
+        execution_scope,
         _skill_signature(skills),
     )
     cached_plan, flight, owns_flight = _acquire_plan_flight(cache_key)
@@ -620,6 +675,8 @@ def resolve_plan(
                 for skill, _, matching_keywords in planner_candidates
             ],
         }
+        if execution_scope is not None:
+            planner_payload['execution_scope'] = execution_scope
         planner_content = _post_model_messages(config, [
             {
                 'role': 'system',
@@ -636,6 +693,7 @@ def resolve_plan(
             planner_content,
             candidate_slugs=[skill.slug for skill, _, _ in planner_candidates],
         )
+        _validate_named_execution_scope_plan(plan, execution_scope)
         _cache_plan(cache_key, plan)
     except BaseException as exc:
         _complete_plan_flight(cache_key, flight, error=exc)

@@ -25,7 +25,7 @@ from orgs.models import Department
 from projects.models import Project, Version
 from system_settings.models import SystemSetting
 from testcases.models import TestCase as TestCaseModel, TestCaseLog
-from . import assistant_service, services, views
+from . import assistant_service, assistant_tools, services, views
 from .assistant_access import (
     ACTIVITY_LOG_SAFE_FIELDS,
     AI_MODEL_SAFE_FIELDS,
@@ -2360,6 +2360,45 @@ class AiAssistantToolTests(TestCase):
             },
         )
 
+    def test_resolve_named_execution_scope_requires_one_accessible_pair(self):
+        resolver = getattr(assistant_tools, 'resolve_named_execution_scope', None)
+
+        self.assertIsNotNone(resolver)
+        self.assertEqual(
+            resolver(
+                self.member,
+                '查询  visible PROJECT 的 Visible  execution V1 测试用例执行情况',
+            ),
+            {'project_id': self.visible_project.pk, 'version_id': self.dev_version.pk},
+        )
+        self.assertIsNone(
+            resolver(self.member, '查询 Visible project 的执行情况'),
+        )
+        self.assertIsNone(
+            resolver(
+                self.member,
+                '查询 Hidden project 的 Hidden execution V1 执行情况',
+            ),
+        )
+        ambiguous_project = Project.objects.create(
+            name='Visible project',
+            code='VISIBLE-SECOND',
+            owner=self.owner,
+            department=self.department,
+        )
+        ambiguous_project.members.add(self.member)
+        Version.objects.create(
+            project=ambiguous_project,
+            name='Visible execution V1',
+            category=Version.Category.DEV_LIBRARY,
+        )
+        self.assertIsNone(
+            resolver(
+                self.member,
+                '查询 Visible project 的 Visible execution V1 执行情况',
+            ),
+        )
+
     def test_member_permissions_restrict_cross_project_and_admin_data(self):
         cases = execute_tool(self.member, 'search_test_cases', {'query': 'login'})
         self.assertEqual(
@@ -2852,6 +2891,58 @@ class AiAssistantServiceTests(TestCase):
 
         self.assertEqual(result['answer'], '已按指定范围查询。')
         self.assertEqual(post.call_count, 2)
+
+    def test_named_execution_scope_uses_the_normal_planner_with_exact_ids(self):
+        self.create_current_model()
+        plan = json.dumps({
+            'calls': [{
+                'tool': 'execution_summary',
+                'arguments': {
+                    'project_id': self.project.pk,
+                    'version_id': self.version.pk,
+                },
+            }],
+        })
+
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            side_effect=[
+                self.provider_response(plan),
+                self.provider_response('已按指定范围查询。'),
+            ],
+        ) as post:
+            result = answer_assistant_question(
+                self.member,
+                f'查询 {self.project.name} {self.version.name} 的测试用例执行情况',
+            )
+
+        self.assertEqual(result['answer'], '已按指定范围查询。')
+        self.assertEqual(post.call_count, 2)
+        planner_payload = json.loads(
+            post.call_args_list[0].kwargs['json']['messages'][1]['content'],
+        )
+        self.assertEqual(planner_payload['execution_scope'], {
+            'project_id': self.project.pk,
+            'version_id': self.version.pk,
+        })
+
+    def test_named_execution_scope_rejects_a_scope_options_plan(self):
+        config = self.create_current_model()
+        scope_options_plan = json.dumps({
+            'calls': [{'tool': 'execution_scope_options', 'arguments': {}}],
+        })
+
+        with patch(
+            'ai_assistant.assistant_service.requests.post',
+            return_value=self.provider_response(scope_options_plan),
+        ):
+            with self.assertRaises(AiAssistantPlanError):
+                resolve_plan(
+                    self.member,
+                    config,
+                    f'查询 {self.project.name} {self.version.name} 的测试用例执行情况',
+                    None,
+                )
 
     def test_global_prompt_constraints_are_sent_to_both_provider_system_messages(self):
         self.write_skill(
@@ -4310,6 +4401,44 @@ class AiAssistantServiceTests(TestCase):
             'Markdown 表格',
             session.post.call_args.kwargs['json']['messages'][0]['content'],
         )
+
+    def test_stream_named_execution_scope_uses_planner_with_exact_ids(self):
+        self.create_current_model()
+        plan = json.dumps({
+            'calls': [{
+                'tool': 'execution_summary',
+                'arguments': {
+                    'project_id': self.project.pk,
+                    'version_id': self.version.pk,
+                },
+            }],
+        })
+        session = Mock()
+        session.post.side_effect = [
+            self.provider_response(plan),
+            self.streamed_provider_response([
+                'data: {"choices":[{"delta":{"content":"已完成查询。"}}]}',
+                b'data: [DONE]',
+            ]),
+        ]
+
+        with patch(
+            'ai_assistant.assistant_service.requests.Session',
+            return_value=session,
+        ):
+            events = self.stream_events(
+                f'查询 {self.project.name} {self.version.name} 的测试用例执行情况',
+            )
+
+        self.assertEqual(session.post.call_count, 2)
+        planner_payload = json.loads(
+            session.post.call_args_list[0].kwargs['json']['messages'][1]['content'],
+        )
+        self.assertEqual(planner_payload['execution_scope'], {
+            'project_id': self.project.pk,
+            'version_id': self.version.pk,
+        })
+        self.assertEqual(events[-1], ('complete', {}))
 
     def test_stream_identity_answer_does_not_use_provider_session(self):
         fixed_reply = (
