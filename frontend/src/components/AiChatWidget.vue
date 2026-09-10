@@ -680,6 +680,14 @@ onUnmounted(() => {
   flex: 1;
 }
 
+.chat-composer .el-button {
+  flex: 0 0 52px;
+  width: 52px;
+  min-width: 52px;
+  height: 52px;
+  padding: 0;
+}
+
 .chat-composer .el-input :deep(.el-textarea__inner):focus {
   border-color: #6b9ed2;
   box-shadow: 0 0 0 2px rgb(65 132 198 / 14%);
