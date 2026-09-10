@@ -5,15 +5,22 @@ import test from 'node:test'
 
 const dashboardPath = fileURLToPath(new URL('../src/views/Dashboard.vue', import.meta.url))
 
-test('shows dated release notes to every dashboard user', () => {
+test('shows the newest dated release notes and collapses historical releases', () => {
   const dashboardSource = readFileSync(dashboardPath, 'utf8')
 
   assert.match(dashboardSource, /<h3>更新说明<\/h3>/)
   assert.match(dashboardSource, /全员可见/)
-  assert.match(dashboardSource, /v-for="note in releaseNotes"/)
+  assert.match(dashboardSource, /v-for="note in latestReleaseNotes"/)
+  assert.match(dashboardSource, /v-if="historicalReleaseNotes\.length"/)
+  assert.match(dashboardSource, /<el-collapse[^>]*v-model="activeReleaseHistory"/)
+  assert.match(dashboardSource, /const activeReleaseHistory = ref\(\[\]\)/)
+  assert.match(dashboardSource, /const latestReleaseDate = computed/)
+  assert.match(dashboardSource, /const latestReleaseNotes = computed/)
+  assert.match(dashboardSource, /const historicalReleaseNotes = computed/)
   assert.match(dashboardSource, /\{\{ note\.date \}\}/)
   assert.match(dashboardSource, /\{\{ item \}\}/)
   assert.match(dashboardSource, /const releaseNotes = \[/)
+  assert.match(dashboardSource, /v3\.0\.0/)
 })
 
 test('documents the complete v2.1.0 scope by functional area', () => {

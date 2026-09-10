@@ -153,7 +153,7 @@
         <el-tag size="small" effect="plain" class="release-visibility">全员可见</el-tag>
       </div>
       <div class="release-notes-list">
-        <article v-for="note in releaseNotes" :key="`${note.date}-${note.version}-${note.title}`" class="release-note">
+        <article v-for="note in latestReleaseNotes" :key="`${note.date}-${note.version}-${note.title}`" class="release-note">
           <time class="release-date">{{ note.date }}</time>
           <div class="release-note-main">
             <div class="release-note-title">
@@ -165,6 +165,30 @@
             </ul>
           </div>
         </article>
+        <el-collapse v-if="historicalReleaseNotes.length" v-model="activeReleaseHistory" class="release-history">
+          <el-collapse-item name="history">
+            <template #title>
+              <div class="release-history-title">
+                <strong>历史更新</strong>
+                <span>{{ historicalReleaseNotes[0].date }} · {{ historicalReleaseNotes[0].version }}</span>
+              </div>
+            </template>
+            <div class="release-history-list">
+              <article v-for="note in historicalReleaseNotes" :key="`${note.date}-${note.version}-${note.title}`" class="release-note">
+                <time class="release-date">{{ note.date }}</time>
+                <div class="release-note-main">
+                  <div class="release-note-title">
+                    <strong>{{ note.title }}</strong>
+                    <el-tag size="small" effect="plain">{{ note.version }}</el-tag>
+                  </div>
+                  <ul>
+                    <li v-for="item in note.items" :key="item">{{ item }}</li>
+                  </ul>
+                </div>
+              </article>
+            </div>
+          </el-collapse-item>
+        </el-collapse>
       </div>
     </el-card>
   </section>
@@ -191,6 +215,24 @@ const logsLoading = ref(false)
 let chartInstance = null
 
 const releaseNotes = [
+  {
+    date: '2026-09-10',
+    version: 'v3.0.0',
+    title: '小奥 AI 助手与只读查询',
+    items: [
+      '所有业务页面提供小奥 AI 助手浮窗入口；支持最小化后保留会话、Markdown 与流式回答、来源跳转，以及可横向滚动的数据表格。',
+      'AI 支持基线库和执行库的测试用例、执行状态、分配情况、版本数量、统计与操作日志只读查询；项目或版本不明确时会给出可选范围。',
+    ],
+  },
+  {
+    date: '2026-09-10',
+    version: 'v3.0.0',
+    title: '模型、Skill 与用例详情体验',
+    items: [
+      '管理员可在系统内维护模型配置和多条 Markdown Skill 约束，回答时叠加通用与语义约束。',
+      '用例详情的浏览模式支持成员备注维护，变更记录以更紧凑的时间线展示。',
+    ],
+  },
   {
     date: '2026-09-02',
     version: 'v2.1.0',
@@ -236,6 +278,10 @@ const releaseNotes = [
   },
 ]
 
+const activeReleaseHistory = ref([])
+const latestReleaseDate = computed(() => releaseNotes[0]?.date || '')
+const latestReleaseNotes = computed(() => releaseNotes.filter((note) => note.date === latestReleaseDate.value))
+const historicalReleaseNotes = computed(() => releaseNotes.filter((note) => note.date !== latestReleaseDate.value))
 const projectOptions = computed(() => toDashboardProjectOptions(projects.value))
 const currentDate = computed(() => new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric',
@@ -731,6 +777,49 @@ onUnmounted(() => {
 
 .release-notes-list {
   padding: 4px 20px;
+}
+
+.release-history {
+  margin-top: 8px;
+  border-top: 1px solid #edf0f4;
+  border-bottom: 0;
+}
+
+.release-history :deep(.el-collapse-item__header) {
+  min-height: 42px;
+  padding: 0;
+  border-bottom: 0;
+  background: transparent;
+}
+
+.release-history :deep(.el-collapse-item__wrap) {
+  border-bottom: 0;
+  background: transparent;
+}
+
+.release-history-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.release-history-title strong {
+  color: #475467;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.release-history-title span {
+  overflow: hidden;
+  color: #98a2b3;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.release-history-list {
+  padding: 0 0 4px;
 }
 
 .release-note {

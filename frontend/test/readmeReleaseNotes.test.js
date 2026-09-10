@@ -5,11 +5,16 @@ import test from 'node:test'
 
 const readmePath = fileURLToPath(new URL('../../README.md', import.meta.url))
 
-test('documents the complete v2.1.0 release in the project README', () => {
+test('documents the current v3.0.0 release while retaining v2.1.0 history', () => {
   const readme = readFileSync(readmePath, 'utf8')
 
   ;[
     '## 更新说明',
+    '当前版本：**v3.0.0**',
+    '### v3.0.0（2026-09-10）',
+    '小奥 AI 助手',
+    '只读测试数据查询',
+    '模型与 Skill 管理',
     '### v2.1.0（2026-09-02）',
     '用例库与版本管理',
     '导入与批量维护',
@@ -18,5 +23,5 @@ test('documents the complete v2.1.0 release in the project README', () => {
     '飞书',
     '用例基线',
     '用例执行',
-  ].forEach(item => assert.match(readme, new RegExp(item)))
+  ].forEach(item => assert.ok(readme.includes(item), `missing release note: ${item}`))
 })
