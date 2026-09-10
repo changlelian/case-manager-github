@@ -767,15 +767,20 @@ test('minimizing keeps a stream request active and restores its chat history', a
   chat.draft.value = '继续编辑的草稿'
 
   chat.minimizeChat()
+  chat.openChat()
+
+  assert.equal(signal.aborted, false)
+  assert.equal(chat.isOpen.value, true)
+  assert.equal(chat.isReplying.value, true)
+
   handlers.onStatus('answering')
   handlers.onChunk('流式回答仍在继续。')
   complete()
 
   assert.equal(signal.aborted, false)
   assert.equal(await pending, true)
-  assert.equal(chat.isOpen.value, false)
+  assert.equal(chat.isOpen.value, true)
   assert.equal(chat.draft.value, '继续编辑的草稿')
-  chat.openChat()
   assert.deepEqual(chat.messages.value, [
     { role: 'user', content: '最小化后保留流式回答' },
     { role: 'assistant', content: '流式回答仍在继续。', basis: '', sources: [] },
