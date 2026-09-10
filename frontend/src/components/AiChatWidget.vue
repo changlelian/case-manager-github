@@ -490,6 +490,8 @@ onUnmounted(() => {
 }
 
 .chat-message--assistant .chat-message-content {
+  max-width: 100%;
+  overflow-x: auto;
   white-space: normal;
 }
 
@@ -521,18 +523,18 @@ onUnmounted(() => {
 }
 .chat-message-content :deep(table) {
   display: table;
-  width: 100%;
-  max-width: 100%;
+  width: max-content;
+  min-width: 100%;
   margin: 0 0 4px;
-  table-layout: fixed;
+  table-layout: auto;
   border-collapse: collapse;
 }
 .chat-message-content :deep(th),
 .chat-message-content :deep(td) {
   padding: 4px 6px;
   border: 1px solid #dbe4ee;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow-wrap: normal;
 }
 .chat-message-content :deep(code) {
   padding: 2px 5px;

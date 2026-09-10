@@ -112,16 +112,24 @@ test('shows the updating processing detail in one clipped line below the reply s
   assert.match(detailStyles, /text-overflow:\s*ellipsis/)
 })
 
-test('keeps Markdown table headers and bodies in one responsive table layout', () => {
+test('keeps wide Markdown tables readable with horizontal scrolling', () => {
   const source = readFileSync(widgetPath, 'utf8')
+  const assistantContentStyles = source.match(
+    /\.chat-message--assistant \.chat-message-content\s*\{[\s\S]*?\n\}/,
+  )?.[0] || ''
   const tableStyles = source.match(/\.chat-message-content :deep\(table\)\s*\{[\s\S]*?\n\}/)?.[0] || ''
   const cellStyles = source.match(/\.chat-message-content :deep\(th\),[\s\S]*?\n\}/)?.[0] || ''
 
+  assert.match(assistantContentStyles, /overflow-x:\s*auto/)
   assert.match(tableStyles, /display:\s*table/)
-  assert.match(tableStyles, /width:\s*100%/)
-  assert.match(tableStyles, /table-layout:\s*fixed/)
-  assert.match(cellStyles, /white-space:\s*normal/)
-  assert.match(cellStyles, /overflow-wrap:\s*anywhere/)
+  assert.match(tableStyles, /width:\s*max-content/)
+  assert.match(tableStyles, /min-width:\s*100%/)
+  assert.match(tableStyles, /table-layout:\s*auto/)
+  assert.match(cellStyles, /white-space:\s*nowrap/)
+  assert.match(cellStyles, /overflow-wrap:\s*normal/)
+  assert.doesNotMatch(tableStyles, /max-width:/)
+  assert.doesNotMatch(tableStyles, /table-layout:\s*fixed/)
+  assert.doesNotMatch(cellStyles, /overflow-wrap:\s*anywhere/)
 })
 
 test('mounts exactly one shared widget inside the protected layout', () => {
