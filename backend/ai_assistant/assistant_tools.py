@@ -6,6 +6,7 @@ projections with model serialization or unrestricted ``values()`` calls.
 """
 
 from collections.abc import Mapping
+import re
 
 from django.db.models import Count, Q
 
@@ -554,6 +555,39 @@ def execution_scope_options(user, arguments):
         },
         _sources(source_values),
     )
+
+
+def _normalize_execution_scope_name(value):
+    """Normalize names for a narrow, whitespace-insensitive scope match."""
+    return re.sub(r'\s+', '', str(value or '')).casefold()
+
+
+def resolve_named_execution_scope(user, question):
+    """Return IDs only when one accessible execution project/version pair matches."""
+    normalized_question = _normalize_execution_scope_name(question)
+    if not normalized_question:
+        return None
+
+    matches = []
+    rows = accessible_versions(user).filter(
+        category=Version.Category.DEV_LIBRARY,
+    ).values('project_id', 'project__name', 'id', 'name')
+    for row in rows:
+        project_name = _normalize_execution_scope_name(row['project__name'])
+        version_name = _normalize_execution_scope_name(row['name'])
+        if (
+            project_name
+            and version_name
+            and project_name in normalized_question
+            and version_name in normalized_question
+        ):
+            matches.append({
+                'project_id': row['project_id'],
+                'version_id': row['id'],
+            })
+            if len(matches) > 1:
+                return None
+    return matches[0] if matches else None
 
 
 TOOL_HANDLERS = {
