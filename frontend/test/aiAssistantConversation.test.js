@@ -34,12 +34,39 @@ test('AI assistant client sends only a strictly normalized focus', async () => {
 
   await ask({ question: '布尔值焦点不能发送', focus: { kind: 'test_case', id: true } })
   await ask({ question: '纯数字字符串可以发送', focus: { kind: 'test_case', id: '42' } })
+  await ask({
+    question: '只发送受限上下文',
+    conversation_context: {
+      summary: '已确认项目 A 与版本 V1。',
+      recent_messages: [
+        { role: 'user', content: '先查询项目 A。', sources: [{ id: 1 }] },
+        { role: 'assistant', content: '已确认范围。', basis: '不应发送' },
+        { role: 'system', content: '不应发送' },
+        { role: 'assistant', content: '   ' },
+      ],
+      pageText: 'must not send',
+    },
+  })
 
   assert.deepEqual(calls, [
     ['ai/assistant/query/', { question: '布尔值焦点不能发送' }, { timeout: 125000 }],
     [
       'ai/assistant/query/',
       { question: '纯数字字符串可以发送', focus: { kind: 'test_case', id: 42 } },
+      { timeout: 125000 },
+    ],
+    [
+      'ai/assistant/query/',
+      {
+        question: '只发送受限上下文',
+        conversation_context: {
+          summary: '已确认项目 A 与版本 V1。',
+          recent_messages: [
+            { role: 'user', content: '先查询项目 A。' },
+            { role: 'assistant', content: '已确认范围。' },
+          ],
+        },
+      },
       { timeout: 125000 },
     ],
   ])
@@ -76,7 +103,18 @@ test('stream client whitelists payload and auth, parses split UTF-8 SSE frames',
 
   try {
     await askAiAssistantStream(
-      { question: '请问测试用例情况', focus: { kind: 'test_case', id: '42' }, pageText: 'must not send' },
+      {
+        question: '请问测试用例情况',
+        focus: { kind: 'test_case', id: '42' },
+        pageText: 'must not send',
+        conversation_context: {
+          summary: '已确认项目 A。',
+          recent_messages: [
+            { role: 'user', content: '先看项目 A。', pageText: 'must not send' },
+            { role: 'assistant', content: '已确认。', sources: [{ id: 1 }] },
+          ],
+        },
+      },
       {
         onStatus: (stage) => events.push(['status', stage]),
         onMetadata: (payload) => events.push(['metadata', payload]),
@@ -93,7 +131,17 @@ test('stream client whitelists payload and auth, parses split UTF-8 SSE frames',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer secret-token' },
-      body: JSON.stringify({ question: '请问测试用例情况', focus: { kind: 'test_case', id: 42 } }),
+      body: JSON.stringify({
+        question: '请问测试用例情况',
+        focus: { kind: 'test_case', id: 42 },
+        conversation_context: {
+          summary: '已确认项目 A。',
+          recent_messages: [
+            { role: 'user', content: '先看项目 A。' },
+            { role: 'assistant', content: '已确认。' },
+          ],
+        },
+      }),
       signal: undefined,
     },
   ]])
@@ -803,6 +851,37 @@ test('submits a global question with exactly the question field', async () => {
   assert.deepEqual(Object.keys(requestPayload), ['question'])
 })
 
+test('sends bounded completed history and a deterministic older summary', async () => {
+  const payloads = []
+  const chat = useAiAssistantConversation({
+    activeFocus: ref(null),
+    askStream: async (payload, handlers) => {
+      payloads.push(payload)
+      handlers.onChunk('本轮回答')
+    },
+  })
+  chat.messages.value = [
+    { role: 'user', content: '最早的问题：项目 A 版本 V1' },
+    { role: 'assistant', content: '最早的结论', basis: '不应发送', sources: [{ id: 1 }] },
+    { role: 'user', content: '第二轮问题' },
+    { role: 'assistant', content: '第二轮结论' },
+    { role: 'user', content: '第三轮问题' },
+    { role: 'assistant', content: '第三轮结论' },
+    { role: 'user', content: '第四轮问题' },
+    { role: 'assistant', content: '', basis: '未完成回答不应发送' },
+  ]
+  chat.draft.value = '请继续统计这个版本'
+
+  assert.equal(await chat.sendMessage(), true)
+  assert.equal(payloads[0].question, '请继续统计这个版本')
+  assert.deepEqual(
+    payloads[0].conversation_context.recent_messages.map((item) => item.content),
+    ['最早的结论', '第二轮问题', '第二轮结论', '第三轮问题', '第三轮结论', '第四轮问题'],
+  )
+  assert.match(payloads[0].conversation_context.summary, /项目 A 版本 V1/)
+  assert.doesNotMatch(JSON.stringify(payloads[0].conversation_context), /请继续统计这个版本|不应发送|sources|basis/)
+})
+
 test('includes only a valid active focus and stores answer basis and sources', async () => {
   let requestPayload
   const chat = useAiAssistantConversation({
@@ -1055,6 +1134,8 @@ test('AI assistant client uses only the global endpoint and whitelisted request 
 
   assert.match(source, /return post\(\s*['"]ai\/assistant\/query\/['"]\s*,\s*payload\s*,\s*config\s*\)/)
   assert.match(source, /const normalizeFocus = \(focus\) =>/)
-  assert.match(source, /return normalizedFocus \? \{ question, focus: normalizedFocus \} : \{ question \}/)
+  assert.match(source, /const normalizeConversationContext = \(context\) =>/)
+  assert.match(source, /\['user', 'assistant'\]\.includes\(message\?\.role\)/)
+  assert.match(source, /conversation_context: normalizedContext/)
   assert.doesNotMatch(source, /test_case_id|context_fields|page_text|pageText|document\.body|innerText/)
 })

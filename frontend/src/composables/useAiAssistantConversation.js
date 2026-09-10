@@ -53,6 +53,46 @@ const progressDetailMessages = {
 
 const isAbortError = (error) => error?.name === 'AbortError'
 
+const RECENT_MESSAGE_LIMIT = 6
+const MESSAGE_CONTENT_LIMIT = 1000
+const SUMMARY_CONTENT_LIMIT = 1200
+
+const trimToLimit = (text, maximumLength) => {
+  if (text.length <= maximumLength) return text
+  const prefixLength = Math.ceil((maximumLength - 1) / 2)
+  const suffixLength = Math.floor((maximumLength - 1) / 2)
+  return `${text.slice(0, prefixLength)}…${text.slice(-suffixLength)}`
+}
+
+const normalizeConversationMessage = (message) => {
+  const content = typeof message?.content === 'string'
+    ? message.content.trim()
+    : ''
+  return ['user', 'assistant'].includes(message?.role) && content
+    ? { role: message.role, content: trimToLimit(content, MESSAGE_CONTENT_LIMIT) }
+    : null
+}
+
+const summarizeOlderMessages = (messages) => trimToLimit(
+  messages
+    .map((message) => `${message.role === 'user' ? '用户' : '助手'}：${message.content}`)
+    .join('\n'),
+  SUMMARY_CONTENT_LIMIT,
+)
+
+export const buildConversationContext = (messages) => {
+  const completedMessages = Array.isArray(messages)
+    ? messages.map(normalizeConversationMessage).filter(Boolean)
+    : []
+  const recentMessages = completedMessages.slice(-RECENT_MESSAGE_LIMIT)
+  const olderMessages = completedMessages.slice(0, -RECENT_MESSAGE_LIMIT)
+  const summary = summarizeOlderMessages(olderMessages)
+
+  return summary || recentMessages.length
+    ? { summary, recent_messages: recentMessages }
+    : null
+}
+
 export const useAiAssistantConversation = ({
   ask,
   askStream,
@@ -289,7 +329,12 @@ export const useAiAssistantConversation = ({
 
     requestVersion += 1
     const focus = normalizeFocus(focusRef.value)
-    const payload = focus ? { question, focus } : { question }
+    const conversationContext = buildConversationContext(messages.value)
+    const payload = {
+      question,
+      ...(focus ? { focus } : {}),
+      ...(conversationContext ? { conversation_context: conversationContext } : {}),
+    }
     const request = { payload, focus, version: requestVersion }
 
     draft.value = ''

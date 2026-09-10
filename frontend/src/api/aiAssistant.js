@@ -7,9 +7,37 @@ const normalizeFocus = (focus) => {
     : null
 }
 
-const createPayload = ({ question, focus } = {}) => {
+const normalizeText = (value, maximumLength) => {
+  if (typeof value !== 'string') return ''
+  return value.trim().slice(0, maximumLength)
+}
+
+const normalizeConversationContext = (context) => {
+  if (!context || typeof context !== 'object' || Array.isArray(context)) return null
+
+  const summary = normalizeText(context.summary, 1200)
+  const recentMessages = Array.isArray(context.recent_messages)
+    ? context.recent_messages
+      .map((message) => {
+        const content = normalizeText(message?.content, 1000)
+        return ['user', 'assistant'].includes(message?.role) && content
+          ? { role: message.role, content }
+          : null
+      })
+      .filter(Boolean)
+      .slice(-6)
+    : []
+
+  return summary || recentMessages.length
+    ? { summary, recent_messages: recentMessages }
+    : null
+}
+
+const createPayload = ({ question, focus, conversation_context: conversationContext } = {}) => {
   const normalizedFocus = normalizeFocus(focus)
-  return normalizedFocus ? { question, focus: normalizedFocus } : { question }
+  const normalizedContext = normalizeConversationContext(conversationContext)
+  const payload = normalizedFocus ? { question, focus: normalizedFocus } : { question }
+  return normalizedContext ? { ...payload, conversation_context: normalizedContext } : payload
 }
 
 const safeErrorCodes = new Set([
@@ -84,8 +112,8 @@ const parseEvent = (record, handlers) => {
   return eventName === 'complete'
 }
 
-export const createAiAssistantClient = (post) => ({ question, focus } = {}, options = {}) => {
-  const payload = createPayload({ question, focus })
+export const createAiAssistantClient = (post) => (params = {}, options = {}) => {
+  const payload = createPayload(params)
   const config = options.signal ? { timeout: 125000, signal: options.signal } : { timeout: 125000 }
 
   return post('ai/assistant/query/', payload, config)

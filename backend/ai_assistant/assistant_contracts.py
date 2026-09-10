@@ -42,11 +42,33 @@ class AiAssistantFocusSerializer(StrictFieldsSerializer):
     id = serializers.IntegerField(min_value=1)
 
 
+class AiAssistantConversationMessageSerializer(StrictFieldsSerializer):
+    role = serializers.ChoiceField(choices=['user', 'assistant'])
+    content = serializers.CharField(max_length=1000, trim_whitespace=True)
+
+
+class AiAssistantConversationContextSerializer(StrictFieldsSerializer):
+    summary = serializers.CharField(
+        max_length=1200,
+        trim_whitespace=True,
+        required=False,
+        allow_blank=True,
+    )
+    recent_messages = AiAssistantConversationMessageSerializer(
+        many=True,
+        required=False,
+        max_length=6,
+    )
+
+
 class AiAssistantQueryRequestSerializer(StrictFieldsSerializer):
-    unexpected_fields_error_message = 'Only question and focus are allowed.'
+    unexpected_fields_error_message = (
+        'Only question, focus, and conversation_context are allowed.'
+    )
 
     question = serializers.CharField(max_length=4000, trim_whitespace=True)
     focus = AiAssistantFocusSerializer(required=False)
+    conversation_context = AiAssistantConversationContextSerializer(required=False)
 
     def validate_question(self, value):
         if not value.strip():
