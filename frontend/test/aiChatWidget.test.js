@@ -163,15 +163,15 @@ test('keeps header controls legible and composer states visually distinct', () =
   assert.match(disabledComposerStyles, /cursor:\s*not-allowed/)
 })
 
-test('keeps the two-row composer aligned with a 52px send button', () => {
+test('keeps the one-row composer aligned with a 40px send button', () => {
   const source = readFileSync(widgetPath, 'utf8')
   const sharedButtonStyles = source.match(/\.chat-composer \.el-button\s*\{[\s\S]*?\n\}/)?.[0] || ''
 
-  assert.match(source, /:rows="2"/)
-  assert.match(sharedButtonStyles, /flex:\s*0 0 52px/)
-  assert.match(sharedButtonStyles, /width:\s*52px/)
-  assert.match(sharedButtonStyles, /height:\s*52px/)
-  assert.match(sharedButtonStyles, /min-width:\s*52px/)
+  assert.match(source, /:rows="1"/)
+  assert.match(sharedButtonStyles, /flex:\s*0 0 40px/)
+  assert.match(sharedButtonStyles, /width:\s*40px/)
+  assert.match(sharedButtonStyles, /height:\s*40px/)
+  assert.match(sharedButtonStyles, /min-width:\s*40px/)
   assert.match(sharedButtonStyles, /padding:\s*0/)
 })
 

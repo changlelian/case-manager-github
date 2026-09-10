@@ -112,7 +112,7 @@
           ref="inputRef"
           v-model="draft"
           type="textarea"
-          :rows="2"
+          :rows="1"
           resize="none"
           placeholder="输入你的问题…"
           aria-label="向 AI 智能体提问"
@@ -681,10 +681,10 @@ onUnmounted(() => {
 }
 
 .chat-composer .el-button {
-  flex: 0 0 52px;
-  width: 52px;
-  min-width: 52px;
-  height: 52px;
+  flex: 0 0 40px;
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
   padding: 0;
 }
 
