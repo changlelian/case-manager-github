@@ -160,7 +160,7 @@ export const useAiAssistantConversation = ({
   }
 
   const minimizeChat = () => {
-    closeChat()
+    isOpen.value = false
   }
 
   const submitRequest = async (request, addUserMessage) => {
