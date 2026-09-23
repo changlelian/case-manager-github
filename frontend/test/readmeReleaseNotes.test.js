@@ -3,14 +3,16 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
-const readmePath = fileURLToPath(new URL('../../README.md', import.meta.url))
+const readmePath = fileURLToPath(new URL('../../readme.md', import.meta.url))
 
-test('documents the current v3.0.0 release while retaining v2.1.0 history', () => {
+test('documents the current v3.0.1 release while retaining prior history', () => {
   const readme = readFileSync(readmePath, 'utf8')
 
   ;[
     '## 更新说明',
-    '当前版本：**v3.0.0**',
+    '当前版本：**v3.0.1**',
+    '### v3.0.1（2026-09-23）',
+    '项目级用例类型管理',
     '### v3.0.0（2026-09-10）',
     '小奥 AI 助手',
     '只读测试数据查询',
