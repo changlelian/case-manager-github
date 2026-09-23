@@ -1,13 +1,79 @@
-from rest_framework import permissions, viewsets
-from django.db import models
+from rest_framework import permissions, viewsets, status
+from rest_framework.decorators import action
+from rest_framework.response import Response
+from rest_framework.exceptions import APIException, NotFound, ValidationError
+from django.db import models, transaction
 import logging
 
-from .models import Project, Version
-from .serializers import ProjectSerializer, VersionSerializer
+from .models import Project, ProjectCaseType, Version
+from .serializers import ProjectSerializer, ProjectCaseTypeSerializer, VersionSerializer
 from accounts.models import UserActivityLog
 from accounts.permissions import IsPasswordChangeDone
 
 logger = logging.getLogger(__name__)
+
+
+class CaseTypeInUse(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = '该类型仍被用例使用，请改为停用'
+
+
+class AdminWriteCaseTypePermission(permissions.BasePermission):
+    def has_permission(self, request, view):
+        return request.method in permissions.SAFE_METHODS or (
+            request.user.is_superuser or getattr(request.user, 'role', '') == 'admin'
+        )
+
+
+class ProjectCaseTypeViewSet(viewsets.ModelViewSet):
+    serializer_class = ProjectCaseTypeSerializer
+    permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone, AdminWriteCaseTypePermission]
+    pagination_class = None
+    http_method_names = ['get', 'post', 'patch', 'delete', 'head', 'options']
+
+    def get_queryset(self):
+        queryset = ProjectCaseType.objects.select_related('project')
+        user = self.request.user
+        if getattr(self, 'swagger_fake_view', False) or not user.is_authenticated:
+            return queryset.none()
+        if user.is_superuser or getattr(user, 'role', '') == 'admin':
+            return queryset
+        return queryset.filter(models.Q(project__owner=user) | models.Q(project__members=user)).distinct()
+
+    def list(self, request, *args, **kwargs):
+        project_id = request.query_params.get('project')
+        if not project_id:
+            raise ValidationError({'project': '请选择项目'})
+        if not str(project_id).isdigit():
+            raise ValidationError({'project': '项目编号无效'})
+        project = Project.objects.filter(pk=project_id)
+        if not (request.user.is_superuser or getattr(request.user, 'role', '') == 'admin'):
+            project = project.filter(models.Q(owner=request.user) | models.Q(members=request.user))
+        if not project.exists():
+            raise NotFound('项目不存在或无权访问')
+        queryset = self.get_queryset().filter(project_id=project_id)
+        return Response(self.get_serializer(queryset, many=True).data)
+
+    def perform_destroy(self, instance):
+        from testcases.models import TestCase
+        if instance.is_default:
+            raise ValidationError({'detail': '请先设置其他默认类型'})
+        if TestCase.objects.filter(project_id=instance.project_id, type=instance.code).exists():
+            raise CaseTypeInUse()
+        instance.delete()
+
+    @action(detail=True, methods=['post'], url_path='set-default')
+    def set_default(self, request, pk=None):
+        with transaction.atomic():
+            instance = self.get_object()
+            if not instance.is_enabled:
+                raise ValidationError({'detail': '停用类型不能设为默认'})
+            Project.objects.select_for_update().get(pk=instance.project_id)
+            ProjectCaseType.objects.filter(project_id=instance.project_id, is_default=True).update(is_default=False)
+            instance.is_default = True
+            instance.save(update_fields=['is_default', 'updated_at'])
+        return Response(self.get_serializer(instance).data)
+
 
 class ProjectViewSet(viewsets.ModelViewSet):
     serializer_class = ProjectSerializer

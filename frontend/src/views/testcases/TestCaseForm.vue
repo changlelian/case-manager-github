@@ -86,12 +86,13 @@
           </el-col>
           <el-col :span="8">
              <el-form-item label="用例类型" prop="type">
-              <el-select v-model="form.type" style="width: 100%">
+              <el-select v-model="form.type" style="width: 100%" :disabled="!form.project" :loading="typeLoading" placeholder="请选择类型">
                 <el-option
-                  v-for="type in testCaseTypeOptions"
+                  v-for="type in typeOptions"
                   :key="type.value"
                   :label="type.label"
                   :value="type.value"
+                  :disabled="type.disabled"
                 />
               </el-select>
             </el-form-item>
@@ -334,7 +335,8 @@ import { getProjects } from '../../api/projects'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Upload, Document, Download, Delete } from '@element-plus/icons-vue'
 import { normalizeAiAssistantId } from '@/composables/aiAssistantIdentifiers'
-import { testCaseTypeOptions } from '@/composables/testCaseTypes'
+import { caseTypeOptions, defaultCaseType } from '@/composables/testCaseTypes'
+import { getCaseTypes } from '@/api/caseTypes'
 import { useAiAssistantFocus } from '@/composables/useAiAssistantFocus'
 
 const props = defineProps({
@@ -393,6 +395,10 @@ const formRef = ref(null)
 const loading = ref(false)
 const moduleOptions = ref([])
 const projects = ref([])
+const caseTypes = ref([])
+const typeLoading = ref(false)
+const typeOptions = computed(() => caseTypeOptions(caseTypes.value, { includeDisabledCode: form.type }))
+let typeRequestId = 0
 const attachments = ref([])
 const logs = ref([])
 const logsTotal = ref(0)
@@ -487,7 +493,7 @@ const form = reactive({
   test_item: '',
   title: '',
   priority: 'P2',
-  type: 'functional',
+  type: '',
   status: 'pending',
   preconditions: '',
   steps: '',
@@ -505,12 +511,34 @@ const rules = {
   project: [{ required: true, message: '请选择所属项目', trigger: 'change' }],
   version: [{ required: true, message: '请选择关联版本', trigger: 'change' }],
   title: [{ required: true, message: '请输入用例标题', trigger: 'blur' }],
+  type: [{ required: true, message: '请选择用例类型', trigger: 'change' }],
   module: [{ required: true, message: '请输入模块名称', trigger: ['blur', 'change'] }],
   test_item: [{ required: true, message: '请输入测试项', trigger: 'blur' }],
 }
 
+const loadCaseTypes = async (projectId, resetType = true) => {
+  const requestId = ++typeRequestId
+  caseTypes.value = []
+  if (resetType) form.type = ''
+  if (!projectId) {
+    return
+  }
+  typeLoading.value = true
+  try {
+    const response = await getCaseTypes(projectId)
+    if (requestId !== typeRequestId) return
+    caseTypes.value = response.results || response
+    if (resetType) form.type = defaultCaseType(caseTypes.value)
+  } catch (error) {
+    if (requestId === typeRequestId) ElMessage.error('加载用例类型失败')
+  } finally {
+    if (requestId === typeRequestId) typeLoading.value = false
+  }
+}
+
 const handleProjectChange = () => {
   form.version = null
+  loadCaseTypes(form.project)
 }
 
 const activeFocusMatchesCurrentTestCase = () => {
@@ -689,7 +717,7 @@ const loadData = async () => {
         test_item: res.test_item || '',
         title: res.title || '',
         priority: res.priority || 'P2',
-        type: res.type || 'functional',
+        type: res.type || '',
         status: res.status || 'pending',
         preconditions: res.preconditions || '',
         steps: res.steps || '',
@@ -697,6 +725,7 @@ const loadData = async () => {
         expected: res.expected || ''
       })
       attachments.value = res.attachments || []
+      await loadCaseTypes(form.project, false)
       
       if (form.module && !moduleOptions.value.some(option => option.value === form.module)) {
         moduleOptions.value.push({ label: form.module, value: form.module })
@@ -704,6 +733,8 @@ const loadData = async () => {
       
       fetchLogs()
       fetchComments()
+    } else if (form.project) {
+      await loadCaseTypes(form.project)
     }
   } catch (error) {
     console.error(error)
@@ -714,6 +745,8 @@ const loadData = async () => {
 }
 
 const resetForm = () => {
+  typeRequestId += 1
+  typeLoading.value = false
   Object.assign(form, {
     project: null,
     version: null,
@@ -721,7 +754,7 @@ const resetForm = () => {
     test_item: '',
     title: '',
     priority: 'P2',
-    type: 'functional',
+    type: '',
     status: 'pending',
     preconditions: '',
     steps: '',
@@ -734,6 +767,7 @@ const resetForm = () => {
   logsTotal.value = 0
   logsLoading.value = false
   comments.value = []
+  caseTypes.value = []
   newComment.value = ''
   editingCommentId.value = null
   editingContent.value = ''

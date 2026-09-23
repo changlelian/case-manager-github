@@ -22,7 +22,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from accounts.views import UserViewSet
 from orgs.views import DepartmentViewSet
-from projects.views import ProjectViewSet, VersionViewSet
+from projects.views import ProjectViewSet, ProjectCaseTypeViewSet, VersionViewSet
 from testcases.views import TestCaseViewSet, TestCaseAttachmentViewSet, RecycleBinViewSet, TestCaseCommentViewSet
 from notifications.views import NotificationViewSet
 
@@ -30,6 +30,7 @@ router = routers.DefaultRouter()
 router.register(r'users', UserViewSet, basename='user')
 router.register(r'departments', DepartmentViewSet, basename='department')
 router.register(r'projects', ProjectViewSet, basename='project')
+router.register(r'case-types', ProjectCaseTypeViewSet, basename='case-type')
 router.register(r'versions', VersionViewSet, basename='version')
 router.register(r'testcases', TestCaseViewSet, basename='testcase')
 router.register(r'recycle-bin', RecycleBinViewSet, basename='recycle-bin')

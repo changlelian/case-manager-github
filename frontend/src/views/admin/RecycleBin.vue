@@ -94,7 +94,7 @@
           <el-descriptions-item label="优先级">
             <el-tag :type="getPriorityType(currentCase.priority)">{{ currentCase.priority }}</el-tag>
           </el-descriptions-item>
-          <el-descriptions-item label="类型">{{ getCaseTypeLabel(currentCase.type) }}</el-descriptions-item>
+          <el-descriptions-item label="类型">{{ currentCase.type_name || currentCase.type }}</el-descriptions-item>
           <el-descriptions-item label="前置条件">
             <div style="white-space: pre-wrap;">{{ currentCase.preconditions || '无' }}</div>
           </el-descriptions-item>
@@ -151,19 +151,6 @@ const getPriorityType = (p) => {
     'P3': 'info'
   }
   return map[p] || 'info'
-}
-
-const getCaseTypeLabel = (t) => {
-  const map = {
-    'functional': '功能测试',
-    'api': 'API测试',
-    'ui': 'UI测试',
-    'performance': '性能测试',
-    'compatibility': '兼容性测试',
-    'usability': '易用性测试',
-    'automation': '自动化测试'
-  }
-  return map[t] || t
 }
 
 const handleView = (row) => {

@@ -2,6 +2,7 @@ from rest_framework import serializers
 from django.utils import timezone
 
 from .models import TestCase, TestCaseAttachment, TestCaseLog, TestCaseComment
+from projects.models import ProjectCaseType
 
 
 class TestCaseCommentSerializer(serializers.ModelSerializer):
@@ -67,6 +68,10 @@ class TestCaseListSerializer(serializers.ModelSerializer):
     created_by_name = serializers.CharField(source='created_by.username', read_only=True)
     updated_by_name = serializers.CharField(source='updated_by.username', read_only=True)
     assigned_to_name = serializers.CharField(source='assigned_to.username', read_only=True)
+    type_name = serializers.SerializerMethodField()
+
+    def get_type_name(self, obj) -> str:
+        return next((item.name for item in obj.project.case_types.all() if item.code == obj.type), obj.type)
 
     class Meta:
         model = TestCase
@@ -85,6 +90,7 @@ class TestCaseListSerializer(serializers.ModelSerializer):
             'expected',      # Included but be careful with length
             'priority',
             'type',
+            'type_name',
             'status',
             'assigned_to',
             'assigned_to_name',
@@ -107,6 +113,32 @@ class TestCaseSerializer(serializers.ModelSerializer):
     deleted_by_name = serializers.CharField(source='deleted_by.username', read_only=True)
     assigned_to_name = serializers.CharField(source='assigned_to.username', read_only=True)
     attachments = TestCaseAttachmentSerializer(many=True, read_only=True)
+    type_name = serializers.SerializerMethodField()
+
+    def get_type_name(self, obj) -> str:
+        return next((item.name for item in obj.project.case_types.all() if item.code == obj.type), obj.type)
+
+    def validate(self, attrs):
+        project = attrs.get('project', self.instance.project if self.instance else None)
+        if project is None:
+            return attrs
+        version = attrs.get('version', self.instance.version if self.instance else None)
+        if version and version.project_id != project.pk:
+            raise serializers.ValidationError({'version': '版本不属于所选项目'})
+        changed_project = bool(self.instance and project.pk != self.instance.project_id)
+        changed_type = 'type' in attrs and (
+            self.instance is None or attrs['type'] != self.instance.type
+        )
+        if self.instance is None and 'type' not in attrs:
+            default = ProjectCaseType.objects.filter(project=project, is_default=True, is_enabled=True).first()
+            if not default:
+                raise serializers.ValidationError({'type': '该项目没有启用的默认用例类型'})
+            attrs['type'] = default.code
+        elif changed_project or changed_type:
+            code = attrs.get('type') if 'type' in attrs else self.instance.type
+            if not ProjectCaseType.objects.filter(project=project, code=code, is_enabled=True).exists():
+                raise serializers.ValidationError({'type': '该项目未启用此用例类型'})
+        return attrs
 
     def validate_assigned_to(self, value):
         # Allow assignment if user is admin OR manager
@@ -139,6 +171,7 @@ class TestCaseSerializer(serializers.ModelSerializer):
             'expected',
             'priority',
             'type',
+            'type_name',
             'status',
             'assigned_to',
             'assigned_to_name',

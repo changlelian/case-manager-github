@@ -82,6 +82,12 @@ const routes = [
         meta: { requiresAdmin: true }
       },
       {
+        path: 'case-types',
+        name: 'CaseTypeList',
+        component: () => import('../views/projects/CaseTypeList.vue'),
+        meta: { requiresAdmin: true }
+      },
+      {
         path: 'departments',
         name: 'DepartmentList',
         component: () => import('../views/orgs/DepartmentList.vue'),

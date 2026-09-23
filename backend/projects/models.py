@@ -40,6 +40,30 @@ class Project(models.Model):
         super().save(*args, **kwargs)
 
 
+class ProjectCaseType(models.Model):
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name='case_types')
+    name = models.CharField(max_length=30)
+    code = models.CharField(max_length=20)
+    description = models.CharField(max_length=255, blank=True, default='')
+    is_enabled = models.BooleanField(default=True)
+    is_default = models.BooleanField(default=False)
+    sort_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['sort_order', 'id']
+        constraints = [
+            models.UniqueConstraint(fields=['project', 'code'], name='unique_project_case_type_code'),
+            models.UniqueConstraint(fields=['project', 'name'], name='unique_project_case_type_name'),
+            models.UniqueConstraint(fields=['project'], condition=models.Q(is_default=True), name='unique_project_default_case_type'),
+            models.CheckConstraint(condition=models.Q(is_default=False) | models.Q(is_enabled=True), name='enabled_default_case_type'),
+        ]
+
+    def __str__(self):
+        return f'{self.project.name}: {self.name}'
+
+
 class Version(models.Model):
     class Status(models.TextChoices):
         PLANNED = 'planned', 'Planned'

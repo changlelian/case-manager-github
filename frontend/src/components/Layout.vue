@@ -48,6 +48,11 @@
             <span>版本管理</span>
           </el-menu-item>
 
+          <el-menu-item index="/case-types">
+            <el-icon><Document /></el-icon>
+            <span>用例类型管理</span>
+          </el-menu-item>
+
           <div v-show="!isCollapse" class="nav-section-label">组织管理</div>
           <el-menu-item index="/departments">
             <el-icon><OfficeBuilding /></el-icon>
@@ -347,6 +352,7 @@ const routeNameMap = {
   'TestCaseEdit': '编辑用例',
   'ProjectList': '项目管理',
   'VersionList': '版本管理',
+  'CaseTypeList': '用例类型管理',
   'DepartmentList': '部门列表',
   'UserList': '人员列表',
   'UserProfile': '个人中心',

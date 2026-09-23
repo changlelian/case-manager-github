@@ -13,7 +13,7 @@ from openpyxl.styles import Alignment
 
 from .models import TestCase, TestCaseAttachment, TestCaseLog, TestCaseComment
 from .serializers import TestCaseSerializer, TestCaseListSerializer, TestCaseAttachmentSerializer, TestCaseLogSerializer, TestCaseCommentSerializer
-from projects.models import Project, Version
+from projects.models import Project, ProjectCaseType, Version
 from utils.notifications import send_configured_notifications
 from notifications.models import Notification
 from accounts.permissions import IsPasswordChangeDone
@@ -105,7 +105,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             'created_by', 
             'updated_by',
             'deleted_by'
-        ).order_by('-created_at')
+        ).prefetch_related('project__case_types').order_by('-created_at')
         
         # Filter out soft-deleted items by default
         queryset = queryset.filter(is_deleted=False)
@@ -183,6 +183,14 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         user = self.request.user
         instance = serializer.instance
         validated_data = serializer.validated_data
+
+        target_project = validated_data.get('project', instance.project)
+        if target_project.pk != instance.project_id and not (
+            user.is_superuser or getattr(user, 'role', '') == 'admin'
+            or target_project.owner_id == user.id
+            or target_project.members.filter(id=user.id).exists()
+        ):
+            raise PermissionDenied('无权将用例移动到目标项目')
 
         # Check for status change on unassigned case (Tester only)
         if 'status' in validated_data and validated_data['status'] != instance.status:
@@ -1026,6 +1034,15 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 updated_by=request.user
             ))
 
+        enabled_codes = set(ProjectCaseType.objects.filter(
+            project=target_version.project, is_enabled=True
+        ).values_list('code', flat=True))
+        unsupported_codes = sorted({case.type for case in to_create} - enabled_codes)
+        if unsupported_codes:
+            return Response({
+                'error': f'目标项目未启用以下用例类型：{", ".join(unsupported_codes)}'
+            }, status=status.HTTP_400_BAD_REQUEST)
+
         created_cases = TestCase.objects.bulk_create(to_create)
         
         # Log creation
@@ -1090,15 +1107,6 @@ class TestCaseViewSet(viewsets.ModelViewSet):
 
         # Value Mappings
         priority_map = {'P0': 'P0', 'P1': 'P1', 'P2': 'P2', 'P3': 'P3'}
-        type_map = {
-            '功能测试': 'functional', 'functional': 'functional',
-            'API测试': 'api', 'api': 'api', '接口测试': 'api',
-            'UI测试': 'ui', 'ui': 'ui',
-            '性能测试': 'performance', 'performance': 'performance',
-            '兼容性测试': 'compatibility', 'compatibility': 'compatibility',
-            '易用性测试': 'usability', 'usability': 'usability',
-            '自动化测试': 'automation', 'automation': 'automation'
-        }
         status_map = {
             'Pass': 'pass', 'pass': 'pass', '通过': 'pass',
             'Fail': 'fail', 'fail': 'fail', '不通过': 'fail', '失败': 'fail',
@@ -1106,44 +1114,9 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             '': 'na', None: 'na'
         }
 
-        # ---------------------------------------------------------
-        # Pre-check: Duplicate Modules Validation
-        # ---------------------------------------------------------
-        # Extract unique modules from Excel
-        excel_modules = set()
-        if '模块名称' in df.columns:
-            # Drop NaN and empty strings, strip whitespace
-            raw_modules = df['模块名称'].dropna().astype(str).str.strip()
-            excel_modules = set(raw_modules[raw_modules != ''].unique())
-        
-        if excel_modules:
-            # Check if any of these modules already exist in the target project/version
-            query = TestCase.objects.filter(
-                project_id=project_id, 
-                is_deleted=False
-            )
-            
-            if version_id:
-                query = query.filter(version_id=version_id)
-            else:
-                query = query.filter(version__isnull=True)
-                
-            existing_modules = set(query.filter(module__in=excel_modules).values_list('module', flat=True).distinct())
-            
-            # Intersection
-            duplicates = excel_modules.intersection(existing_modules)
-            
-            if duplicates:
-                return Response({
-                    'error': f'导入失败：检测到模块名称重复，系统不允许导入已有模块。重复模块：{", ".join(duplicates)}'
-                }, status=status.HTTP_400_BAD_REQUEST)
-        # ---------------------------------------------------------
-
         success_count = 0
         errors = []
 
-        from projects.models import Project, Version
-        
         try:
             project = Project.objects.get(pk=project_id)
         except Project.DoesNotExist:
@@ -1152,14 +1125,57 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         version = None
         if version_id:
              try:
-                version = Version.objects.get(pk=version_id)
+                version = Version.objects.get(pk=version_id, project=project)
              except Version.DoesNotExist:
-                pass # Optional
+                return Response({'error': 'Version not found in project'}, status=status.HTTP_400_BAD_REQUEST)
 
         # Check permissions
         if not (request.user.is_superuser or getattr(request.user, 'role', '') in ['admin', 'manager']):
              if not (project.owner == request.user):
                  return Response({'error': 'Permission denied'}, status=status.HTTP_403_FORBIDDEN)
+
+        # Validate target modules only after checking access to the project.
+        excel_modules = set()
+        if '模块名称' in df.columns:
+            raw_modules = df['模块名称'].dropna().astype(str).str.strip()
+            excel_modules = set(raw_modules[raw_modules != ''].unique())
+        if excel_modules:
+            query = TestCase.objects.filter(project=project, is_deleted=False)
+            query = query.filter(version=version) if version else query.filter(version__isnull=True)
+            duplicates = excel_modules.intersection(
+                query.filter(module__in=excel_modules).values_list('module', flat=True).distinct()
+            )
+            if duplicates:
+                return Response({
+                    'error': f'导入失败：检测到模块名称重复，系统不允许导入已有模块。重复模块：{", ".join(sorted(duplicates))}'
+                }, status=status.HTTP_400_BAD_REQUEST)
+
+        enabled_types = list(ProjectCaseType.objects.filter(project=project, is_enabled=True))
+        # A stable code wins if another type's display name happens to match it.
+        type_map = {item.name: item.code for item in enabled_types}
+        type_map.update({item.code: item.code for item in enabled_types})
+        default_type = next((item.code for item in enabled_types if item.is_default), None)
+        if not default_type:
+            return Response({'error': '该项目没有启用的默认用例类型'}, status=status.HTTP_400_BAD_REQUEST)
+
+        resolved_types = {}
+        type_errors = []
+        for index, row in df.iterrows():
+            row = row.fillna('')
+            if not row.get('用例标题'):
+                continue
+            raw_type = str(row.get('用例类型', '')).strip()
+            code = default_type if not raw_type else type_map.get(raw_type)
+            if not code:
+                type_errors.append(f'第 {index + 2} 行：用例类型“{raw_type}”在目标项目中不存在或已停用')
+            else:
+                resolved_types[index] = code
+        if type_errors:
+            return Response({
+                'error': '导入失败：存在无效用例类型',
+                'errors': type_errors,
+                'imported': 0,
+            }, status=status.HTTP_400_BAD_REQUEST)
                  
         for index, row in df.iterrows():
             try:
@@ -1173,8 +1189,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 # Map values
                 prio = priority_map.get(str(row.get('优先级')).strip(), 'P2')
                 
-                raw_type = str(row.get('用例类型')).strip()
-                c_type = type_map.get(raw_type, 'functional')
+                c_type = resolved_types[index]
                 
                 # Force status to PENDING as per requirement "状态全部变为 PEND"
                 c_status = 'pending'
@@ -1206,12 +1221,12 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 
                 success_count += 1
             except Exception as e:
-                errors.append(f"Row {index+1}: {str(e)}")
+                errors.append(f"第 {index+2} 行：{str(e)}")
 
         return Response({
             'status': 'success', 
             'imported': success_count, 
-            'errors': errors[:10] # Return first 10 errors if any
+            'errors': errors
         })
 
     @action(detail=False, methods=['get'], url_path='export')
@@ -1235,14 +1250,11 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         data = []
         # Reverse mappings for display
         priority_map_rev = {'P0': 'P0', 'P1': 'P1', 'P2': 'P2', 'P3': 'P3'}
-        type_map_rev = {
-            'functional': '功能测试', 
-            'api': 'API测试', 
-            'ui': 'UI测试',
-            'performance': '性能测试',
-            'compatibility': '兼容性测试',
-            'usability': '易用性测试',
-            'automation': '自动化测试'
+        type_names = {
+            (item.project_id, item.code): item.name
+            for item in ProjectCaseType.objects.filter(
+                project_id__in=queryset.values('project_id').distinct()
+            )
         }
         status_map_rev = {'pass': 'Pass', 'fail': 'Fail', 'na': 'N/A', 'pending': 'PEND'}
         
@@ -1256,7 +1268,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 '测试步骤': tc.steps,
                 '测试数据': tc.test_data,
                 '预期结果': tc.expected,
-                '用例类型': type_map_rev.get(tc.type, tc.type),
+                '用例类型': type_names.get((tc.project_id, tc.type), tc.type),
                 '是否通过': status_map_rev.get(tc.status, tc.status),
                 '版本': tc.version.name if tc.version else '',
                 '执行人': tc.assigned_to.username if tc.assigned_to else ''
@@ -1371,6 +1383,14 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         if not target_ids:
              return Response({'status': 'success', 'updated': 0, 'message': 'No matching cases found or permission denied.'}, status=status.HTTP_200_OK)
 
+        if 'type' in update_data:
+            project_ids = set(test_cases.values_list('project_id', flat=True))
+            supported_ids = set(ProjectCaseType.objects.filter(
+                project_id__in=project_ids, code=update_data['type'], is_enabled=True
+            ).values_list('project_id', flat=True))
+            if project_ids - supported_ids:
+                return Response({'error': '选中的用例包含未启用此类型的项目'}, status=status.HTTP_400_BAD_REQUEST)
+
         count = test_cases.update(**update_data)
         
         # We should create logs. 
@@ -1475,7 +1495,9 @@ class RecycleBinViewSet(viewsets.GenericViewSet, viewsets.mixins.ListModelMixin,
             return TestCase.objects.none()
         
         # Only show deleted items, older first or newer first? Usually newer deleted first.
-        return TestCase.objects.filter(is_deleted=True).order_by('-deleted_at')
+        return TestCase.objects.filter(is_deleted=True).select_related(
+            'project', 'version', 'assigned_to', 'created_by', 'updated_by', 'deleted_by'
+        ).prefetch_related('project__case_types', 'attachments').order_by('-deleted_at')
 
     @action(detail=True, methods=['post'])
     def restore(self, request, pk=None):

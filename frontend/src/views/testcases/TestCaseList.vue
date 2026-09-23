@@ -136,13 +136,8 @@
           </el-col>
           <el-col :xs="24" :sm="12" :md="6" :lg="5">
              <el-form-item label="类型" style="width: 100%">
-              <el-select v-model="filters.type" placeholder="选择类型" clearable style="width: 100%">
-                <el-option label="功能测试" value="functional" />
-                <el-option label="性能测试" value="performance" />
-                <el-option label="兼容性测试" value="compatibility" />
-                <el-option label="易用性测试" value="usability" />
-                <el-option label="API测试" value="api" />
-                <el-option label="自动化测试" value="automation" />
+              <el-select v-model="filters.type" placeholder="选择类型" clearable :disabled="!selectedProjectId" style="width: 100%">
+                <el-option v-for="type in filterTypeOptions" :key="type.value" :label="type.label" :value="type.value" />
               </el-select>
             </el-form-item>
           </el-col>
@@ -190,10 +185,10 @@
                   <el-dropdown-item command="priority:P2">设为 P2 - 中</el-dropdown-item>
                   <el-dropdown-item command="priority:P3">设为 P3 - 低</el-dropdown-item>
                   <el-dropdown-item
-                    v-for="type in testCaseTypeOptions"
+                    v-for="type in editableTypeOptions"
                     :key="type.value"
                     :command="`type:${type.value}`"
-                    :divided="type.value === 'functional'"
+                    :divided="type.value === editableTypeOptions[0]?.value"
                   >
                     设为{{ type.label }}
                   </el-dropdown-item>
@@ -242,7 +237,7 @@
         </el-table-column>
         <el-table-column v-if="columnSettings.type" prop="type" label="类型" width="100" align="center" sortable="custom">
            <template #default="scope">
-            {{ getTypeLabel(scope.row.type) }}
+            {{ scope.row.type_name || scope.row.type }}
           </template>
         </el-table-column>
         <el-table-column v-if="columnSettings.version_name" prop="version_name" label="版本" width="100" show-overflow-tooltip sortable="custom">
@@ -393,7 +388,7 @@
 
             <el-form-item v-if="importHistoryForm.selectedImportTypes.includes('case_type')" label="用例类型" required>
               <el-checkbox-group v-model="importHistoryForm.caseTypes">
-                <el-checkbox v-for="type in testCaseTypeOptions" :key="type.value" :value="type.value">
+                <el-checkbox v-for="type in sourceTypeOptions" :key="type.value" :value="type.value">
                   {{ type.label }}
                 </el-checkbox>
               </el-checkbox-group>
@@ -453,7 +448,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, watch, computed } from 'vue'
+import { ref, reactive, onMounted, watch, computed, h } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search, Refresh, Delete, InfoFilled, ArrowDown, Upload, Download, User, View, Edit, Setting } from '@element-plus/icons-vue'
@@ -463,7 +458,8 @@ import TestCaseForm from './TestCaseForm.vue'
 import { getPageSizePreference, setPageSizePreference } from '@/composables/pageSizePreferences'
 import { getProjectVersions } from '@/composables/projectVersionFilters'
 import { buildHistoryVersionParams } from '@/composables/historyImportOptions'
-import { testCaseTypeOptions } from '@/composables/testCaseTypes'
+import { caseTypeOptions } from '@/composables/testCaseTypes'
+import { getCaseTypes } from '@/api/caseTypes'
 
 const route = useRoute()
 const router = useRouter()
@@ -473,6 +469,8 @@ const loading = ref(false)
 const testCases = ref([])
 const modules = ref([])
 const availableProjects = ref([])
+const projectCaseTypes = ref([])
+const sourceCaseTypes = ref([])
 
 // 弹窗相关状态
 const formDialogVisible = ref(false)
@@ -562,11 +560,31 @@ const filters = reactive({
 })
 
 const selectedProjectId = computed(() => props.projectId || filters.project)
+const editableTypeOptions = computed(() => caseTypeOptions(projectCaseTypes.value))
+const filterTypeOptions = computed(() => projectCaseTypes.value.map(type => ({
+  label: type.is_enabled ? type.name : `${type.name}（已停用）`, value: type.code
+})))
+const sourceTypeOptions = computed(() => sourceCaseTypes.value.map(type => ({
+  label: type.is_enabled ? type.name : `${type.name}（已停用）`, value: type.code
+})))
+const selectedIds = ref([])
+
+watch(selectedProjectId, async (projectId) => {
+  projectCaseTypes.value = []
+  filters.type = ''
+  selectedIds.value = []
+  if (!projectId) return
+  try {
+    const response = await getCaseTypes(projectId)
+    if (String(projectId) === String(selectedProjectId.value)) projectCaseTypes.value = response.results || response
+  } catch (error) {
+    ElMessage.error('加载用例类型失败')
+  }
+}, { immediate: true })
 const availableVersions = computed(() => (
   getProjectVersions(availableProjects.value, selectedProjectId.value, filters.library)
 ))
 
-const selectedIds = ref([])
 const editingStatusRowId = ref(null)
 
 const enableStatusEdit = (row) => {
@@ -605,6 +623,7 @@ const fetchSelectableProjects = async () => {
 }
 
 const handleProjectChange = () => {
+  filters.type = ''
   filters.library = ''
   filters.version = ''
   filters.module = ''
@@ -631,6 +650,9 @@ const importLoading = ref(false)
 const historyVersions = ref([])
 const historyVersionsLoading = ref(false)
 const sourceVersionModules = ref([])
+let sourceTypeRequestId = 0
+let historyVersionRequestId = 0
+let sourceModulesRequestId = 0
 const importHistoryForm = reactive({
   sourceProject: '',
   sourceLibrary: 'case_library',
@@ -654,14 +676,20 @@ const handleImportCommand = (command) => {
 }
 
 const resetSourceVersion = () => {
+  historyVersionRequestId += 1
+  sourceModulesRequestId += 1
   importHistoryForm.sourceVersion = ''
   importHistoryForm.selectedModules = []
   sourceVersionModules.value = []
+  historyVersions.value = []
+  historyVersionsLoading.value = false
 }
 
 const fetchHistoryVersions = async () => {
+  const requestId = ++historyVersionRequestId
   if (!importHistoryForm.sourceProject) {
     historyVersions.value = []
+    historyVersionsLoading.value = false
     return
   }
 
@@ -672,14 +700,18 @@ const fetchHistoryVersions = async () => {
       importHistoryForm.sourceLibrary
     ))
     const currentVersionId = String(filters.version || '')
-    historyVersions.value = (res.results || res || []).filter(
-      version => String(version.id) !== currentVersionId
-    )
+    if (requestId === historyVersionRequestId) {
+      historyVersions.value = (res.results || res || []).filter(
+        version => String(version.id) !== currentVersionId
+      )
+    }
   } catch (error) {
-    console.error(error)
-    ElMessage.error('获取版本列表失败')
+    if (requestId === historyVersionRequestId) {
+      console.error(error)
+      ElMessage.error('获取版本列表失败')
+    }
   } finally {
-    historyVersionsLoading.value = false
+    if (requestId === historyVersionRequestId) historyVersionsLoading.value = false
   }
 }
 
@@ -690,12 +722,26 @@ const handleSourceLibraryChange = async () => {
 }
 
 const handleSourceProjectChange = async () => {
+  const requestId = ++sourceTypeRequestId
+  const projectId = importHistoryForm.sourceProject
   resetSourceVersion()
   handleImportModeChange('all')
+  sourceCaseTypes.value = []
+  if (projectId) {
+    try {
+      const response = await getCaseTypes(projectId)
+      if (requestId !== sourceTypeRequestId) return
+      sourceCaseTypes.value = response.results || response
+    } catch (error) {
+      if (requestId !== sourceTypeRequestId) return
+      ElMessage.error('加载来源项目用例类型失败')
+    }
+  }
   await fetchHistoryVersions()
 }
 
 const handleSourceVersionChange = async (val) => {
+  const requestId = ++sourceModulesRequestId
   importHistoryForm.selectedModules = []
   if (!val) {
     sourceVersionModules.value = []
@@ -706,10 +752,12 @@ const handleSourceVersionChange = async (val) => {
       version_id: val,
       target_version_id: filters.version 
     })
-    sourceVersionModules.value = res
+    if (requestId === sourceModulesRequestId) sourceVersionModules.value = res
   } catch (error) {
-    console.error(error)
-    ElMessage.error('获取模块列表失败')
+    if (requestId === sourceModulesRequestId) {
+      console.error(error)
+      ElMessage.error('获取模块列表失败')
+    }
   }
 }
 
@@ -734,6 +782,9 @@ const openHistoryImport = async () => {
   importHistoryForm.selectedImportTypes = []
   importHistoryForm.priorities = []
   importHistoryForm.caseTypes = []
+  sourceTypeRequestId += 1
+  historyVersionRequestId += 1
+  sourceCaseTypes.value = []
   resetSourceVersion()
   
   importHistoryVisible.value = true
@@ -888,6 +939,7 @@ const handleModuleDropdownVisible = (visible) => {
 watch(
   [() => props.projectId, () => route.query.version, () => route.query.module, () => route.query.caseId],
   ([newProjectId, newVersion, newModule, rawCaseId]) => {
+    if (String(filters.project) !== String(newProjectId || '')) filters.type = ''
     filters.project = newProjectId || ''
     filters.version = newVersion || ''
     filters.module = newModule || ''
@@ -1017,6 +1069,18 @@ const triggerImport = () => {
     fileInput.value.click()
 }
 
+const showImportErrors = (errors, imported = 0) => {
+  const lines = errors.map(error => h('div', { style: 'padding: 4px 0' }, error))
+  ElMessageBox.alert(
+    h('div', { style: 'max-height: 55vh; overflow-y: auto' }, [
+      h('p', `已导入 ${imported} 条，以下 ${errors.length} 条存在问题：`),
+      ...lines,
+    ]),
+    '导入结果',
+    { type: imported ? 'warning' : 'error', confirmButtonText: '关闭' }
+  )
+}
+
 const handleImportFile = async (event) => {
     const file = event.target.files[0]
     if (!file) return
@@ -1043,14 +1107,19 @@ const handleImportFile = async (event) => {
     try {
         const res = await importTestCases(formData)
         if (res.errors && res.errors.length > 0) {
-            ElMessage.warning(`导入完成: ${res.imported} 成功. 有错误: ${res.errors.join('; ')}`)
+            showImportErrors(res.errors, res.imported)
         } else {
             ElMessage.success(`导入成功: ${res.imported} 条用例`)
         }
         fetchTestCases()
     } catch (error) {
         console.error(error)
-        ElMessage.error('导入失败: ' + (error.response?.data?.error || error.message))
+        const errors = error.response?.data?.errors
+        if (Array.isArray(errors) && errors.length) {
+          showImportErrors(errors, error.response?.data?.imported || 0)
+        } else {
+          ElMessage.error('导入失败: ' + (error.response?.data?.error || error.message))
+        }
     } finally {
         loading.value = false
     }
@@ -1131,19 +1200,6 @@ const getStatusLabel = (status) => {
      archived: '归档'
    }
   return map[status] || status
-}
-
-const getTypeLabel = (type) => {
-   const map = { 
-     functional: '功能测试', 
-     api: 'API测试', 
-     ui: 'UI测试',
-     performance: '性能测试',
-     compatibility: '兼容性测试',
-     usability: '易用性测试',
-     automation: '自动化测试'
-   }
-  return map[type] || type
 }
 
 // 弹窗相关方法

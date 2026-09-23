@@ -8,15 +8,6 @@ class TestCase(models.Model):
         P2 = 'P2', 'P2 - Major'
         P3 = 'P3', 'P3 - Minor'
 
-    class CaseType(models.TextChoices):
-        FUNCTIONAL = 'functional', 'Functional'
-        PERFORMANCE = 'performance', 'Performance'
-        COMPATIBILITY = 'compatibility', 'Compatibility'
-        USABILITY = 'usability', 'Usability'
-        API = 'api', 'API'
-        AUTOMATION = 'automation', 'Automation'
-        UI = 'ui', 'UI'
-
     class Status(models.TextChoices):
         PASS = 'pass', 'Pass'
         FAIL = 'fail', 'Fail'
@@ -35,7 +26,7 @@ class TestCase(models.Model):
     test_data = models.TextField(blank=True, default='')
     expected = models.TextField(blank=True, default='')
     priority = models.CharField(max_length=4, choices=Priority.choices, default=Priority.P2)
-    type = models.CharField(max_length=20, choices=CaseType.choices, default=CaseType.FUNCTIONAL)
+    type = models.CharField(max_length=20, default='functional')
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True)
     created_by = models.ForeignKey(
         'accounts.User', on_delete=models.SET_NULL, null=True, related_name='created_testcases'
