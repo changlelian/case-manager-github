@@ -1,6 +1,6 @@
 import uuid
 from django.contrib.auth.models import AbstractUser
-from django.db import models
+from django.db import models, transaction
 
 
 class User(AbstractUser):
@@ -28,6 +28,10 @@ class User(AbstractUser):
 
     def __str__(self) -> str:  # pragma: no cover - simple display
         return self.username
+
+    @transaction.atomic
+    def save(self, *args, **kwargs):
+        return super().save(*args, **kwargs)
 
 
 class UserActivityLog(models.Model):

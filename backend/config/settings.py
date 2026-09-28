@@ -12,6 +12,8 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 
 import os
 from pathlib import Path
+from django.core.exceptions import ImproperlyConfigured
+from django.core.management.utils import get_random_secret_key
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -21,12 +23,17 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # See https://docs.djangoproject.com/en/6.0/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-cljd$^yko$^f)-1+3$*y=e(%_di3am&x#y!pj^#3)hmw=$1mm%'
+_configured_secret_key = os.environ.get('DJANGO_SECRET_KEY')
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = os.environ.get('DJANGO_DEBUG', 'false').lower() in {'1', 'true', 'yes'}
 
-ALLOWED_HOSTS = ['testserver', 'localhost', '127.0.0.1', '*']
+ALLOWED_HOSTS = [host.strip() for host in os.environ.get(
+    'DJANGO_ALLOWED_HOSTS', 'testserver,localhost,127.0.0.1'
+).split(',') if host.strip()]
+if not _configured_secret_key and any(host not in {'testserver', 'localhost', '127.0.0.1'} for host in ALLOWED_HOSTS):
+    raise ImproperlyConfigured('Public hosts require DJANGO_SECRET_KEY.')
+SECRET_KEY = _configured_secret_key or get_random_secret_key()
 
 
 # Application definition
@@ -52,6 +59,7 @@ INSTALLED_APPS = [
     'system_settings',
     'notifications.apps.NotificationsConfig',
     'ai_assistant.apps.AiAssistantConfig',
+    'external_api.apps.ExternalApiConfig',
 ]
 
 MIDDLEWARE = [

@@ -51,6 +51,12 @@ class VersionSerializer(serializers.ModelSerializer):
     project_name = serializers.CharField(source='project.name', read_only=True)
     category_display = serializers.CharField(source='get_category_display', read_only=True)
 
+    def validate(self, attrs):
+        project = attrs.get('project')
+        if self.instance and project and project.pk != self.instance.project_id and self.instance.testcases.exists():
+            raise serializers.ValidationError({'project': '该版本已有用例，不能转移到其他项目。'})
+        return attrs
+
     class Meta:
         model = Version
         fields = [

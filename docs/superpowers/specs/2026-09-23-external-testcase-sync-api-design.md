@@ -1,6 +1,6 @@
 # 项目/库/版本级外部测试用例只读同步 API 设计
 
-**状态：待用户审阅；尚未实现。**
+**状态：已获批准；已在 `feature/external-testcase-api` 实施。**
 **日期：2026-09-23。**
 **替代：**[2026-09-21 外部测试用例只读 API 草案](2026-09-21-external-testcase-readonly-api-development.md)。
 

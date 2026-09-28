@@ -1,5 +1,5 @@
 import uuid
-from django.db import models
+from django.db import models, transaction
 
 
 class Project(models.Model):
@@ -97,3 +97,7 @@ class Version(models.Model):
 
     def __str__(self):
         return f'{self.project.name} - {self.get_category_display()} - {self.name}'
+
+    @transaction.atomic
+    def save(self, *args, **kwargs):
+        return super().save(*args, **kwargs)

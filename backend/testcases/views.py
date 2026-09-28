@@ -2,7 +2,7 @@ from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import PermissionDenied, ValidationError
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Count, Q
 from django.http import HttpResponse
 from django.utils import timezone
@@ -17,6 +17,7 @@ from projects.models import Project, ProjectCaseType, Version
 from utils.notifications import send_configured_notifications
 from notifications.models import Notification
 from accounts.permissions import IsPasswordChangeDone
+from external_api.change_events import publish_bulk_cases, publish_bulk_logs
 
 
 class TestCasePermission(permissions.BasePermission):
@@ -816,19 +817,16 @@ class TestCaseViewSet(viewsets.ModelViewSet):
              return Response({'error': 'Permission denied'}, status=status.HTTP_403_FORBIDDEN)
 
         # Update assigned_to AND reset status to 'pending' (Not Executed)
-        updated_ids = list(queryset.values_list('id', flat=True))
-        count = queryset.update(assigned_to=assignee, status='pending', updated_by=request.user)
-        
-        # Log assignment
-        log_entries = []
-        for case_id in updated_ids:
-             log_entries.append(TestCaseLog(
-                 test_case_id=case_id,
-                 operator=request.user,
-                 action='Update',
-                 content=f'Assigned to {assignee.username}'
-             ))
-        TestCaseLog.objects.bulk_create(log_entries)
+        with transaction.atomic():
+            updated_ids = list(queryset.values_list('id', flat=True))
+            count = queryset.update(assigned_to=assignee, status='pending', updated_by=request.user, updated_at=timezone.now())
+            log_entries = [TestCaseLog(
+                test_case_id=case_id, operator=request.user, action='Update',
+                content=f'Assigned to {assignee.username}',
+            ) for case_id in updated_ids]
+            TestCaseLog.objects.bulk_create(log_entries)
+            publish_bulk_cases(updated_ids)
+            publish_bulk_logs([log.pk for log in log_entries])
         
         # Send Notification
         if count > 0:
@@ -1043,18 +1041,15 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 'error': f'目标项目未启用以下用例类型：{", ".join(unsupported_codes)}'
             }, status=status.HTTP_400_BAD_REQUEST)
 
-        created_cases = TestCase.objects.bulk_create(to_create)
-        
-        # Log creation
-        log_entries = []
-        for case in created_cases:
-            log_entries.append(TestCaseLog(
-                test_case=case,
-                operator=request.user,
-                action='Import',
-                content=f'Imported from version {source_version_id}'
-            ))
-        TestCaseLog.objects.bulk_create(log_entries)
+        with transaction.atomic():
+            created_cases = TestCase.objects.bulk_create(to_create)
+            log_entries = [TestCaseLog(
+                test_case=case, operator=request.user, action='Import',
+                content=f'Imported from version {source_version_id}',
+            ) for case in created_cases]
+            TestCaseLog.objects.bulk_create(log_entries)
+            publish_bulk_cases([case.pk for case in created_cases])
+            publish_bulk_logs([log.pk for log in log_entries])
 
         message = f'成功导入 {len(created_cases)} 条测试用例'
         if skipped_count:
@@ -1321,29 +1316,16 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         if not (request.user.is_superuser or getattr(request.user, 'role', '') == 'admin' or getattr(request.user, 'role', '') == 'tester'):
              return Response({'error': 'Permission denied'}, status=status.HTTP_403_FORBIDDEN)
 
-        count = queryset.count()
-        
-        # Soft delete: Update is_deleted=True
-        queryset.update(is_deleted=True, deleted_at=timezone.now(), deleted_by=request.user)
-        
-        # Log deletion (Batch)
-        # Since we soft deleted, the objects still exist, so we can link logs to them.
-        # But we updated in bulk, so we need to iterate to create logs if we want one per case.
-        # Or just create logs efficiently.
-        test_cases = TestCase.objects.filter(id__in=ids) # Re-fetch or use ids
-        
-        log_entries = []
-        for tc_id in ids:
-            # We can't easily get the instance object if we didn't fetch them, 
-            # but TestCaseLog needs a ForeignKey.
-            # So we should probably iterate over IDs.
-            log_entries.append(TestCaseLog(
-                test_case_id=tc_id,
-                operator=request.user,
-                action='Delete',
-                content='Batch moved to Recycle Bin'
-            ))
-        TestCaseLog.objects.bulk_create(log_entries)
+        with transaction.atomic():
+            updated_ids = list(queryset.values_list('id', flat=True))
+            count = len(updated_ids)
+            queryset.update(is_deleted=True, deleted_at=timezone.now(), deleted_by=request.user, updated_at=timezone.now())
+            log_entries = [TestCaseLog(
+                test_case_id=tc_id, operator=request.user, action='Delete',
+                content='Batch moved to Recycle Bin',
+            ) for tc_id in updated_ids]
+            TestCaseLog.objects.bulk_create(log_entries)
+            publish_bulk_cases(updated_ids)
 
         return Response({'status': 'success', 'deleted': count}, status=status.HTTP_200_OK)
 
@@ -1369,6 +1351,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
              return Response({'error': 'No valid fields to update'}, status=status.HTTP_400_BAD_REQUEST)
 
         update_data['updated_by'] = request.user
+        update_data['updated_at'] = timezone.now()
         
         # Batch log is hard with update(), iterating is safer for logging
         test_cases = TestCase.objects.filter(id__in=ids)
@@ -1391,20 +1374,15 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             if project_ids - supported_ids:
                 return Response({'error': '选中的用例包含未启用此类型的项目'}, status=status.HTTP_400_BAD_REQUEST)
 
-        count = test_cases.update(**update_data)
-        
-        # We should create logs. 
-        # But we don't know the old values easily for batch update unless we fetched them.
-        # Just generic log.
-        log_entries = []
-        for tc_id in target_ids:
-             log_entries.append(TestCaseLog(
-                test_case_id=tc_id,
-                operator=request.user,
-                action='Update',
-                content=f'Batch update: {update_data}'
-            ))
-        TestCaseLog.objects.bulk_create(log_entries)
+        with transaction.atomic():
+            count = test_cases.update(**update_data)
+            log_entries = [TestCaseLog(
+                test_case_id=tc_id, operator=request.user, action='Update',
+                content=f'Batch update: {update_data}',
+            ) for tc_id in target_ids]
+            TestCaseLog.objects.bulk_create(log_entries)
+            publish_bulk_cases(target_ids)
+            publish_bulk_logs([log.pk for log in log_entries])
 
         return Response({'status': 'success', 'updated': count}, status=status.HTTP_200_OK)
 

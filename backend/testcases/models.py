@@ -1,4 +1,4 @@
-from django.db import models
+from django.db import models, transaction
 
 
 class TestCase(models.Model):
@@ -53,6 +53,10 @@ class TestCase(models.Model):
     def __str__(self) -> str:  # pragma: no cover - simple display
         return self.title
 
+    @transaction.atomic
+    def save(self, *args, **kwargs):
+        return super().save(*args, **kwargs)
+
 
 def attachment_upload_path(instance, filename):
     return f'testcases/{instance.test_case.id}/attachments/{filename}'
@@ -82,6 +86,10 @@ class TestCaseLog(models.Model):
     class Meta:
         ordering = ['-created_at']
 
+    @transaction.atomic
+    def save(self, *args, **kwargs):
+        return super().save(*args, **kwargs)
+
 
 class TestCaseComment(models.Model):
     test_case = models.ForeignKey(TestCase, on_delete=models.CASCADE, related_name='comments')
@@ -97,3 +105,7 @@ class TestCaseComment(models.Model):
 
     def __str__(self):
         return f'{self.author} on {self.test_case}: {self.content[:20]}'
+
+    @transaction.atomic
+    def save(self, *args, **kwargs):
+        return super().save(*args, **kwargs)

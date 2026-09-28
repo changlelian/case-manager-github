@@ -17,6 +17,7 @@ Including another URLconf
 from django.contrib import admin
 from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
+from rest_framework.permissions import AllowAny
 from rest_framework import routers
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
@@ -25,6 +26,7 @@ from orgs.views import DepartmentViewSet
 from projects.views import ProjectViewSet, ProjectCaseTypeViewSet, VersionViewSet
 from testcases.views import TestCaseViewSet, TestCaseAttachmentViewSet, RecycleBinViewSet, TestCaseCommentViewSet
 from notifications.views import NotificationViewSet
+from external_api.key_views import AdminKeyView, AdminKeyActionView
 
 router = routers.DefaultRouter()
 router.register(r'users', UserViewSet, basename='user')
@@ -40,6 +42,11 @@ router.register(r'notifications', NotificationViewSet, basename='notification')
 
 urlpatterns = [
     path('admin/', admin.site.urls),
+    path('api/external/v1/', include('external_api.urls')),
+    path('api/external/schema/', SpectacularAPIView.as_view(urlconf='external_api.schema_urls', permission_classes=[AllowAny]), name='external-schema'),
+    path('api/external/docs/', SpectacularSwaggerView.as_view(url_name='external-schema', permission_classes=[AllowAny]), name='external-docs'),
+    path('api/external-admin/v1/keys', AdminKeyView.as_view(), name='external-admin-keys'),
+    path('api/external-admin/v1/keys/<int:key_id>/<str:action>', AdminKeyActionView.as_view(), name='external-admin-key-action'),
     path('api/schema/', SpectacularAPIView.as_view(), name='schema'),
     path('api/docs/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
     path('api/auth/token/', TokenObtainPairView.as_view(), name='token_obtain_pair'),
