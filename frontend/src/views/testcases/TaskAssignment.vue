@@ -173,13 +173,9 @@
          <el-table-column prop="id" label="ID" width="80" sortable />
          <el-table-column prop="title" label="标题" show-overflow-tooltip sortable>
             <template #default="{ row }">
-               <router-link 
-                 :to="{ name: 'TestCaseEdit', params: { id: row.id }, query: { mode: 'view' } }" 
-                 target="_blank"
-                 style="color: #409eff; text-decoration: none;"
-               >
+               <el-button type="primary" link @click="openCaseDetail(row.id)">
                  {{ row.title }}
-               </router-link>
+               </el-button>
             </template>
          </el-table-column>
          <el-table-column prop="priority" label="优先级" width="100" align="center" sortable>
@@ -194,6 +190,14 @@
          </el-table-column>
       </el-table>
     </el-dialog>
+
+    <TestCaseForm
+      :key="selectedCaseId"
+      v-model:visible="caseDetailVisible"
+      :mode="'view'"
+      :test-case-id="selectedCaseId"
+      :show-edit-action="false"
+    />
   </div>
 </template>
 
@@ -203,6 +207,7 @@ import { useRoute } from 'vue-router'
 import { getModuleStatistics, assignTestCases, getTestCases } from '@/api/testcases'
 import { getProject } from '@/api/projects'
 import { ElMessage } from 'element-plus'
+import TestCaseForm from './TestCaseForm.vue'
 
 const route = useRoute()
 const projectId = route.params.projectId
@@ -242,6 +247,13 @@ const detailsDialogVisible = ref(false)
 const detailCases = ref([])
 const detailsLoading = ref(false)
 const detailTitle = ref('')
+const caseDetailVisible = ref(false)
+const selectedCaseId = ref(null)
+
+const openCaseDetail = (caseId) => {
+  selectedCaseId.value = caseId
+  caseDetailVisible.value = true
+}
 
 onMounted(() => {
   fetchStats()

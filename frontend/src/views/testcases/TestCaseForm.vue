@@ -319,7 +319,7 @@
           <el-button @click="handleCancel" size="large">取消</el-button>
         </template>
         <template v-else>
-          <el-button type="primary" @click="switchToEditMode" size="large" :disabled="!canEdit">编辑用例</el-button>
+          <el-button v-if="showEditAction" type="primary" @click="switchToEditMode" size="large" :disabled="!canEdit">编辑用例</el-button>
           <el-button @click="handleCancel" size="large">关闭</el-button>
         </template>
       </div>
@@ -363,6 +363,10 @@ const props = defineProps({
   versionName: {
     type: String,
     default: ''
+  },
+  showEditAction: {
+    type: Boolean,
+    default: true
   }
 })
 
