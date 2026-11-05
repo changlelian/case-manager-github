@@ -5,6 +5,14 @@ import test from 'node:test'
 
 const dashboardPath = fileURLToPath(new URL('../src/views/Dashboard.vue', import.meta.url))
 
+test('shows v3.1.0 as the latest release with the external API and case detail changes', () => {
+  const dashboardSource = readFileSync(dashboardPath, 'utf8')
+
+  assert.match(dashboardSource, /date: '2026-11-05',\s*version: 'v3\.1\.0'/)
+  assert.match(dashboardSource, /外部测试用例只读 API/)
+  assert.match(dashboardSource, /成员执行情况/)
+})
+
 test('shows the newest dated release notes and collapses historical releases', () => {
   const dashboardSource = readFileSync(dashboardPath, 'utf8')
 

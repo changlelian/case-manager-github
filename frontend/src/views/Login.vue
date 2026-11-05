@@ -46,7 +46,7 @@
       </el-form>
       <div class="login-footer">
         <span>研发：焊研二十五部@连常乐</span>
-        <span class="login-version">版本 v3.0.1</span>
+        <span class="login-version">版本 v3.1.0</span>
       </div>
     </el-card>
 
