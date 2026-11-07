@@ -5,8 +5,8 @@
         <h2>{{ versionName ? versionName + ' ' : '' }}任务分配与执行统计</h2>
       </div>
       <div class="right">
-        <el-button @click="fetchStats">刷新</el-button>
-        <el-button v-if="canAssign" type="primary" @click="handleBatchAssign" :disabled="selectedModules.length === 0">
+        <el-button @click="handleRefresh">刷新</el-button>
+        <el-button v-if="canAssign && activeTab === 'modules'" type="primary" @click="handleBatchAssign" :disabled="selectedModules.length === 0">
           批量分配
         </el-button>
       </div>
@@ -52,7 +52,7 @@
     </div>
 
     <el-tabs v-model="activeTab" class="stats-tabs">
-      <el-tab-pane label="模块分配情况" name="modules">
+      <el-tab-pane label="按模块分配" name="modules">
         <el-table
           v-loading="loading"
           :data="stats"
@@ -90,7 +90,18 @@
           </el-table-column>
         </el-table>
       </el-tab-pane>
-      
+
+      <el-tab-pane v-if="canAssign" label="自定义分配" name="custom">
+        <CustomAssignment
+          ref="customAssignmentRef"
+          :project-id="projectId"
+          :version-id="versionId"
+          :active="activeTab === 'custom'"
+          @assigned="fetchStats"
+          @open-case="openCaseDetail"
+        />
+      </el-tab-pane>
+
       <el-tab-pane label="成员执行情况" name="users">
         <el-table :data="userStats" style="width: 100%">
           <el-table-column prop="username" label="测试成员" width="150" />
@@ -208,6 +219,7 @@ import { getModuleStatistics, assignTestCases, getTestCases } from '@/api/testca
 import { getProject } from '@/api/projects'
 import { ElMessage } from 'element-plus'
 import TestCaseForm from './TestCaseForm.vue'
+import CustomAssignment from './CustomAssignment.vue'
 
 const route = useRoute()
 const projectId = route.params.projectId
@@ -232,6 +244,7 @@ const overallStats = ref({
   na: 0
 })
 const activeTab = ref('modules')
+const customAssignmentRef = ref(null)
 const users = ref([])
 const selectedModules = ref([])
 
@@ -284,6 +297,11 @@ const fetchStats = async () => {
   } finally {
     loading.value = false
   }
+}
+
+const handleRefresh = () => {
+  fetchStats()
+  if (activeTab.value === 'custom') customAssignmentRef.value?.refresh()
 }
 
 const calculateProgress = (executed, total) => {

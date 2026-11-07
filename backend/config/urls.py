@@ -25,6 +25,7 @@ from accounts.views import UserViewSet
 from orgs.views import DepartmentViewSet
 from projects.views import ProjectViewSet, ProjectCaseTypeViewSet, VersionViewSet
 from testcases.views import TestCaseViewSet, TestCaseAttachmentViewSet, RecycleBinViewSet, TestCaseCommentViewSet
+from testcases.custom_assignment import CustomAssignmentViewSet
 from notifications.views import NotificationViewSet
 from external_api.key_views import AdminKeyView, AdminKeyActionView
 
@@ -35,6 +36,7 @@ router.register(r'projects', ProjectViewSet, basename='project')
 router.register(r'case-types', ProjectCaseTypeViewSet, basename='case-type')
 router.register(r'versions', VersionViewSet, basename='version')
 router.register(r'testcases', TestCaseViewSet, basename='testcase')
+router.register(r'custom-assignments', CustomAssignmentViewSet, basename='custom-assignment')
 router.register(r'recycle-bin', RecycleBinViewSet, basename='recycle-bin')
 router.register(r'attachments', TestCaseAttachmentViewSet, basename='attachment')
 router.register(r'comments', TestCaseCommentViewSet, basename='comment')
