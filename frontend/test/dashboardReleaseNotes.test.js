@@ -5,8 +5,13 @@ import test from 'node:test'
 
 const dashboardPath = fileURLToPath(new URL('../src/views/Dashboard.vue', import.meta.url))
 
-test('shows v3.1.0 as the latest release with the external API and case detail changes', () => {
+test('shows the newest v3.1.0 custom assignment note and retains prior notes', () => {
   const dashboardSource = readFileSync(dashboardPath, 'utf8')
+  assert.match(dashboardSource, /date: '2026-11-07',\s*version: 'v3\.1\.0'/)
+  assert.match(dashboardSource, /用例任务支持自定义分配/)
+  assert.match(dashboardSource, /按模块分配/)
+  assert.match(dashboardSource, /跨模块、跨页/)
+  assert.match(dashboardSource, /单独确认重置/)
 
   assert.match(dashboardSource, /date: '2026-11-05',\s*version: 'v3\.1\.0'/)
   assert.match(dashboardSource, /外部测试用例只读 API/)
