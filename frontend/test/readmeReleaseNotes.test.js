@@ -5,12 +5,15 @@ import test from 'node:test'
 
 const readmePath = fileURLToPath(new URL('../../readme.md', import.meta.url))
 
-test('documents the current v3.1.0 release while retaining prior history', () => {
+test('documents the current v3.1.1 release while retaining prior history', () => {
   const readme = readFileSync(readmePath, 'utf8')
 
   ;[
     '## 更新说明',
-    '当前版本：**v3.1.0**',
+    '当前版本：**v3.1.1**',
+    '### v3.1.1（2026-11-11）',
+    '导出为 Excel 或 CSV',
+    '第一列包含与用例列表一致的 ID',
     '### v3.1.0（2026-11-07）',
     '用例任务分配',
     '按模块分配',

@@ -5,8 +5,12 @@ import test from 'node:test'
 
 const dashboardPath = fileURLToPath(new URL('../src/views/Dashboard.vue', import.meta.url))
 
-test('shows the newest v3.1.0 custom assignment note and retains prior notes', () => {
+test('shows the newest v3.1.1 export note and retains prior notes', () => {
   const dashboardSource = readFileSync(dashboardPath, 'utf8')
+  assert.match(dashboardSource, /date: '2026-11-11',\s*version: 'v3\.1\.1'/)
+  assert.match(dashboardSource, /用例导出包含 ID/)
+  assert.match(dashboardSource, /导出 Excel 或 CSV 时，第一列包含/)
+
   assert.match(dashboardSource, /date: '2026-11-07',\s*version: 'v3\.1\.0'/)
   assert.match(dashboardSource, /用例任务支持自定义分配/)
   assert.match(dashboardSource, /按模块分配/)

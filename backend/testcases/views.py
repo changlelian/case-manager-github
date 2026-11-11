@@ -1255,6 +1255,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         
         for tc in queryset:
             data.append({
+                'ID': tc.pk,
                 '模块名称': tc.module,
                 '测试项': tc.test_item,
                 '用例标题': tc.title,

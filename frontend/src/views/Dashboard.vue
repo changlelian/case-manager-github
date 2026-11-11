@@ -216,6 +216,14 @@ let chartInstance = null
 
 const releaseNotes = [
   {
+    date: '2026-11-11',
+    version: 'v3.1.1',
+    title: '用例导出包含 ID',
+    items: [
+      '导出 Excel 或 CSV 时，第一列包含与用例列表一致的 ID；选中用例和按筛选条件导出均适用。',
+    ],
+  },
+  {
     date: '2026-11-07',
     version: 'v3.1.0',
     title: '用例任务支持自定义分配',
