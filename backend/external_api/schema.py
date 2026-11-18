@@ -76,6 +76,7 @@ class ExternalTestCaseSerializer(serializers.Serializer):
     priority = serializers.ChoiceField(choices=['P0', 'P1', 'P2', 'P3'])
     type_code = serializers.CharField()
     type_name = serializers.CharField()
+    execution_method = serializers.ChoiceField(choices=['manual', 'automated'])
     status = serializers.ChoiceField(choices=['pass', 'fail', 'pending', 'na'])
     assignee = ExternalUserSerializer(allow_null=True)
     created_by = ExternalUserSerializer(allow_null=True)
@@ -218,6 +219,7 @@ CASE_PARAMETERS = PAGE_PARAMETERS + [
     OpenApiParameter('assignee_id', int),
     OpenApiParameter('priority', str, enum=['P0', 'P1', 'P2', 'P3']),
     OpenApiParameter('type_code', str),
+    OpenApiParameter('execution_method', str, enum=['manual', 'automated']),
     OpenApiParameter('module', str),
     OpenApiParameter('execution_state', str, enum=['pending', 'completed'], description='仅执行库可用。'),
 ]
@@ -245,8 +247,8 @@ CASE_EXAMPLES = [
             'id': 501, 'project_id': 100, 'project_name': '智能焊接系统', 'library': 'dev_library',
             'version_id': 200, 'version_name': 'v2.0.0', 'module': '焊接', 'test_item': '起弧',
             'title': '起弧正常', 'preconditions': '', 'steps': '启动并执行起弧', 'test_data': '',
-            'expected': '起弧成功', 'priority': 'P1', 'type_code': 'functional', 'type_name': '功能测试',
-            'status': 'pass', 'assignee': {'id': 8, 'display_name': '张三'},
+            'expected': '起弧成功', 'priority': 'P1', 'type_code': 'functional', 'type_name': '功能',
+            'execution_method': 'manual', 'status': 'pass', 'assignee': {'id': 8, 'display_name': '张三'},
             'created_by': {'id': 1, 'display_name': '管理员'}, 'updated_by': {'id': 8, 'display_name': '张三'},
             'created_at': '2026-09-28T00:00:00Z', 'updated_at': '2026-09-28T01:00:00Z',
         }], 'next_cursor': None, 'request_id': 'req_example',

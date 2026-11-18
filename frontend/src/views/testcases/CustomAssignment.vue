@@ -1,13 +1,5 @@
 <template>
   <div class="custom-assignment">
-    <el-alert
-      title="在当前执行版本中跨模块选择用例。翻页和筛选会保留已选用例；已有执行结果的用例默认不显示。"
-      type="info"
-      :closable="false"
-      show-icon
-      class="custom-hint"
-    />
-
     <div class="filters">
       <label class="filter-item filter-search">
         <span>标题 / ID</span>
@@ -94,32 +86,55 @@
         <strong>已选择 {{ selectedList.length }} 条用例</strong>
         <el-button type="primary" link :disabled="selectedList.length === 0" @click="clearSelection">清空选择</el-button>
       </div>
-      <div class="selected-items">
-        <span v-if="selectedList.length === 0" class="muted">可勾选不同模块、不同页的用例</span>
+      <div v-if="selectedList.length" class="selected-items">
         <el-tag v-for="row in selectedList.slice(0, 20)" :key="row.id" closable effect="plain" @close="toggleCase(row, false)">
           #{{ row.id }} · {{ row.module || '未分类' }}
         </el-tag>
         <span v-if="selectedList.length > 20" class="muted">另有 {{ selectedList.length - 20 }} 条已选</span>
       </div>
-      <div class="assign-controls">
-        <label class="filter-item">
-          <span>分配给</span>
-          <el-select v-model="assigneeId" placeholder="请选择项目成员" filterable clearable>
+      <div class="assignment-fields">
+        <div class="assignment-field">
+          <span>分配方式</span>
+          <el-radio-group v-model="assignmentMode">
+            <el-radio-button value="single">指定成员</el-radio-button>
+            <el-radio-button value="average">平均分配</el-radio-button>
+          </el-radio-group>
+        </div>
+        <div class="assignment-field assign-member-field">
+          <span>分配给{{ assignmentMode === 'average' ? '（可多选）' : '' }}</span>
+          <el-select v-if="assignmentMode === 'single'" v-model="assigneeId" placeholder="请选择项目成员" filterable clearable>
             <el-option v-for="user in members" :key="user.id" :label="user.username" :value="user.id" />
           </el-select>
-        </label>
-        <el-button type="primary" :disabled="selectedList.length === 0 || !assigneeId" :loading="previewLoading" @click="openPreview">
+          <el-select v-else v-model="assigneeIds" multiple filterable clearable collapse-tags collapse-tags-tooltip :max-collapse-tags="2" placeholder="请选择项目成员">
+            <el-option v-for="user in members" :key="user.id" :label="user.username" :value="user.id" />
+          </el-select>
+        </div>
+        <div v-if="assignmentMode === 'average' && selectedList.length && selectedAssignees.length" class="allocation-summary" :class="{ 'allocation-warning': selectedAssignees.length > selectedList.length }">
+          <template v-if="selectedAssignees.length > selectedList.length">成员数不能超过所选用例数</template>
+          <template v-else>
+            <span v-for="(user, index) in selectedAssignees" :key="user.id" class="allocation-person">{{ user.username }} {{ plannedCounts[index] }} 条</span>
+          </template>
+        </div>
+        <el-button class="preview-button" type="primary" :disabled="!canPreview" :loading="previewLoading" @click="openPreview">
           预览分配
         </el-button>
       </div>
     </div>
 
-    <el-dialog v-model="previewVisible" title="确认自定义分配" width="560px" :close-on-click-modal="false">
+    <el-dialog v-model="previewVisible" :title="preview?.mode === 'average' ? '确认平均分配' : '确认自定义分配'" :width="preview?.mode === 'average' ? '720px' : '560px'" :close-on-click-modal="false">
       <template v-if="preview">
         <div class="preview-row"><span>当前项目 / 版本</span><strong>{{ projectName }} · {{ versionName }}</strong></div>
-        <div class="preview-row"><span>接收成员</span><strong>{{ preview.assignee_name }}</strong></div>
+        <div v-if="preview.mode === 'single'" class="preview-row"><span>接收成员</span><strong>{{ preview.assignee_name }}</strong></div>
+        <div v-else class="preview-row"><span>接收成员</span><strong>{{ preview.distribution.length }} 位，按成员列表顺序轮流分配</strong></div>
         <div class="preview-row"><span>选择用例</span><strong>{{ preview.total }} 条，跨 {{ preview.module_count }} 个模块</strong></div>
         <div class="preview-row"><span>新分配 / 更换负责人 / 已是该成员</span><strong>{{ preview.new_count }} / {{ preview.reassigned_count }} / {{ preview.same_assignee_count }}</strong></div>
+        <el-table v-if="preview.mode === 'average'" :data="preview.distribution" border class="distribution-table">
+          <el-table-column prop="assignee_name" label="成员" min-width="130" />
+          <el-table-column prop="count" label="分配数量" width="100" align="center" />
+          <el-table-column label="用例 ID" min-width="260">
+            <template #default="{ row }"><span class="preview-case-ids">{{ row.case_ids.map(id => `#${id}`).join('、') }}</span></template>
+          </el-table-column>
+        </el-table>
         <el-alert
           v-if="preview.executed_count"
           :title="`其中 ${preview.executed_count} 条已有执行结果。确认后，这些用例将重置为 PEND。`"
@@ -140,7 +155,7 @@
           :disabled="!preview || (preview.executed_count > 0 && !resetConfirmed)"
           :loading="submitLoading"
           @click="confirmAssignment"
-        >确认分配</el-button>
+        >{{ preview?.mode === 'average' ? '确认平均分配' : '确认分配' }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -152,7 +167,7 @@ import { ElMessage } from 'element-plus'
 import { getProject } from '@/api/projects'
 import { getModules } from '@/api/testcases'
 import { getCustomAssignmentCases, previewCustomAssignment, confirmCustomAssignment } from '@/api/customAssignments'
-import { buildPreviewPayload, excludeExecuted, selectPage } from './customAssignmentSelection'
+import { averageCounts, buildAveragePreviewPayload, buildPreviewPayload, excludeExecuted, selectPage } from './customAssignmentSelection'
 
 const props = defineProps({
   projectId: { type: [String, Number], required: true },
@@ -174,6 +189,8 @@ const total = ref(0)
 const loading = ref(false)
 const selectedCases = ref(new Map())
 const assigneeId = ref(null)
+const assigneeIds = ref([])
+const assignmentMode = ref('single')
 const preview = ref(null)
 const previewVisible = ref(false)
 const previewLoading = ref(false)
@@ -187,6 +204,13 @@ const moduleOptions = computed(() => modules.value.map(module => ({
   value: module || '__uncategorized', label: module || '未分类',
 })))
 const selectedList = computed(() => [...selectedCases.value.values()])
+const selectedAssignees = computed(() => members.value.filter(user => assigneeIds.value.some(id => String(id) === String(user.id))))
+const plannedCounts = computed(() => averageCounts(selectedList.value.length, selectedAssignees.value.length))
+const canPreview = computed(() => selectedList.value.length > 0 && (
+  assignmentMode.value === 'single'
+    ? Boolean(assigneeId.value)
+    : selectedAssignees.value.length > 0 && selectedAssignees.value.length <= selectedList.value.length
+))
 const allCurrentSelected = computed(() => caseRows.value.length > 0 && caseRows.value.every(row => selectedCases.value.has(row.id)))
 const someCurrentSelected = computed(() => caseRows.value.some(row => selectedCases.value.has(row.id)))
 
@@ -273,17 +297,20 @@ const onIncludeChange = enabled => {
 }
 
 const openPreview = async () => {
-  if (!selectedCases.value.size || !assigneeId.value) return
+  if (!canPreview.value) return
   const currentRequest = ++previewRequestId
   previewLoading.value = true
   try {
-    const response = await previewCustomAssignment(buildPreviewPayload({
+    const common = {
       projectId: props.projectId,
       versionId: props.versionId,
-      userId: assigneeId.value,
       selected: selectedCases.value,
       includeExecuted: includeExecuted.value,
-    }))
+    }
+    const payload = assignmentMode.value === 'average'
+      ? buildAveragePreviewPayload({ ...common, userIds: selectedAssignees.value.map(user => user.id) })
+      : buildPreviewPayload({ ...common, userId: assigneeId.value })
+    const response = await previewCustomAssignment(payload)
     if (currentRequest !== previewRequestId) return
     preview.value = response
     resetConfirmed.value = false
@@ -314,6 +341,7 @@ const confirmAssignment = async () => {
     preview.value = null
     clearSelection()
     assigneeId.value = null
+    assigneeIds.value = []
     await fetchCases()
     emit('assigned')
     ElMessage.success(response.message || '分配成功')
@@ -332,7 +360,7 @@ const confirmAssignment = async () => {
   }
 }
 
-watch([selectedCases, assigneeId, includeExecuted], () => {
+watch([selectedCases, assigneeId, assigneeIds, assignmentMode, includeExecuted], () => {
   previewRequestId += 1
   previewLoading.value = false
   previewVisible.value = false
@@ -352,6 +380,8 @@ watch([() => props.projectId, () => props.versionId], () => {
   resetConfirmed.value = false
   clearSelection()
   assigneeId.value = null
+  assigneeIds.value = []
+  assignmentMode.value = 'single'
   includeExecuted.value = false
   resetFilters()
   loadOptions()
@@ -360,21 +390,30 @@ watch(() => props.active, active => { if (active) fetchCases() })
 </script>
 
 <style scoped>
-.custom-hint { margin-bottom: 20px; }
 .filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 16px; }
 .filter-item { display: flex; flex: 0 1 160px; flex-direction: column; gap: 6px; min-width: 128px; color: #606266; font-size: 13px; }
 .filter-item .el-select { width: 100%; }
 .filter-search { flex-basis: 205px; min-width: 185px; }
 .case-table { width: 100%; }
 .list-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 16px 0 20px; }
-.selection-box { border: 1px solid #d9e9ff; border-radius: 4px; background: #f9fcff; padding: 16px; }
-.selection-header, .assign-controls { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.selection-header { align-items: center; }
-.selected-items { display: flex; flex-wrap: wrap; gap: 7px; min-height: 34px; margin: 12px 0 15px; }
+.selection-box { border: 1px solid #dce6f1; border-radius: 4px; background: #fcfdff; }
+.selection-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid #edf0f4; }
+.selected-items { display: flex; flex-wrap: wrap; gap: 7px; padding: 14px 18px 0; }
 .muted { color: #909399; }
-.assign-controls .filter-item { width: 230px; }
+.assignment-fields { display: grid; grid-template-columns: minmax(220px, 270px) minmax(230px, 290px) minmax(160px, 1fr) auto; align-items: end; gap: 18px; padding: 17px 18px 18px; }
+.assignment-field { display: flex; flex-direction: column; gap: 7px; min-width: 0; color: #606266; font-size: 13px; }
+.assignment-field .el-radio-group, .assignment-field .el-select { width: 100%; }
+.assignment-field :deep(.el-radio-button) { flex: 1; }
+.assignment-field :deep(.el-radio-button__inner) { width: 100%; }
+.allocation-summary { grid-column: 3; grid-row: 1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-height: 32px; color: #606266; font-size: 13px; }
+.allocation-person { padding: 4px 7px; border: 1px solid #e4e7ed; border-radius: 3px; background: #fff; white-space: nowrap; }
+.allocation-warning { color: #b88230; }
+.preview-button { grid-column: 4; grid-row: 1; justify-self: end; min-width: 100px; }
 .preview-row { display: flex; justify-content: space-between; gap: 14px; padding: 9px 0; border-bottom: 1px solid #ebeef5; }
 .preview-row strong { text-align: right; font-weight: 600; }
+.distribution-table { margin-top: 16px; }
+.preview-case-ids { white-space: normal; word-break: break-word; line-height: 1.6; }
 .reset-warning { margin: 18px 0 12px; }
-@media (max-width: 700px) { .filter-item, .filter-search { flex: 1 1 42%; } .list-footer { align-items: flex-start; } }
+@media (max-width: 1100px) { .assignment-fields { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; } .allocation-summary { grid-column: 1 / 4; grid-row: 2; } .preview-button { grid-column: 3; justify-self: end; } }
+@media (max-width: 700px) { .filter-item, .filter-search { flex: 1 1 42%; } .list-footer { align-items: flex-start; } .assignment-fields { grid-template-columns: 1fr; } .allocation-summary, .preview-button { grid-column: 1; grid-row: auto; } .preview-button { width: 100%; } }
 </style>

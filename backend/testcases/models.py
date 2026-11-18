@@ -14,6 +14,10 @@ class TestCase(models.Model):
         NA = 'na', 'N/A'
         PENDING = 'pending', 'PEND'
 
+    class ExecutionMethod(models.TextChoices):
+        MANUAL = 'manual', '人工'
+        AUTOMATED = 'automated', '自动化'
+
     project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, related_name='testcases')
     version = models.ForeignKey(
         'projects.Version', on_delete=models.SET_NULL, related_name='testcases', null=True, blank=True
@@ -27,6 +31,9 @@ class TestCase(models.Model):
     expected = models.TextField(blank=True, default='')
     priority = models.CharField(max_length=4, choices=Priority.choices, default=Priority.P2)
     type = models.CharField(max_length=20, default='functional')
+    execution_method = models.CharField(
+        max_length=12, choices=ExecutionMethod.choices, default=ExecutionMethod.MANUAL
+    )
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True)
     created_by = models.ForeignKey(
         'accounts.User', on_delete=models.SET_NULL, null=True, related_name='created_testcases'

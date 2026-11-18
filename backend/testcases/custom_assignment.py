@@ -83,6 +83,18 @@ class CustomAssignmentViewSet(viewsets.GenericViewSet):
         return assignee
 
     @staticmethod
+    def _assignees(version, raw_ids, case_count):
+        if not isinstance(raw_ids, list) or not raw_ids or len(raw_ids) > case_count:
+            raise ValidationError({'user_ids': '接收成员数应为 1 到所选用例数'})
+        if any(type(user_id) is not int or user_id <= 0 for user_id in raw_ids) or len(set(raw_ids)) != len(raw_ids):
+            raise ValidationError({'user_ids': '接收成员 ID 必须是互不重复的正整数'})
+        users = User.objects.in_bulk(raw_ids)
+        allowed_ids = set(version.project.members.values_list('id', flat=True)) | {version.project.owner_id}
+        if any(user_id not in users or user_id not in allowed_ids for user_id in raw_ids):
+            raise ValidationError({'user_ids': '接收人必须是该项目成员或负责人'})
+        return [users[user_id] for user_id in raw_ids]
+
+    @staticmethod
     def _case_ids(raw_ids):
         if not isinstance(raw_ids, list) or not raw_ids or len(raw_ids) > MAX_SELECTED_CASES:
             raise ValidationError({'case_ids': f'请选择 1 到 {MAX_SELECTED_CASES} 条用例'})
@@ -142,36 +154,60 @@ class CustomAssignmentViewSet(viewsets.GenericViewSet):
     @action(detail=False, methods=['post'])
     def preview(self, request):
         version = self._scope(request, request.data.get('project_id'), request.data.get('version_id'))
-        assignee = self._assignee(version, request.data.get('user_id'))
         case_ids = self._case_ids(request.data.get('case_ids'))
         cases = self._selected_cases(version, case_ids)
         if len(cases) != len(case_ids):
             raise ValidationError({'case_ids': '所选用例必须全部属于当前项目的执行版本'})
+        mode = request.data.get('mode', 'single')
+        if mode == 'average':
+            assignees = self._assignees(version, request.data.get('user_ids'), len(cases))
+        elif mode == 'single':
+            assignees = [self._assignee(version, request.data.get('user_id'))]
+        else:
+            raise ValidationError({'mode': '无效的分配方式'})
         include_executed = self._bool(request.data.get('include_executed'), 'include_executed')
         executed_count = sum(case.status != TestCase.Status.PENDING for case in cases)
         if executed_count and not include_executed:
             return Response({'detail': '部分用例已有执行结果，请刷新列表后重新选择'}, status=status.HTTP_409_CONFLICT)
+        planned = [(case, assignees[index % len(assignees)]) for index, case in enumerate(cases)]
         snapshot = [
             [case.pk, case.status, case.assigned_to_id, case.updated_at.isoformat()]
             for case in cases
         ]
-        token = signing.dumps({
+        token_data = {
             'actor_id': request.user.pk,
             'project_id': version.project_id,
             'version_id': version.pk,
-            'user_id': assignee.pk,
             'cases': snapshot,
-        }, salt=PREVIEW_SALT)
-        return Response({
+        }
+        if mode == 'average':
+            token_data.update(mode='average', user_ids=[user.pk for user in assignees])
+        else:
+            token_data['user_id'] = assignees[0].pk
+        token = signing.dumps(token_data, salt=PREVIEW_SALT)
+        result = {
+            'mode': mode,
             'total': len(cases),
             'new_count': sum(case.assigned_to_id is None for case in cases),
-            'reassigned_count': sum(case.assigned_to_id not in (None, assignee.pk) for case in cases),
-            'same_assignee_count': sum(case.assigned_to_id == assignee.pk for case in cases),
+            'reassigned_count': sum(case.assigned_to_id not in (None, user.pk) for case, user in planned),
+            'same_assignee_count': sum(case.assigned_to_id == user.pk for case, user in planned),
             'executed_count': executed_count,
             'module_count': len({case.module for case in cases}),
-            'assignee_name': assignee.username,
             'preview_token': token,
-        })
+        }
+        if mode == 'average':
+            result['distribution'] = [
+                {
+                    'user_id': user.pk,
+                    'assignee_name': user.username,
+                    'count': sum(target.pk == user.pk for _, target in planned),
+                    'case_ids': [case.pk for case, target in planned if target.pk == user.pk],
+                }
+                for user in assignees
+            ]
+        else:
+            result['assignee_name'] = assignees[0].username
+        return Response(result)
 
     @action(detail=False, methods=['post'])
     def confirm(self, request):
@@ -182,11 +218,17 @@ class CustomAssignmentViewSet(viewsets.GenericViewSet):
         if snapshot.get('actor_id') != request.user.pk:
             raise PermissionDenied('预览不属于当前用户')
         version = self._scope(request, snapshot.get('project_id'), snapshot.get('version_id'))
-        assignee = self._assignee(version, snapshot.get('user_id'))
         raw_cases = snapshot.get('cases')
         if not isinstance(raw_cases, list):
             raise ValidationError({'preview_token': '无效的预览'})
         case_ids = self._case_ids([item[0] for item in raw_cases if isinstance(item, list) and len(item) == 4])
+        mode = snapshot.get('mode', 'single')
+        if mode == 'average':
+            assignees = self._assignees(version, snapshot.get('user_ids'), len(case_ids))
+        elif mode == 'single':
+            assignees = [self._assignee(version, snapshot.get('user_id'))]
+        else:
+            raise ValidationError({'preview_token': '无效的分配方式'})
         reset_executed = self._bool(request.data.get('reset_executed'), 'reset_executed')
 
         try:
@@ -200,54 +242,73 @@ class CustomAssignmentViewSet(viewsets.GenericViewSet):
                     return Response({'detail': '用例状态或负责人已变化，请重新预览'}, status=status.HTTP_409_CONFLICT)
                 if any(case.status != TestCase.Status.PENDING for case in cases) and not reset_executed:
                     raise ValidationError({'reset_executed': '包含已有执行结果的用例，需确认重置'})
+                planned = [(case, assignees[index % len(assignees)]) for index, case in enumerate(cases)]
                 changed = [
-                    case for case in cases
-                    if case.assigned_to_id != assignee.pk or case.status != TestCase.Status.PENDING
+                    (case, user) for case, user in planned
+                    if case.assigned_to_id != user.pk or case.status != TestCase.Status.PENDING
                 ]
-                changed_ids = [case.pk for case in changed]
+                changed_ids = [case.pk for case, _ in changed]
+                changed_by_user = {
+                    user.pk: [case for case, target in changed if target.pk == user.pk]
+                    for user in assignees
+                }
                 if changed_ids:
-                    TestCase.objects.filter(pk__in=changed_ids).update(
-                        assigned_to=assignee,
-                        status=TestCase.Status.PENDING,
-                        updated_by=request.user,
-                        updated_at=timezone.now(),
-                    )
+                    now = timezone.now()
+                    for user in assignees:
+                        user_cases = changed_by_user[user.pk]
+                        if not user_cases:
+                            continue
+                        TestCase.objects.filter(pk__in=[case.pk for case in user_cases]).update(
+                            assigned_to=user,
+                            status=TestCase.Status.PENDING,
+                            updated_by=request.user,
+                            updated_at=now,
+                        )
                     logs = TestCaseLog.objects.bulk_create([
                         TestCaseLog(
                             test_case_id=case.pk,
                             operator=request.user,
                             action='Update',
                             content=(
-                                f'Assigned to {assignee.username}'
+                                f'Assigned to {user.username}'
                                 + (f'; reset status from {case.status} to pending' if case.status != TestCase.Status.PENDING else '')
                             ),
-                        ) for case in changed
+                        ) for case, user in changed
                     ])
                     publish_bulk_cases(changed_ids)
                     publish_bulk_logs([log.pk for log in logs])
-                    link = f'/projects/{version.project_id}/testcases?version={version.pk}&assigned_to={assignee.pk}'
-                    Notification.objects.create(
-                        recipient=assignee,
-                        title='新任务分配',
-                        message=f'{request.user.username} 为您分配了 {len(changed_ids)} 条测试用例',
-                        link=link,
-                    )
+                    for user in assignees:
+                        count = len(changed_by_user[user.pk])
+                        if count:
+                            Notification.objects.create(
+                                recipient=user,
+                                title='新任务分配',
+                                message=f'{request.user.username} 为您分配了 {count} 条测试用例',
+                                link=f'/projects/{version.project_id}/testcases?version={version.pk}&assigned_to={user.pk}',
+                            )
         except OperationalError as exc:
             if connection.vendor != 'sqlite' or 'database is locked' not in str(exc).lower():
                 raise
             return Response({'detail': '用例正在被其他请求处理，请重新预览'}, status=status.HTTP_409_CONFLICT)
 
         if changed_ids:
-            try:
-                base_url = getattr(settings, 'FRONTEND_URL', '')
-                assignee_name = assignee.first_name or assignee.username
-                send_configured_notifications(
-                    request.user, f'给 {assignee_name} 分配了 {len(changed_ids)} 条测试用例', f'{base_url}{link}',
-                )
-            except Exception:
-                pass
+            base_url = getattr(settings, 'FRONTEND_URL', '')
+            for user in assignees:
+                count = len(changed_by_user[user.pk])
+                if count:
+                    try:
+                        name = user.first_name or user.username
+                        link = f'/projects/{version.project_id}/testcases?version={version.pk}&assigned_to={user.pk}'
+                        send_configured_notifications(
+                            request.user, f'给 {name} 分配了 {count} 条测试用例', f'{base_url}{link}',
+                        )
+                    except Exception:
+                        pass
         return Response({
-            'message': f'成功分配 {len(changed_ids)} 条用例给 {assignee.username}',
+            'message': (
+                f'成功平均分配 {len(changed_ids)} 条用例给 {len(assignees)} 位成员'
+                if mode == 'average' else f'成功分配 {len(changed_ids)} 条用例给 {assignees[0].username}'
+            ),
             'assigned_count': len(changed_ids),
             'unchanged_count': len(cases) - len(changed_ids),
         })

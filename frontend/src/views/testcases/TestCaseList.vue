@@ -62,7 +62,8 @@
                 <el-checkbox v-model="columnSettings.test_data" value="测试数据" style="display: block">测试数据</el-checkbox>
                 <el-checkbox v-model="columnSettings.expected" value="预期结果" style="display: block">预期结果</el-checkbox>
                 <el-checkbox v-model="columnSettings.priority" value="优先级" style="display: block">优先级</el-checkbox>
-                <el-checkbox v-model="columnSettings.type" value="用例类型" style="display: block">用例类型</el-checkbox>
+                <el-checkbox v-model="columnSettings.type" value="测试类型" style="display: block">测试类型</el-checkbox>
+                <el-checkbox v-model="columnSettings.execution_method" value="执行方式" style="display: block">执行方式</el-checkbox>
                 <el-checkbox v-model="columnSettings.version_name" value="版本" style="display: block">版本</el-checkbox>
                 <el-checkbox v-model="columnSettings.assigned_to_name" value="指派给" style="display: block">指派给</el-checkbox>
                 <el-checkbox v-model="columnSettings.status" value="状态" style="display: block">状态</el-checkbox>
@@ -74,17 +75,33 @@
       </template>
 
         <!-- 筛选栏 -->
-        <el-form :inline="true" :model="filters" class="filters">
-          <el-row :gutter="20" style="width: 100%">
+        <el-form :model="filters" class="filters" label-width="76px">
+          <div class="filter-toolbar">
+            <div class="filter-toolbar-left">
+              <span class="filter-heading">筛选条件</span>
+              <el-checkbox v-model="filters.myTasks" @change="handleSearch" label="只看我的" />
+              <el-button link type="primary" :aria-expanded="filtersExpanded" @click="filtersExpanded = !filtersExpanded">
+                {{ filtersExpanded ? '收起筛选' : '展开筛选' }}
+                <el-icon class="filter-toggle-icon" :class="{ expanded: filtersExpanded }"><ArrowDown /></el-icon>
+              </el-button>
+              <el-tag v-if="activeFilterCount" type="info" size="small">已选 {{ activeFilterCount }} 项</el-tag>
+            </div>
+            <div class="filter-toolbar-actions">
+              <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
+              <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+            </div>
+          </div>
+          <el-collapse-transition>
+          <el-row v-show="filtersExpanded" :gutter="20" class="advanced-filters">
             <template v-if="!props.projectId">
-              <el-col :xs="24" :sm="12" :md="8" :lg="5">
+              <el-col :xs="24" :sm="12" :md="12" :lg="6">
                 <el-form-item label="项目" style="width: 100%">
                   <el-select v-model="filters.project" placeholder="选择项目" filterable clearable style="width: 100%" @change="handleProjectChange">
                     <el-option v-for="project in availableProjects" :key="project.id" :label="project.name" :value="String(project.id)" />
                   </el-select>
                 </el-form-item>
               </el-col>
-              <el-col :xs="24" :sm="12" :md="8" :lg="4">
+              <el-col :xs="24" :sm="12" :md="12" :lg="6">
                 <el-form-item label="用例库" style="width: 100%">
                   <el-select v-model="filters.library" placeholder="全部用例库" clearable :disabled="!filters.project" style="width: 100%" @change="handleLibraryChange">
                     <el-option label="执行库" value="dev_library" />
@@ -92,7 +109,7 @@
                   </el-select>
                 </el-form-item>
               </el-col>
-              <el-col :xs="24" :sm="12" :md="8" :lg="5">
+              <el-col :xs="24" :sm="12" :md="12" :lg="6">
                 <el-form-item label="版本" style="width: 100%">
                   <el-select v-model="filters.version" placeholder="全部版本" filterable clearable :disabled="!filters.project" style="width: 100%" @change="handleVersionChange">
                     <el-option v-for="version in availableVersions" :key="version.id" :label="version.name" :value="String(version.id)" />
@@ -100,12 +117,12 @@
                 </el-form-item>
               </el-col>
             </template>
-            <el-col :xs="24" :sm="12" :md="6" :lg="5">
+            <el-col :xs="24" :sm="12" :md="12" :lg="6">
             <el-form-item label="标题" style="width: 100%">
               <el-input v-model="filters.title" placeholder="输入标题搜索" clearable />
             </el-form-item>
           </el-col>
-          <el-col :xs="24" :sm="12" :md="6" :lg="5">
+          <el-col :xs="24" :sm="12" :md="12" :lg="6">
             <el-form-item label="模块" style="width: 100%">
               <el-select 
                 v-model="filters.module" 
@@ -124,7 +141,7 @@
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :xs="24" :sm="12" :md="6" :lg="5">
+          <el-col :xs="24" :sm="12" :md="12" :lg="6">
             <el-form-item label="优先级" style="width: 100%">
               <el-select v-model="filters.priority" placeholder="选择优先级" clearable style="width: 100%">
                 <el-option label="P0 - 紧急" value="P0" />
@@ -134,14 +151,22 @@
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :xs="24" :sm="12" :md="6" :lg="5">
-             <el-form-item label="类型" style="width: 100%">
+          <el-col :xs="24" :sm="12" :md="12" :lg="6">
+             <el-form-item label="测试类型" style="width: 100%">
               <el-select v-model="filters.type" placeholder="选择类型" clearable :disabled="!selectedProjectId" style="width: 100%">
                 <el-option v-for="type in filterTypeOptions" :key="type.value" :label="type.label" :value="type.value" />
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :xs="24" :sm="12" :md="6" :lg="5">
+          <el-col :xs="24" :sm="12" :md="12" :lg="6">
+            <el-form-item label="执行方式" style="width: 100%">
+              <el-select v-model="filters.execution_method" placeholder="全部方式" clearable style="width: 100%">
+                <el-option label="人工" value="manual" />
+                <el-option label="自动化" value="automated" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12" :md="12" :lg="6">
              <el-form-item label="状态" style="width: 100%">
               <el-select v-model="filters.status" placeholder="选择状态" clearable style="width: 100%">
                 <el-option label="PASS-通过" value="pass" />
@@ -151,18 +176,8 @@
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :xs="24" :sm="12" :md="6" :lg="4">
-            <el-form-item label="执行人" style="width: 100%">
-              <el-checkbox v-model="filters.myTasks" @change="handleSearch" label="只看我的" border />
-            </el-form-item>
-          </el-col>
-          <el-col :xs="24" :sm="24" :md="24" :lg="4" style="text-align: right">
-            <el-form-item>
-              <el-button type="primary" icon="Search" @click="handleSearch">查询</el-button>
-              <el-button icon="Refresh" @click="resetFilters">重置</el-button>
-            </el-form-item>
-          </el-col>
         </el-row>
+          </el-collapse-transition>
       </el-form>
 
       <!-- 批量操作 -->
@@ -174,31 +189,31 @@
           </div>
           <div class="batch-right">
             <el-button v-if="canDelete" type="danger" plain icon="Delete" @click="handleBatchDelete">批量删除</el-button>
-            <el-dropdown @command="handleBatchUpdate" trigger="click">
-              <el-button type="primary" plain>
-                批量更新 <el-icon class="el-icon--right"><arrow-down /></el-icon>
-              </el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item command="priority:P0">设为 P0 - 紧急</el-dropdown-item>
-                  <el-dropdown-item command="priority:P1">设为 P1 - 高</el-dropdown-item>
-                  <el-dropdown-item command="priority:P2">设为 P2 - 中</el-dropdown-item>
-                  <el-dropdown-item command="priority:P3">设为 P3 - 低</el-dropdown-item>
-                  <el-dropdown-item
-                    v-for="type in editableTypeOptions"
-                    :key="type.value"
-                    :command="`type:${type.value}`"
-                    :divided="type.value === editableTypeOptions[0]?.value"
-                  >
-                    设为{{ type.label }}
-                  </el-dropdown-item>
-                  <el-dropdown-item divided command="status:pass">设为 PASS-通过</el-dropdown-item>
-                  <el-dropdown-item command="status:fail">设为 FAIL-失败</el-dropdown-item>
-                  <el-dropdown-item command="status:na">设为 N/A-待确定</el-dropdown-item>
-                  <el-dropdown-item command="status:pending">设为 PEND-待执行</el-dropdown-item>
-                </el-dropdown-menu>
+            <el-popover v-model:visible="batchUpdateVisible" placement="bottom-end" :width="390" trigger="click">
+              <template #reference>
+                <el-button type="primary" plain :loading="batchUpdating">
+                  批量更新 <el-icon class="el-icon--right"><arrow-down /></el-icon>
+                </el-button>
               </template>
-            </el-dropdown>
+              <div class="batch-update-menu">
+                <div class="batch-update-hint">将选中的 {{ selectedIds.length }} 条用例更新为</div>
+                <section v-for="group in batchUpdateGroups" :key="group.field" class="batch-update-group">
+                  <div class="batch-update-group-title">{{ group.label }}</div>
+                  <div class="batch-update-options">
+                    <button
+                      v-for="option in group.options"
+                      :key="option.value"
+                      type="button"
+                      class="batch-update-option"
+                      :disabled="batchUpdating"
+                      @click="handleBatchUpdate(`${group.field}:${option.value}`)"
+                    >
+                      <strong>{{ option.label }}</strong><span v-if="option.hint">{{ option.hint }}</span>
+                    </button>
+                  </div>
+                </section>
+              </div>
+            </el-popover>
           </div>
         </div>
       </transition>
@@ -235,9 +250,14 @@
             <el-tag :type="getPriorityType(scope.row.priority)">{{ getPriorityLabel(scope.row.priority) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-if="columnSettings.type" prop="type" label="类型" width="100" align="center" sortable="custom">
+        <el-table-column v-if="columnSettings.type" prop="type" label="测试类型" width="110" align="center" sortable="custom">
            <template #default="scope">
             {{ scope.row.type_name || scope.row.type }}
+          </template>
+        </el-table-column>
+        <el-table-column v-if="columnSettings.execution_method" prop="execution_method" label="执行方式" width="100" align="center" sortable="custom">
+          <template #default="{ row }">
+            {{ row.execution_method === 'automated' ? '自动化' : '人工' }}
           </template>
         </el-table-column>
         <el-table-column v-if="columnSettings.version_name" prop="version_name" label="版本" width="100" show-overflow-tooltip sortable="custom">
@@ -439,9 +459,11 @@
         :default-project="selectedProjectId"
         :default-version="filters.version"
         :version-name="currentVersionName"
+        :navigation="caseNavigation"
         @saved="handleFormSaved"
         @close="handleFormClose"
         @update:mode="handleModeUpdate"
+        @navigate="navigateDetail"
       />
     </el-card>
   </div>
@@ -455,6 +477,7 @@ import { Plus, Search, Refresh, Delete, InfoFilled, ArrowDown, Upload, Download,
 import { getTestCases, deleteTestCase, batchDeleteTestCases, batchUpdateTestCases, importTestCases, exportTestCases, copyTestCasesFromVersion, updateTestCase, getModules, getVersionModules } from '@/api/testcases'
 import { getProjects, getVersions } from '@/api/projects'
 import TestCaseForm from './TestCaseForm.vue'
+import { getAdjacentCase, getCasePosition } from './testCaseListNavigation'
 import { getPageSizePreference, setPageSizePreference } from '@/composables/pageSizePreferences'
 import { getProjectVersions } from '@/composables/projectVersionFilters'
 import { buildHistoryVersionParams } from '@/composables/historyImportOptions'
@@ -476,6 +499,10 @@ const sourceCaseTypes = ref([])
 const formDialogVisible = ref(false)
 const formDialogMode = ref('create')
 const formTestCaseId = ref(null)
+const navigationScope = ref(null)
+const navigationLoading = ref(false)
+const lastListParams = ref(null)
+let navigationRequestId = 0
 
 // Column settings
 const defaultColumns = {
@@ -489,6 +516,7 @@ const defaultColumns = {
   expected: true,
   priority: true,
   type: true,
+  execution_method: true,
   version_name: true,
   assigned_to_name: true,
   status: true,
@@ -546,11 +574,25 @@ const pagination = reactive({
   total: 0
 })
 
+const caseNavigation = computed(() => {
+  if (formDialogMode.value !== 'view' || !navigationScope.value) return null
+  const position = getCasePosition(navigationScope.value, formTestCaseId.value)
+  if (position === null) return null
+  return {
+    position,
+    total: navigationScope.value.total,
+    hasPrevious: position > 1,
+    hasNext: position < navigationScope.value.total,
+    loading: navigationLoading.value,
+  }
+})
+
 const filters = reactive({
   title: '',
   module: '',
   priority: '',
   type: '',
+  execution_method: '',
   status: '',
   project: '',
   library: '',
@@ -559,15 +601,61 @@ const filters = reactive({
   ordering: ''
 })
 
+const filtersExpanded = ref(false)
+const activeFilterCount = computed(() => [
+  filters.title,
+  filters.module,
+  filters.priority,
+  filters.type,
+  filters.execution_method,
+  filters.status,
+  !props.projectId && filters.project,
+  !props.projectId && filters.library,
+  !route.query.version && filters.version
+].filter(Boolean).length)
+
 const selectedProjectId = computed(() => props.projectId || filters.project)
 const editableTypeOptions = computed(() => caseTypeOptions(projectCaseTypes.value))
-const filterTypeOptions = computed(() => projectCaseTypes.value.map(type => ({
-  label: type.is_enabled ? type.name : `${type.name}（已停用）`, value: type.code
-})))
+const batchUpdateGroups = computed(() => {
+  const groups = [
+    {
+      field: 'priority', label: '优先级', options: [
+        { value: 'P0', label: 'P0', hint: '紧急' },
+        { value: 'P1', label: 'P1', hint: '高' },
+        { value: 'P2', label: 'P2', hint: '中' },
+        { value: 'P3', label: 'P3', hint: '低' },
+      ],
+    },
+    {
+      field: 'execution_method', label: '执行方式', options: [
+        { value: 'manual', label: '人工' },
+        { value: 'automated', label: '自动化' },
+      ],
+    },
+    {
+      field: 'status', label: '执行状态', options: [
+        { value: 'pass', label: 'PASS', hint: '通过' },
+        { value: 'fail', label: 'FAIL', hint: '失败' },
+        { value: 'na', label: 'N/A', hint: '待确定' },
+        { value: 'pending', label: 'PEND', hint: '待执行' },
+      ],
+    },
+  ]
+  if (editableTypeOptions.value.length) {
+    groups.splice(1, 0, {
+      field: 'type', label: '测试类型',
+      options: editableTypeOptions.value.map(type => ({ value: type.value, label: type.label })),
+    })
+  }
+  return groups
+})
+const filterTypeOptions = computed(() => caseTypeOptions(projectCaseTypes.value))
 const sourceTypeOptions = computed(() => sourceCaseTypes.value.map(type => ({
   label: type.is_enabled ? type.name : `${type.name}（已停用）`, value: type.code
 })))
 const selectedIds = ref([])
+const batchUpdateVisible = ref(false)
+const batchUpdating = ref(false)
 
 watch(selectedProjectId, async (projectId) => {
   projectCaseTypes.value = []
@@ -889,6 +977,7 @@ const fetchTestCases = async () => {
       module: filters.module || undefined,
       priority: filters.priority || undefined,
       type: filters.type || undefined,
+      execution_method: filters.execution_method || undefined,
       status: filters.status || undefined,
       project: filters.project || undefined,
       version: filters.version || undefined,
@@ -898,6 +987,7 @@ const fetchTestCases = async () => {
     const res = await getTestCases(params)
     testCases.value = res.results
     pagination.total = res.count
+    lastListParams.value = { ...params }
   } catch (error) {
     // If page is out of range (e.g. 404), reset to page 1
     if (error.response && error.response.status === 404 && pagination.page > 1) {
@@ -957,6 +1047,7 @@ watch(
 
   const caseId = Array.isArray(rawCaseId) ? rawCaseId[0] : rawCaseId
   if (caseId) {
+    navigationScope.value = null
     formDialogMode.value = 'view'
     formTestCaseId.value = caseId
     formDialogVisible.value = true
@@ -968,6 +1059,7 @@ const resetFilters = () => {
   filters.module = ''
   filters.priority = ''
   filters.type = ''
+  filters.execution_method = ''
   filters.status = ''
   filters.myTasks = false
   
@@ -1053,15 +1145,19 @@ const handleBatchDelete = () => {
 }
 
 const handleBatchUpdate = async (command) => {
+  if (batchUpdating.value || !selectedIds.value.length) return
+  batchUpdateVisible.value = false
   const [field, value] = command.split(':')
   const data = { [field]: value }
-  
+  batchUpdating.value = true
   try {
     await batchUpdateTestCases(selectedIds.value, data)
     ElMessage.success('批量更新成功')
     fetchTestCases()
   } catch (error) {
-     ElMessage.error('批量更新失败')
+    ElMessage.error(error.response?.data?.error || '批量更新失败')
+  } finally {
+    batchUpdating.value = false
   }
 }
 
@@ -1137,6 +1233,7 @@ const handleExport = async (format) => {
         params.module = filters.module || undefined
         params.priority = filters.priority || undefined
         params.type = filters.type || undefined
+        params.execution_method = filters.execution_method || undefined
         params.status = filters.status || undefined
         params.project = filters.project || undefined
         params.version = filters.version || undefined
@@ -1204,18 +1301,29 @@ const getStatusLabel = (status) => {
 
 // 弹窗相关方法
 const openCreateDialog = () => {
+  navigationScope.value = null
   formDialogMode.value = 'create'
   formTestCaseId.value = null
   formDialogVisible.value = true
 }
 
 const openViewDialog = (id) => {
+  navigationScope.value = lastListParams.value && testCases.value.some(row => String(row.id) === String(id))
+    ? {
+        params: { ...lastListParams.value },
+        page: pagination.page,
+        pageSize: pagination.pageSize,
+        total: pagination.total,
+        rows: [...testCases.value],
+      }
+    : null
   formDialogMode.value = 'view'
   formTestCaseId.value = id
   formDialogVisible.value = true
 }
 
 const openEditDialog = (id) => {
+  navigationScope.value = null
   formDialogMode.value = 'edit'
   formTestCaseId.value = id
   formDialogVisible.value = true
@@ -1226,6 +1334,9 @@ const handleFormSaved = () => {
 }
 
 const handleFormClose = () => {
+  navigationRequestId += 1
+  navigationScope.value = null
+  navigationLoading.value = false
   formDialogVisible.value = false
   const { caseId, ...query } = route.query
   if (caseId) {
@@ -1235,6 +1346,27 @@ const handleFormClose = () => {
 
 const handleModeUpdate = (newMode) => {
   formDialogMode.value = newMode
+}
+
+const navigateDetail = async (direction) => {
+  const scope = navigationScope.value
+  if (!scope || navigationLoading.value || formDialogMode.value !== 'view') return
+  const requestId = ++navigationRequestId
+  navigationLoading.value = true
+  try {
+    const result = await getAdjacentCase(scope, formTestCaseId.value, direction, getTestCases)
+    if (requestId !== navigationRequestId || !formDialogVisible.value || formDialogMode.value !== 'view') return
+    if (!result) {
+      ElMessage.warning('当前列表已变化，请刷新后重新打开用例')
+      return
+    }
+    navigationScope.value = result.scope
+    formTestCaseId.value = result.caseId
+  } catch (error) {
+    if (requestId === navigationRequestId) ElMessage.error('切换用例失败，请重试')
+  } finally {
+    if (requestId === navigationRequestId) navigationLoading.value = false
+  }
 }
 </script>
 
@@ -1249,6 +1381,47 @@ const handleModeUpdate = (newMode) => {
 }
 .filters {
   margin-bottom: 20px;
+}
+.filter-toolbar,
+.filter-toolbar-left,
+.filter-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.filter-toolbar {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 2px 0 12px;
+}
+.filter-toolbar-left {
+  flex-wrap: wrap;
+}
+.filter-heading {
+  color: #606266;
+  font-weight: 600;
+}
+.filter-toggle-icon {
+  margin-left: 4px;
+  transition: transform .2s;
+}
+.filter-toggle-icon.expanded {
+  transform: rotate(180deg);
+}
+.advanced-filters {
+  width: 100%;
+  padding-top: 12px;
+  border-top: 1px solid #ebeef5;
+}
+.advanced-filters :deep(.el-form-item) {
+  margin-bottom: 14px;
+}
+.advanced-filters :deep(.el-form-item__content) {
+  min-width: 0;
+}
+.advanced-filters :deep(.el-select),
+.advanced-filters :deep(.el-input) {
+  width: 100%;
 }
 .batch-ops {
   margin-bottom: 15px;
@@ -1268,6 +1441,49 @@ const handleModeUpdate = (newMode) => {
 .info-icon {
   margin-right: 5px;
 }
+.batch-update-menu {
+  max-height: min(65vh, 490px);
+  overflow-y: auto;
+}
+.batch-update-hint {
+  padding: 2px 2px 8px;
+  color: #909399;
+  font-size: 12px;
+}
+.batch-update-group {
+  padding: 11px 2px;
+  border-top: 1px solid #ebeef5;
+}
+.batch-update-group-title {
+  margin-bottom: 8px;
+  color: #606266;
+  font-size: 12px;
+  font-weight: 600;
+}
+.batch-update-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.batch-update-option {
+  min-height: 32px;
+  padding: 5px 9px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: #f7f8fa;
+  color: #606266;
+  text-align: left;
+  cursor: pointer;
+}
+.batch-update-option:hover:not(:disabled),
+.batch-update-option:focus-visible {
+  border-color: #b3d8ff;
+  background: #ecf5ff;
+  color: #409eff;
+}
+.batch-update-option:disabled { cursor: not-allowed; opacity: .5; }
+.batch-update-option strong { font-weight: 600; }
+.batch-update-option span { margin-left: 5px; color: #909399; font-size: 12px; }
 .pagination-container {
   margin-top: 20px;
   display: flex;

@@ -189,7 +189,7 @@ class VersionListView(ExternalAPIView):
 
 def apply_case_filters(request, queryset, library):
     from testcases.models import TestCase
-    allowed = {'page_size', 'cursor', 'status', 'assignee_id', 'priority', 'type_code', 'module', 'execution_state'}
+    allowed = {'page_size', 'cursor', 'status', 'assignee_id', 'priority', 'type_code', 'execution_method', 'module', 'execution_state'}
     reject_unknown(request, allowed)
     raw_status = request.query_params.get('status')
     statuses = None
@@ -220,6 +220,11 @@ def apply_case_filters(request, queryset, library):
     type_code = request.query_params.get('type_code')
     if type_code is not None:
         queryset = queryset.filter(type=type_code)
+    execution_method = request.query_params.get('execution_method')
+    if execution_method is not None:
+        if execution_method not in TestCase.ExecutionMethod.values:
+            raise ValidationError('execution_method 无效。')
+        queryset = queryset.filter(execution_method=execution_method)
     module = request.query_params.get('module')
     if module is not None:
         queryset = queryset.filter(module=module)

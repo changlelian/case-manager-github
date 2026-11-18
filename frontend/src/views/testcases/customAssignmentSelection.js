@@ -18,3 +18,19 @@ export const buildPreviewPayload = ({ projectId, versionId, userId, selected, in
   case_ids: [...selected.keys()],
   include_executed: includeExecuted,
 })
+
+export const buildAveragePreviewPayload = ({ projectId, versionId, userIds, selected, includeExecuted }) => ({
+  project_id: Number(projectId),
+  version_id: Number(versionId),
+  mode: 'average',
+  user_ids: userIds.map(Number),
+  case_ids: [...selected.keys()],
+  include_executed: includeExecuted,
+})
+
+export const averageCounts = (caseCount, memberCount) => {
+  if (memberCount <= 0) return []
+  const base = Math.floor(caseCount / memberCount)
+  const remainder = caseCount % memberCount
+  return Array.from({ length: memberCount }, (_, index) => base + (index < remainder ? 1 : 0))
+}

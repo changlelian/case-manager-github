@@ -8,7 +8,14 @@
     :destroy-on-close="true"
     @close="handleClose"
   >
-    <el-form :model="form" ref="formRef" :rules="rules" label-width="100px" v-loading="loading" class="form-content" :disabled="isViewMode">
+    <div v-if="isViewMode && navigation" class="detail-navigation" aria-label="当前用例列表导航">
+      <span class="detail-navigation-scope">当前列表 · {{ navigation.total }} 条</span>
+      <el-button :disabled="!navigation.hasPrevious || navigation.loading" @click="emit('navigate', -1)">← 上一条</el-button>
+      <span class="detail-navigation-position">{{ navigation.position }} / {{ navigation.total }}</span>
+      <el-button :disabled="!navigation.hasNext || navigation.loading" @click="emit('navigate', 1)">下一条 →</el-button>
+    </div>
+    <div ref="dialogContentRef" class="dialog-content" v-loading="loading">
+      <el-form :model="form" ref="formRef" :rules="rules" label-width="100px" class="form-content" :disabled="isViewMode">
       <div class="form-section">
         <div class="section-title">基础信息</div>
         <el-row :gutter="24">
@@ -74,7 +81,7 @@
         </el-form-item>
 
         <el-row :gutter="24">
-          <el-col :span="8">
+          <el-col :span="6">
              <el-form-item label="优先级" prop="priority">
               <el-select v-model="form.priority" style="width: 100%">
                 <el-option label="P0 - 紧急" value="P0" />
@@ -84,8 +91,8 @@
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="8">
-             <el-form-item label="用例类型" prop="type">
+          <el-col :span="6">
+             <el-form-item label="测试类型" prop="type">
               <el-select v-model="form.type" style="width: 100%" :disabled="!form.project" :loading="typeLoading" placeholder="请选择类型">
                 <el-option
                   v-for="type in typeOptions"
@@ -97,7 +104,15 @@
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="8">
+          <el-col :span="6">
+             <el-form-item label="执行方式" prop="execution_method">
+              <el-select v-model="form.execution_method" style="width: 100%">
+                <el-option label="人工" value="manual" />
+                <el-option label="自动化" value="automated" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="6">
              <el-form-item label="用例状态" prop="status">
               <el-select v-model="form.status" style="width: 100%" :disabled="!isEdit">
                 <el-option label="PEND-待执行" value="pending" />
@@ -201,8 +216,23 @@
         </el-table>
       </div>
 
-      <!-- 日志区域 -->
-      <div v-if="isEdit || isViewMode" class="form-section" style="margin-top: 24px;">
+      </el-form>
+
+      <div v-if="isExistingTestCase" class="ai-context-section">
+        <div>
+          <div class="section-title">AI 智能体焦点</div>
+          <p>开启后只传用例编号、AI 仍可做全局查询；不会读取用例正文，也不会修改或保存数据。</p>
+        </div>
+        <el-switch
+          v-model="aiFocusEnabled"
+          active-text="以当前用例为焦点"
+          aria-label="以当前用例为 AI 焦点（仅传用例编号）"
+          @change="handleAiFocusChange"
+        />
+      </div>
+
+      <!-- 相关记录 -->
+      <div v-if="isEdit || isViewMode" class="form-section related-records-section">
         <div class="section-title">相关记录</div>
         <el-tabs type="border-card">
           <el-tab-pane label="成员备注">
@@ -230,9 +260,9 @@
                   </div>
                   <div class="comment-content">
                     <template v-if="editingCommentId === comment.id">
-                      <el-input 
-                        v-model="editingContent" 
-                        type="textarea" 
+                      <el-input
+                        v-model="editingContent"
+                        type="textarea"
                         :rows="2"
                       />
                       <div class="comment-edit-actions">
@@ -297,19 +327,6 @@
           </el-tab-pane>
         </el-tabs>
       </div>
-    </el-form>
-
-    <div v-if="isExistingTestCase" class="ai-context-section">
-      <div>
-        <div class="section-title">AI 智能体焦点</div>
-        <p>开启后只传用例编号、AI 仍可做全局查询；不会读取用例正文，也不会修改或保存数据。</p>
-      </div>
-      <el-switch
-        v-model="aiFocusEnabled"
-        active-text="以当前用例为焦点"
-        aria-label="以当前用例为 AI 焦点（仅传用例编号）"
-        @change="handleAiFocusChange"
-      />
     </div>
 
     <template #footer>
@@ -367,10 +384,14 @@ const props = defineProps({
   showEditAction: {
     type: Boolean,
     default: true
+  },
+  navigation: {
+    type: Object,
+    default: null
   }
 })
 
-const emit = defineEmits(['update:visible', 'saved', 'close', 'update:mode'])
+const emit = defineEmits(['update:visible', 'saved', 'close', 'update:mode', 'navigate'])
 
 const route = useRoute()
 const router = useRouter()
@@ -396,6 +417,7 @@ const { activeFocus, setTestCaseFocus, clearFocus } = useAiAssistantFocus()
 const aiFocusEnabled = ref(false)
 
 const formRef = ref(null)
+const dialogContentRef = ref(null)
 const loading = ref(false)
 const moduleOptions = ref([])
 const projects = ref([])
@@ -413,6 +435,8 @@ const commentLoading = ref(false)
 const newComment = ref('')
 const editingCommentId = ref(null)
 const editingContent = ref('')
+const commentDrafts = new Map()
+let loadRequestId = 0
 
 const canComment = computed(() => Boolean(isExistingTestCase.value))
 const hasMoreLogs = computed(() => logs.value.length < logsTotal.value)
@@ -432,7 +456,8 @@ const logFieldLabels = {
   test_item: '测试项',
   title: '用例标题',
   priority: '优先级',
-  type: '用例类型',
+  type: '测试类型',
+  execution_method: '执行方式',
   status: '执行状态',
   assigned_to: '执行人',
   preconditions: '前置条件',
@@ -498,6 +523,7 @@ const form = reactive({
   title: '',
   priority: 'P2',
   type: '',
+  execution_method: 'manual',
   status: 'pending',
   preconditions: '',
   steps: '',
@@ -515,7 +541,8 @@ const rules = {
   project: [{ required: true, message: '请选择所属项目', trigger: 'change' }],
   version: [{ required: true, message: '请选择关联版本', trigger: 'change' }],
   title: [{ required: true, message: '请输入用例标题', trigger: 'blur' }],
-  type: [{ required: true, message: '请选择用例类型', trigger: 'change' }],
+  type: [{ required: true, message: '请选择测试类型', trigger: 'change' }],
+  execution_method: [{ required: true, message: '请选择执行方式', trigger: 'change' }],
   module: [{ required: true, message: '请输入模块名称', trigger: ['blur', 'change'] }],
   test_item: [{ required: true, message: '请输入测试项', trigger: 'blur' }],
 }
@@ -573,17 +600,20 @@ const fetchLogs = async ({ append = false } = {}) => {
   if (!props.testCaseId) return
   if (append && !hasMoreLogs.value) return
 
+  const caseId = props.testCaseId
+  const requestId = loadRequestId
   const offset = append ? logs.value.length : 0
   logsLoading.value = true
   try {
-    const res = await getTestCaseLogs(props.testCaseId, { limit: logsPageSize, offset })
+    const res = await getTestCaseLogs(caseId, { limit: logsPageSize, offset })
+    if (requestId !== loadRequestId || String(caseId) !== String(props.testCaseId)) return
     const page = Array.isArray(res) ? res : (res.results || [])
     logs.value = append ? [...logs.value, ...page] : page
     logsTotal.value = Number.isFinite(res?.count) ? res.count : logs.value.length
   } catch (error) {
     console.error('Failed to fetch logs', error)
   } finally {
-    logsLoading.value = false
+    if (requestId === loadRequestId) logsLoading.value = false
   }
 }
 
@@ -591,8 +621,11 @@ const loadMoreLogs = () => fetchLogs({ append: true })
 
 const fetchComments = async () => {
   if (!props.testCaseId) return
+  const caseId = props.testCaseId
+  const requestId = loadRequestId
   try {
-    const res = await getTestCaseComments(props.testCaseId)
+    const res = await getTestCaseComments(caseId)
+    if (requestId !== loadRequestId || String(caseId) !== String(props.testCaseId)) return
     comments.value = res
   } catch (error) {
     console.error('Failed to fetch comments', error)
@@ -601,16 +634,20 @@ const fetchComments = async () => {
 
 const submitComment = async () => {
   if (!newComment.value.trim()) return
-  
+  const caseId = props.testCaseId
+  const content = newComment.value
   commentLoading.value = true
   try {
     await createTestCaseComment({
-      test_case: props.testCaseId,
-      content: newComment.value
+      test_case: caseId,
+      content
     })
     ElMessage.success('备注发布成功')
-    newComment.value = ''
-    fetchComments()
+    commentDrafts.delete(String(caseId))
+    if (String(caseId) === String(props.testCaseId)) {
+      newComment.value = ''
+      fetchComments()
+    }
   } catch (error) {
     ElMessage.error('发布备注失败')
   } finally {
@@ -698,12 +735,16 @@ const handleModuleVisibleChange = (visible) => {
 }
 
 const loadData = async () => {
+  const requestId = ++loadRequestId
+  const caseId = props.testCaseId
   loading.value = true
   try {
     const projRes = await getProjects({ page_size: 100 })
+    if (requestId !== loadRequestId) return
     projects.value = projRes.results || []
 
     resetForm()
+    newComment.value = commentDrafts.get(String(caseId)) || ''
 
     if (props.defaultProject) {
       form.project = parseInt(props.defaultProject)
@@ -712,8 +753,9 @@ const loadData = async () => {
       form.version = parseInt(props.defaultVersion)
     }
 
-    if (props.testCaseId && (props.mode === 'edit' || props.mode === 'view')) {
-      const res = await getTestCase(props.testCaseId)
+    if (caseId && (props.mode === 'edit' || props.mode === 'view')) {
+      const res = await getTestCase(caseId)
+      if (requestId !== loadRequestId) return
       Object.assign(form, {
         project: typeof res.project === 'object' ? res.project.id : res.project,
         version: typeof res.version === 'object' ? res.version?.id : res.version,
@@ -722,6 +764,7 @@ const loadData = async () => {
         title: res.title || '',
         priority: res.priority || 'P2',
         type: res.type || '',
+        execution_method: res.execution_method || 'manual',
         status: res.status || 'pending',
         preconditions: res.preconditions || '',
         steps: res.steps || '',
@@ -730,6 +773,7 @@ const loadData = async () => {
       })
       attachments.value = res.attachments || []
       await loadCaseTypes(form.project, false)
+      if (requestId !== loadRequestId) return
       
       if (form.module && !moduleOptions.value.some(option => option.value === form.module)) {
         moduleOptions.value.push({ label: form.module, value: form.module })
@@ -741,10 +785,12 @@ const loadData = async () => {
       await loadCaseTypes(form.project)
     }
   } catch (error) {
-    console.error(error)
-    ElMessage.error('加载数据失败')
+    if (requestId === loadRequestId) {
+      console.error(error)
+      ElMessage.error('加载数据失败')
+    }
   } finally {
-    loading.value = false
+    if (requestId === loadRequestId) loading.value = false
   }
 }
 
@@ -759,6 +805,7 @@ const resetForm = () => {
     title: '',
     priority: 'P2',
     type: '',
+    execution_method: 'manual',
     status: 'pending',
     preconditions: '',
     steps: '',
@@ -842,6 +889,7 @@ const handleCancel = () => {
 
 const handleClose = () => {
   clearAiFocus()
+  commentDrafts.clear()
   resetForm()
   if (formRef.value) {
     formRef.value.resetFields()
@@ -849,10 +897,16 @@ const handleClose = () => {
   emit('close')
 }
 
-watch(() => props.visible, (newVal) => {
-  if (newVal) {
+watch([() => props.visible, () => props.testCaseId], ([visible, caseId], [wasVisible, previousCaseId] = []) => {
+  if (wasVisible && previousCaseId && String(previousCaseId) !== String(caseId)) {
+    commentDrafts.set(String(previousCaseId), newComment.value)
+  }
+  if (visible) {
+    if (dialogContentRef.value) dialogContentRef.value.scrollTop = 0
     loadData()
   } else {
+    loadRequestId += 1
+    commentDrafts.clear()
     clearAiFocus()
   }
 }, { immediate: true })
@@ -876,7 +930,26 @@ onUnmounted(clearFocus)
 </script>
 
 <style scoped>
-.form-content {
+.detail-navigation {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 10px 14px 0;
+}
+.detail-navigation-scope {
+  margin-right: 8px;
+  color: #909399;
+  font-size: 12px;
+}
+.detail-navigation-position {
+  min-width: 58px;
+  color: #606266;
+  font-size: 13px;
+  text-align: center;
+}
+.dialog-content {
   max-height: 65vh;
   overflow-y: auto;
   padding-right: 10px;
@@ -1025,8 +1098,6 @@ onUnmounted(clearFocus)
 }
 .comments-section {
   padding: 10px 0;
-  max-height: 300px;
-  overflow-y: auto;
 }
 .comment-item {
   border-bottom: 1px solid #ebeef5;

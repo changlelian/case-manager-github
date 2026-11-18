@@ -87,9 +87,9 @@ class TestCasePermission(permissions.BasePermission):
 class TestCaseViewSet(viewsets.ModelViewSet):
     serializer_class = TestCaseSerializer
     permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone, TestCasePermission]
-    filterset_fields = ['project', 'version', 'priority', 'type', 'status', 'module', 'test_item', 'assigned_to']
+    filterset_fields = ['project', 'version', 'priority', 'type', 'execution_method', 'status', 'module', 'test_item', 'assigned_to']
     search_fields = ['title', 'preconditions', 'steps', 'expected', 'module', 'test_item']
-    ordering_fields = ['id', 'created_at', 'updated_at', 'priority', 'module', 'test_item', 'title', 'test_data', 'expected', 'type', 'version', 'version__name', 'assigned_to', 'assigned_to__username', 'status']
+    ordering_fields = ['id', 'created_at', 'updated_at', 'priority', 'module', 'test_item', 'title', 'test_data', 'expected', 'type', 'execution_method', 'version', 'version__name', 'assigned_to', 'assigned_to__username', 'status']
 
     def get_serializer_class(self):
         if self.action == 'list':
@@ -721,7 +721,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                     u_stats['executed'] += 1
                 elif status_lower == 'na':
                     u_stats['na'] += 1
-                    u_stats['remaining'] += 1
+                    u_stats['executed'] += 1
                 else: # pending
                     u_stats['pending'] += 1
                     u_stats['remaining'] += 1
@@ -1004,13 +1004,13 @@ class TestCaseViewSet(viewsets.ModelViewSet):
 
         existing_case_keys = set(
             TestCase.objects.filter(version=target_version, is_deleted=False).values_list(
-                'module', 'test_item', 'title', 'priority', 'type'
+                'module', 'test_item', 'title', 'priority', 'type', 'execution_method'
             )
         )
         to_create = []
         skipped_count = 0
         for case in source_cases:
-            case_key = (case.module, case.test_item, case.title, case.priority, case.type)
+            case_key = (case.module, case.test_item, case.title, case.priority, case.type, case.execution_method)
             if case_key in existing_case_keys:
                 skipped_count += 1
                 continue
@@ -1027,6 +1027,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 expected=case.expected,
                 priority=case.priority,
                 type=case.type,
+                execution_method=case.execution_method,
                 status='pending',
                 created_by=request.user,
                 updated_by=request.user
@@ -1092,6 +1093,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             '测试数据': 'test_data',
             '预期结果': 'expected',
             '用例类型': 'type',
+            '执行方式': 'execution_method',
             '是否通过': 'status'
         }
         
@@ -1146,9 +1148,17 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 }, status=status.HTTP_400_BAD_REQUEST)
 
         enabled_types = list(ProjectCaseType.objects.filter(project=project, is_enabled=True))
+        enabled_codes = {item.code for item in enabled_types}
         # A stable code wins if another type's display name happens to match it.
         type_map = {item.name: item.code for item in enabled_types}
         type_map.update({item.code: item.code for item in enabled_types})
+        # Accept the old standard labels in existing CSV/Excel files.
+        for old_name, code in {
+            '功能测试': 'functional', '性能测试': 'performance',
+            '兼容性测试': 'compatibility', '易用性测试': 'usability',
+        }.items():
+            if code in enabled_codes:
+                type_map.setdefault(old_name, code)
         default_type = next((item.code for item in enabled_types if item.is_default), None)
         if not default_type:
             return Response({'error': '该项目没有启用的默认用例类型'}, status=status.HTTP_400_BAD_REQUEST)
@@ -1169,6 +1179,26 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             return Response({
                 'error': '导入失败：存在无效用例类型',
                 'errors': type_errors,
+                'imported': 0,
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        method_map = {'人工': 'manual', '自动化': 'automated', 'manual': 'manual', 'automated': 'automated'}
+        resolved_methods = {}
+        method_errors = []
+        for index, row in df.iterrows():
+            row = row.fillna('')
+            if not row.get('用例标题'):
+                continue
+            raw_method = str(row.get('执行方式', '')).strip()
+            method = method_map.get(raw_method, 'manual' if not raw_method else None)
+            if method is None:
+                method_errors.append(f'第 {index + 2} 行：执行方式“{raw_method}”只支持人工或自动化')
+            else:
+                resolved_methods[index] = method
+        if method_errors:
+            return Response({
+                'error': '导入失败：存在无效执行方式',
+                'errors': method_errors,
                 'imported': 0,
             }, status=status.HTTP_400_BAD_REQUEST)
                  
@@ -1201,6 +1231,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                     test_data=row.get('测试数据', ''),
                     expected=row.get('预期结果', ''),
                     type=c_type,
+                    execution_method=resolved_methods[index],
                     status=c_status,
                     created_by=request.user,
                     updated_by=request.user
@@ -1265,6 +1296,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 '测试数据': tc.test_data,
                 '预期结果': tc.expected,
                 '用例类型': type_names.get((tc.project_id, tc.type), tc.type),
+                '执行方式': tc.get_execution_method_display(),
                 '是否通过': status_map_rev.get(tc.status, tc.status),
                 '版本': tc.version.name if tc.version else '',
                 '执行人': tc.assigned_to.username if tc.assigned_to else ''
@@ -1345,11 +1377,14 @@ class TestCaseViewSet(viewsets.ModelViewSet):
              return Response({'error': 'Permission denied'}, status=status.HTTP_403_FORBIDDEN)
 
         # Allow updating only specific fields
-        allowed_fields = {'priority', 'type', 'status', 'module'}
+        allowed_fields = {'priority', 'type', 'status', 'module', 'execution_method'}
         update_data = {k: v for k, v in data.items() if k in allowed_fields}
         
         if not update_data:
              return Response({'error': 'No valid fields to update'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if 'execution_method' in update_data and update_data['execution_method'] not in TestCase.ExecutionMethod.values:
+            return Response({'error': '无效的执行方式'}, status=status.HTTP_400_BAD_REQUEST)
 
         update_data['updated_by'] = request.user
         update_data['updated_at'] = timezone.now()

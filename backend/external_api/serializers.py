@@ -46,6 +46,7 @@ def case_data(case):
         'preconditions': case.preconditions, 'steps': case.steps, 'test_data': case.test_data,
         'expected': case.expected, 'priority': case.priority,
         'type_code': case.type, 'type_name': type_map.get(case.type, case.type),
+        'execution_method': case.execution_method,
         'status': case.status, 'assignee': user_data(case.assigned_to),
         'created_by': user_data(case.created_by), 'updated_by': user_data(case.updated_by),
         'created_at': utc_time(case.created_at), 'updated_at': utc_time(case.updated_at),

@@ -5,8 +5,11 @@ import test from 'node:test'
 
 const dashboardPath = fileURLToPath(new URL('../src/views/Dashboard.vue', import.meta.url))
 
-test('shows the newest v3.1.1 export note and retains prior notes', () => {
+test('shows the newest v3.2.0 notes and retains prior notes', () => {
   const dashboardSource = readFileSync(dashboardPath, 'utf8')
+  assert.match(dashboardSource, /date: '2026-11-18',\s*version: 'v3\.2\.0'/)
+  assert.match(dashboardSource, /MCP 与外部用例查询/)
+  assert.match(dashboardSource, /自定义分配支持多选成员平均分配/)
   assert.match(dashboardSource, /date: '2026-11-11',\s*version: 'v3\.1\.1'/)
   assert.match(dashboardSource, /用例导出包含 ID/)
   assert.match(dashboardSource, /导出 Excel 或 CSV 时，第一列包含/)

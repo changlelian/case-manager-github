@@ -1,7 +1,9 @@
 from django.contrib.auth import get_user_model
+from django.apps import apps
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
 from django.test import TestCase
+from importlib import import_module
 from rest_framework.test import APIClient
 
 from .models import Project, ProjectCaseType, Version
@@ -24,16 +26,49 @@ class ProjectCaseTypeTests(TestCase):
         self.client.force_authenticate(user=self.admin)
 
     def test_new_projects_get_independent_defaults(self):
-        self.assertEqual(self.project.case_types.count(), 7)
-        self.assertEqual(self.other.case_types.count(), 7)
+        self.assertEqual(self.project.case_types.count(), 6)
+        self.assertEqual(self.other.case_types.count(), 6)
         self.assertEqual(self.project.case_types.get(is_default=True).code, 'functional')
-        self.project.case_types.filter(code='api').update(name='接口测试')
-        self.assertEqual(self.other.case_types.get(code='api').name, 'API 测试')
+        self.assertEqual(
+            set(self.project.case_types.values_list('code', flat=True)),
+            {'functional', 'performance', 'compatibility', 'usability', 'security', 'reliability'},
+        )
+        self.project.case_types.filter(code='security').update(name='安全检查')
+        self.assertEqual(self.other.case_types.get(code='security').name, '安全性')
+
+    def test_existing_project_defaults_are_updated_without_losing_custom_types(self):
+        old_names = {
+            'functional': '功能测试', 'performance': '性能测试',
+            'compatibility': '兼容性测试', 'usability': '易用性测试',
+        }
+        for code, name in old_names.items():
+            self.project.case_types.filter(code=code).update(name=name)
+        self.project.case_types.filter(code__in=['security', 'reliability']).delete()
+        self.project.case_types.filter(is_default=True).update(is_default=False)
+        ProjectCaseType.objects.create(
+            project=self.project, code='api', name='API 测试', is_default=True,
+        )
+        ProjectCaseType.objects.create(project=self.project, code='automation', name='自动化测试')
+        ProjectCaseType.objects.create(project=self.project, code='ui', name='UI 测试')
+        ProjectCaseType.objects.create(project=self.project, code='smoke', name='冒烟测试')
+
+        migration = import_module('projects.migrations.0009_update_standard_case_types')
+        migration.update_standard_types(apps, None)
+        migration.update_standard_types(apps, None)
+
+        self.assertEqual(self.project.case_types.get(is_default=True).code, 'functional')
+        self.assertEqual(self.project.case_types.get(code='functional').name, '功能')
+        self.assertTrue(self.project.case_types.get(code='security').is_enabled)
+        self.assertTrue(self.project.case_types.get(code='reliability').is_enabled)
+        self.assertFalse(self.project.case_types.get(code='api').is_enabled)
+        self.assertFalse(self.project.case_types.get(code='automation').is_enabled)
+        self.assertFalse(self.project.case_types.get(code='ui').is_enabled)
+        self.assertTrue(self.project.case_types.get(code='smoke').is_enabled)
 
     def test_database_rejects_duplicate_code_name_and_default(self):
         for fields in (
             {'name': '重复代码', 'code': 'functional'},
-            {'name': '功能测试', 'code': 'other_code'},
+            {'name': '功能', 'code': 'other_code'},
             {'name': '另一个默认', 'code': 'another_default', 'is_default': True},
         ):
             with self.subTest(fields=fields):
@@ -51,11 +86,11 @@ class ProjectCaseTypeTests(TestCase):
         }, format='json')
         self.assertEqual(duplicate.status_code, 400)
         ambiguous_name = self.client.post('/api/case-types/', {
-            'project': self.project.id, 'name': 'api', 'code': 'security',
+            'project': self.project.id, 'name': 'functional', 'code': 'other_alias',
         }, format='json')
         self.assertEqual(ambiguous_name.status_code, 400)
         self.client.post('/api/case-types/', {
-            'project': self.project.id, 'name': 'security', 'code': 'security_suite',
+            'project': self.project.id, 'name': 'security_suite', 'code': 'security_suite',
         }, format='json')
         ambiguous_code = self.client.post('/api/case-types/', {
             'project': self.project.id, 'name': '安全检查', 'code': 'security',
@@ -85,7 +120,7 @@ class ProjectCaseTypeTests(TestCase):
         self.client.force_authenticate(user=self.member)
         response = self.client.get(f'/api/case-types/?project={self.project.id}')
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.data), 7)
+        self.assertEqual(len(response.data), 6)
         self.assertEqual(self.client.get(f'/api/case-types/?project={self.other.id}').status_code, 404)
         self.assertEqual(self.client.get('/api/case-types/').status_code, 400)
         self.assertEqual(self.client.post('/api/case-types/', {
@@ -111,7 +146,8 @@ class ProjectCaseTypeTests(TestCase):
 
     def test_import_export_and_cross_project_copy_use_target_types(self):
         smoke = ProjectCaseType.objects.create(project=self.project, name='冒烟测试', code='smoke')
-        ProjectCaseType.objects.create(project=self.project, name='api', code='security')
+        ProjectCaseType.objects.create(project=self.project, name='接口测试', code='api')
+        ProjectCaseType.objects.create(project=self.project, name='api', code='interface_alias')
         source = Version.objects.create(project=self.project, name='v1')
         target = Version.objects.create(project=self.other, name='v2')
         case = Case.objects.create(project=self.project, version=source, title='复制用例', type='smoke')

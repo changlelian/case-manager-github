@@ -47,6 +47,27 @@ test('builds a project and execution-version scoped preview request', async () =
   })
 })
 
+test('builds an average preview request and counts each member within one case', async () => {
+  const selection = await import(selectionUrl).catch(() => ({}))
+  assert.equal(typeof selection.buildAveragePreviewPayload, 'function')
+  assert.deepEqual(selection.buildAveragePreviewPayload({
+    projectId: 48,
+    versionId: 71,
+    userIds: [7, 9, 11, 12],
+    selected: new Map([[12, { id: 12 }], [11, { id: 11 }]]),
+    includeExecuted: false,
+  }), {
+    project_id: 48,
+    version_id: 71,
+    mode: 'average',
+    user_ids: [7, 9, 11, 12],
+    case_ids: [12, 11],
+    include_executed: false,
+  })
+  assert.deepEqual(selection.averageCounts(17, 4), [5, 4, 4, 4])
+  assert.deepEqual(selection.averageCounts(0, 4), [0, 0, 0, 0])
+})
+
 test('adds only a custom tab to the existing assignment page and reuses its detail dialog', () => {
   const source = readFileSync(assignmentPath, 'utf8')
   assert.match(source, /label="按模块分配"/)
@@ -65,6 +86,8 @@ test('custom tab exposes filters, cross-page selection, preview and reset confir
   assert.match(source, /resetConfirmed/)
   assert.match(source, /previewCustomAssignment/)
   assert.match(source, /confirmCustomAssignment/)
+  assert.match(source, /v-model="assigneeIds"[\s\S]*multiple/)
+  assert.match(source, /preview\.distribution/)
   assert.match(api, /custom-assignments\/cases\//)
   assert.match(api, /custom-assignments\/preview\//)
   assert.match(api, /custom-assignments\/confirm\//)
@@ -77,7 +100,7 @@ test('changing the execution scope invalidates a pending custom preview', () => 
   assert.match(scopeWatcher, /previewVisible\.value = false/)
   assert.match(scopeWatcher, /preview\.value = null/)
   assert.match(scopeWatcher, /previewRequestId \+= 1/)
-  assert.match(source, /watch\(\[selectedCases, assigneeId, includeExecuted\]/)
+  assert.match(source, /watch\(\[selectedCases, assigneeId, assigneeIds, assignmentMode, includeExecuted\]/)
 })
 
 test('page refresh updates the active custom case list along with statistics', () => {

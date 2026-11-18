@@ -2,13 +2,12 @@ from .models import ProjectCaseType
 
 
 STANDARD_CASE_TYPES = (
-    ('functional', '功能测试'),
-    ('performance', '性能测试'),
-    ('compatibility', '兼容性测试'),
-    ('usability', '易用性测试'),
-    ('api', 'API 测试'),
-    ('automation', '自动化测试'),
-    ('ui', 'UI 测试'),
+    ('functional', '功能'),
+    ('performance', '性能'),
+    ('compatibility', '兼容性'),
+    ('usability', '易用性'),
+    ('security', '安全性'),
+    ('reliability', '可靠性'),
 )
 
 

@@ -180,3 +180,57 @@ class CustomAssignmentTest(TestCase):
         self.pending.refresh_from_db()
         self.assertIsNone(self.pending.assigned_to_id)
         self.assertEqual(TestCaseLog.objects.count(), 0)
+
+    def test_average_preview_and_confirm_split_cases_evenly_in_member_order(self):
+        extra = [self.case(f'补充用例 {index}', '轨迹显示') for index in range(3)]
+        case_ids = [case.pk for case in [*extra, self.reassigned, self.pending]]
+        user_ids = [self.manager.pk, self.member.pk, self.admin.pk]
+        payload = self.scope(mode='average', user_ids=user_ids, case_ids=case_ids)
+
+        preview = self.client.post(BASE + 'preview/', payload, format='json')
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.data['mode'], 'average')
+        self.assertEqual([row['count'] for row in preview.data['distribution']], [2, 2, 1])
+        for index, row in enumerate(preview.data['distribution']):
+            self.assertEqual(row['user_id'], user_ids[index])
+            self.assertEqual(row['case_ids'], sorted(case_ids)[index::3])
+        self.pending.refresh_from_db()
+        self.assertIsNone(self.pending.assigned_to_id)
+
+        confirmed = self.client.post(BASE + 'confirm/', {'preview_token': preview.data['preview_token']}, format='json')
+        self.assertEqual(confirmed.status_code, 200)
+        self.assertEqual(confirmed.data['assigned_count'], 4)
+        self.assertEqual(confirmed.data['unchanged_count'], 1)
+        for row in preview.data['distribution']:
+            self.assertSetEqual(
+                set(Case.objects.filter(pk__in=row['case_ids'], assigned_to_id=row['user_id']).values_list('pk', flat=True)),
+                set(row['case_ids']),
+            )
+        self.assertEqual(TestCaseLog.objects.count(), 4)
+        self.assertSetEqual(set(Notification.objects.values_list('recipient_id', flat=True)), set(user_ids))
+
+    def test_average_validates_members_and_requires_explicit_reset(self):
+        invalid_payloads = [
+            self.scope(mode='average', user_ids=[], case_ids=[self.pending.pk]),
+            self.scope(mode='average', user_ids=[self.manager.pk, self.manager.pk], case_ids=[self.pending.pk]),
+            self.scope(mode='average', user_ids=[self.manager.pk, self.outsider.pk], case_ids=[self.pending.pk]),
+            self.scope(mode='average', user_ids=[self.manager.pk, self.member.pk], case_ids=[self.pending.pk]),
+        ]
+        for payload in invalid_payloads:
+            with self.subTest(payload=payload):
+                self.assertEqual(self.client.post(BASE + 'preview/', payload, format='json').status_code, 400)
+
+        payload = self.scope(
+            mode='average', user_ids=[self.manager.pk, self.member.pk],
+            case_ids=[self.pending.pk, self.passed.pk],
+        )
+        self.assertEqual(self.client.post(BASE + 'preview/', payload, format='json').status_code, 409)
+        preview = self.client.post(BASE + 'preview/', {**payload, 'include_executed': True}, format='json')
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.data['executed_count'], 1)
+        token = preview.data['preview_token']
+        self.assertEqual(self.client.post(BASE + 'confirm/', {'preview_token': token}, format='json').status_code, 400)
+        confirmed = self.client.post(BASE + 'confirm/', {'preview_token': token, 'reset_executed': True}, format='json')
+        self.assertEqual(confirmed.status_code, 200)
+        self.passed.refresh_from_db()
+        self.assertEqual(self.passed.status, 'pending')

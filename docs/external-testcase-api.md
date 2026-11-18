@@ -51,11 +51,13 @@ Authorization: Bearer <外部 API Key>
 3. 调用 `{scope}/assignee-summary` 查看每名当前负责人的总数、通过、失败、待执行、不适用及比率。
 4. 调用 `{scope}/testcases?assignee_id=8&execution_state=pending` 查看该负责人待执行用例；将 `pending` 改为 `completed` 查看已处理用例。
 
-用例列表保留完整的 `module`、`test_item`、`title`、`preconditions`、`steps`、`test_data`、`expected`、`priority`、`type_code`、`type_name`、`status`、`assignee`、`created_by`、`updated_by` 和创建/更新时间；长正文不做字符截断。用户字段只有 `{id, display_name}`，可为空。状态为 `pass`、`fail`、`pending`、`na`；优先级为 `P0` 至 `P3`。时间为带时区的 UTC ISO 8601 字符串。
+用例列表保留完整的 `module`、`test_item`、`title`、`preconditions`、`steps`、`test_data`、`expected`、`priority`、`type_code`、`type_name`、`execution_method`、`status`、`assignee`、`created_by`、`updated_by` 和创建/更新时间；长正文不做字符截断。`execution_method` 为 `manual`（人工）或 `automated`（自动化），历史用例默认人工。用户字段只有 `{id, display_name}`，可为空。状态为 `pass`、`fail`、`pending`、`na`；优先级为 `P0` 至 `P3`。时间为带时区的 UTC ISO 8601 字符串。
+
+已有外部同步副本若需为全部历史用例补齐 `execution_method`，部署此字段后应对每个范围重新执行一次全量同步；数据库迁移不会为未修改的历史用例逐条生成增量事件。
 
 ## 筛选、统计与分页
 
-`testcases` 支持 `status`（可用逗号分隔）、`assignee_id`、`priority`、`type_code`、`module`。执行库还支持 `execution_state=completed|pending`；`completed` 对应 `pass/fail/na`，`pending` 对应 `pending`。评论和日志可用 `testcase_id` 精确筛选；该用例若不在当前范围，返回 `404`。`statistics` 的 `group_by` 为 `status|priority|type|module`；不传时返回总数。
+`testcases` 支持 `status`（可用逗号分隔）、`assignee_id`、`priority`、`type_code`、`execution_method`、`module`。执行库还支持 `execution_state=completed|pending`；`completed` 对应 `pass/fail/na`，`pending` 对应 `pending`。评论和日志可用 `testcase_id` 精确筛选；该用例若不在当前范围，返回 `404`。`statistics` 的 `group_by` 为 `status|priority|type|module`；不传时返回总数。
 
 普通列表默认每页 20 条，`page_size` 为 1–100。响应有 `data`、`next_cursor`、`request_id`，版本级响应另有 `scope`。将 `next_cursor` 原样带入同一接口的下一次请求，保持相同筛选及 `page_size`；直到 `next_cursor=null` 才算读取完毕。分页只限制单次响应条数，不限制最终可读取的总量。
 

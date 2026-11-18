@@ -59,7 +59,7 @@ test('test case form provides an optional identifier-only assistant focus and cl
   assert.match(source, /clearFocus\(\)/)
   assert.match(source, /const handleCancel[\s\S]*?clearAiFocus\(\)/)
   assert.match(source, /const handleClose[\s\S]*?clearAiFocus\(\)/)
-  assert.match(source, /watch\(\(\) => props\.visible[\s\S]*?clearAiFocus\(\)/)
+  assert.match(source, /watch\(\[\(\) => props\.visible, \(\) => props\.testCaseId\][\s\S]*?clearAiFocus\(\)/)
   assert.match(source, /watch\(\[\(\) => props\.testCaseId, \(\) => props\.mode\][\s\S]*?clearAiFocus\(\)/)
   assert.match(source, /onUnmounted\(clearFocus\)/)
   assert.doesNotMatch(source, /useAiTestCaseContext|setActiveTestCase|clearActiveTestCase|aiContextEnabled/)
