@@ -9,6 +9,8 @@
 
 外部 AI Agent 可通过独立的只读 [MCP Server](mcp_bridge/README.md) 接入；每个 Agent 使用单独的项目 API Key。
 
+Windows 局域网部署可参考 [MCP 一键启动与 5173 同地址接入说明](docs/mcp-windows-lan-deployment.md)。
+
 ## 更新说明
 
 ### v3.2.0（2026-11-18）

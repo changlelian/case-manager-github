@@ -1,6 +1,7 @@
 """Protocol and isolation checks for the independent MCP adapter."""
 
 import asyncio
+import os
 import socket
 import unittest
 from unittest.mock import patch
@@ -84,6 +85,19 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             bridge._scope({"project_id": 1, "library": "dev_library"})
         self.assertEqual(bridge._scope({"project_id": 1}), "projects/1/unversioned")
+
+    def test_public_origin_allows_explicit_private_lan_http_only(self):
+        with patch.dict(os.environ, {"MCP_PUBLIC_ORIGIN": "http://192.168.16.194:5173"}):
+            self.assertEqual(bridge._public_origin("192.168.16.194:5173"),
+                             "http://192.168.16.194:5173")
+            with self.assertRaises(ValueError):
+                bridge._public_origin("different.example.com")
+        with patch.dict(os.environ, {"MCP_PUBLIC_ORIGIN": "http://8.8.8.8:5173"}):
+            with self.assertRaises(ValueError):
+                bridge._public_origin("8.8.8.8:5173")
+        with patch.dict(os.environ, {"MCP_PUBLIC_ORIGIN": "http://192.168.16.194:5173/mcp"}):
+            with self.assertRaises(ValueError):
+                bridge._public_origin("192.168.16.194:5173")
 
 
 if __name__ == "__main__":

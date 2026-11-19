@@ -24,6 +24,7 @@ MANIFEST
 
 # Virtual Environment
 .venv/
+.venv-mcp/
 venv/
 ENV/
 env/

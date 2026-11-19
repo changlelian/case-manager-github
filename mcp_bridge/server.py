@@ -1,6 +1,7 @@
 """Remote, read-only MCP adapter for the existing external test case API."""
 
 import contextvars
+import ipaddress
 import os
 from contextlib import asynccontextmanager
 from typing import Any
@@ -30,6 +31,27 @@ def _api_base_url() -> str:
     if parsed.scheme != "https" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
         raise ValueError("Remote TESTCASE_API_BASE_URL must use HTTPS")
     return value
+
+
+def _public_origin(public_host: str) -> str | None:
+    """Allow an explicit HTTP origin only for a configured private LAN IP."""
+    configured = os.getenv("MCP_PUBLIC_ORIGIN", "").strip()
+    if not configured:
+        return f"https://{public_host}" if public_host else None
+    parsed = urlparse(configured)
+    if (not public_host or parsed.netloc.lower() != public_host.lower()
+            or parsed.scheme not in {"http", "https"}
+            or parsed.path or parsed.params or parsed.query or parsed.fragment
+            or parsed.username or parsed.password):
+        raise ValueError("MCP_PUBLIC_ORIGIN must match MCP_PUBLIC_HOST without a path")
+    if parsed.scheme == "http":
+        try:
+            address = ipaddress.ip_address(parsed.hostname or "")
+        except ValueError as exc:
+            raise ValueError("HTTP MCP_PUBLIC_ORIGIN requires a private LAN IP") from exc
+        if not address.is_private:
+            raise ValueError("HTTP MCP_PUBLIC_ORIGIN requires a private LAN IP")
+    return configured
 
 
 class ExternalAPIError(Exception):
@@ -189,7 +211,9 @@ def create_app() -> APIKeyMiddleware:
     origins = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
     if public_host:
         hosts.append(public_host)
-        origins.append(f"https://{public_host}")
+    public_origin = _public_origin(public_host)
+    if public_origin:
+        origins.append(public_origin)
     server = Server("测试用例平台", instructions="只读查询。先列项目与版本，再按明确范围查询；列表沿 next_cursor 翻页直到为空。")
 
     @server.list_tools()

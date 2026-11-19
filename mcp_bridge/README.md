@@ -15,6 +15,8 @@
 
 ## 部署
 
+若平台部署在 Windows 局域网地址 `http://192.168.16.194:5173/`，可直接使用[Windows 局域网部署说明与一键启动脚本](../docs/mcp-windows-lan-deployment.md)，通过同一地址的 `/mcp` 接入。以下是独立 HTTPS 入口的通用部署方式。
+
 在仓库根目录使用独立 Python 环境安装，避免改动 Django 后端依赖：
 
 ```bash
@@ -39,7 +41,7 @@ location = /mcp {
 }
 ```
 
-将 `MCP_PUBLIC_HOST` 设为 HTTPS 入口的域名（不带协议和路径）；SDK 会仅接受配置的域名和本机 Host。若代理的 `Host` 含端口，配置值也须与其一致。反向代理日志不要记录 `Authorization`。MCP 传输为 Streamable HTTP，地址如 `https://mcp.example.com/mcp`。
+将 `MCP_PUBLIC_HOST` 设为 HTTPS 入口的域名（不带协议和路径）；SDK 会仅接受配置的域名和本机 Host。若代理的 `Host` 含端口，配置值也须与其一致。可信局域网内使用私有 IP 的 HTTP 地址时，还须显式设置 `MCP_PUBLIC_ORIGIN=http://私有IP:端口`；公网 IP 的 HTTP Origin 会被拒绝。反向代理日志不要记录 `Authorization`。MCP 传输为 Streamable HTTP，地址如 `https://mcp.example.com/mcp`。
 
 ## Agent 接入
 
