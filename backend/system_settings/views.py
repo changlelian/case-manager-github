@@ -17,7 +17,7 @@ class IsSystemAdmin(permissions.BasePermission):
 
 
 class SystemSettingViewSet(viewsets.ModelViewSet):
-    queryset = SystemSetting.objects.all()
+    queryset = SystemSetting.objects.order_by('key')
     serializer_class = SystemSettingSerializer
     permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone, IsSystemAdmin]
 
@@ -27,7 +27,7 @@ class SystemSettingViewSet(viewsets.ModelViewSet):
         user = self.request.user
         if not (user.is_superuser or getattr(user, 'role', '') == 'admin'):
             return SystemSetting.objects.none()
-        return SystemSetting.objects.all()
+        return SystemSetting.objects.order_by('key')
 
     @action(detail=False, methods=['get', 'post'], url_path='notification-types')
     def notification_types(self, request):
