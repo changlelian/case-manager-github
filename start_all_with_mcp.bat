@@ -2,6 +2,8 @@
 setlocal EnableExtensions
 cd /d "%~dp0"
 
+if not defined FRONTEND_URL set "FRONTEND_URL=http://192.168.16.194:5173"
+
 echo Starting backend and frontend in separate windows...
 call "%~dp0start_project.bat"
 if errorlevel 1 goto :fail

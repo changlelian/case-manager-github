@@ -3,8 +3,9 @@
     <header class="page-header" aria-labelledby="notification-settings-title">
       <div>
         <h1 id="notification-settings-title">通知设置</h1>
-        <p>测试用例创建、更新、删除和分配时，将发送至已配置的群机器人渠道。</p>
+        <p>下方七类用例操作按开关设置推送；单条新建用例沿用现有通知规则。</p>
       </div>
+      <el-button :icon="Setting" @click="openNotificationTypes">配置通知类型</el-button>
     </header>
 
     <section class="channel-panel" aria-labelledby="notification-channels-title">
@@ -77,16 +78,98 @@
         </article>
       </div>
     </section>
+
+    <section class="event-panel" aria-labelledby="notification-types-title">
+      <div class="panel-header event-header">
+        <div>
+          <h2 id="notification-types-title">通知类型</h2>
+          <p>选择已配置的企业微信、飞书群机器人需要接收的消息。</p>
+        </div>
+        <span class="event-count">已启用 {{ enabledCount }} / {{ eventTypes.length }}</span>
+      </div>
+      <div class="event-grid">
+        <div v-for="event in eventTypes" :key="event.key" class="event-card" :class="{ disabled: !preferences[event.key] }">
+          <span class="event-icon">{{ event.short }}</span>
+          <div>
+            <strong>{{ event.label }}</strong>
+            <p>{{ event.description }}</p>
+            <span class="event-state">{{ preferences[event.key] ? '已启用' : '已关闭' }}</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="event-panel preview-panel" aria-labelledby="notification-preview-title">
+      <div class="panel-header">
+        <div>
+          <h2 id="notification-preview-title">通知内容预览</h2>
+          <p>以下为文案示例；实际通知会填入操作所属项目、库、版本和真实内容。</p>
+        </div>
+      </div>
+      <div class="preview-list">
+        <div v-for="example in previewExamples" :key="example.id" class="preview-row" :class="{ disabled: !preferences[example.key] }">
+          <el-tag size="small" effect="plain">{{ example.label }}</el-tag>
+          <div class="preview-content">
+            <div class="preview-scope">[智能焊接系统 · 执行库 · v1.0.10-客户端自测]</div>
+            <span v-html="example.html" />
+            <div v-if="!preferences[example.key]" class="preview-disabled">此类型已关闭，不再向群机器人推送</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <el-drawer v-model="notificationDrawer" title="通知类型配置" size="420px" :destroy-on-close="false">
+      <p class="drawer-description">关闭后不再向已配置的企业微信、飞书群机器人推送该类消息。单条与批量删除共用一个开关；单条新建用例沿用现有通知规则。</p>
+      <div v-for="event in eventTypes" :key="event.key" class="preference-row">
+        <div><strong>{{ event.label }}</strong><p>{{ event.description }}</p></div>
+        <el-switch v-model="draftPreferences[event.key]" :aria-label="`${event.label}通知`" />
+      </div>
+      <template #footer>
+        <div class="drawer-footer">
+          <span>已选择 {{ selectedDraftCount }} 项</span>
+          <el-button @click="notificationDrawer = false">取消</el-button>
+          <el-button type="primary" :loading="savingPreferences" @click="saveNotificationTypes">保存设置</el-button>
+        </div>
+      </template>
+    </el-drawer>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
+import { Setting } from '@element-plus/icons-vue'
 import api from '@/api'
 import { getNotificationChannelState, notificationChannels } from '@/composables/notificationChannels'
 
 const loadingChannel = ref('')
+const eventTypes = [
+  { key: 'status', label: '执行状态', short: '状', description: '用例执行状态发生变更' },
+  { key: 'edit', label: '用例编辑', short: '编', description: '用例内容被修改' },
+  { key: 'import', label: '批量导入', short: '入', description: '按模块汇总导入数量' },
+  { key: 'delete', label: '用例删除', short: '删', description: '单条与批量删除' },
+  { key: 'assign', label: '用例分配', short: '分', description: '执行任务分配给成员' },
+  { key: 'comment', label: '成员备注', short: '注', description: '成员新增用例备注' },
+  { key: 'export', label: '用例导出', short: '出', description: '按模块汇总导出数量' },
+]
+const defaults = Object.fromEntries(eventTypes.map(event => [event.key, true]))
+const preferences = ref({ ...defaults })
+const draftPreferences = ref({ ...defaults })
+const notificationDrawer = ref(false)
+const savingPreferences = ref(false)
+const enabledCount = computed(() => eventTypes.filter(event => preferences.value[event.key]).length)
+const selectedDraftCount = computed(() => eventTypes.filter(event => draftPreferences.value[event.key]).length)
+const caseLink = '<a href="/testcases/8959">8959</a>'
+const previewExamples = [
+  { id: 'status', key: 'status', label: '执行状态', html: `用户 <strong>[测试用户]</strong> 将 ID 为 [${caseLink}]、模块名称为 <strong>[平板授权认证]</strong> 的测试用例执行状态由 <strong>[PEND-待执行]</strong> 修改为 <strong>[PASS-通过]</strong>。` },
+  { id: 'edit', key: 'edit', label: '用例编辑', html: `用户 <strong>[测试用户]</strong> 编辑了 ID 为 [${caseLink}]、模块名称为 <strong>[平板授权认证]</strong> 的测试用例。` },
+  { id: 'import', key: 'import', label: '批量导入', html: '用户 <strong>[测试用户]</strong> 批量导入了模块名称为 <strong>[平板授权认证（共 2 条）、设备连接（共 1 条）]</strong> 的测试用例。' },
+  { id: 'bulk-delete', key: 'delete', label: '批量删除', html: '用户 <strong>[测试用户]</strong> 批量删除了模块名称为 <strong>[平板授权认证（共 2 条）、设备连接（共 1 条）]</strong> 的测试用例。' },
+  { id: 'single-delete', key: 'delete', label: '单条删除', html: `用户 <strong>[测试用户]</strong> 删除了 ID 为 [${caseLink}]、模块名称为 <strong>[平板授权认证]</strong> 的测试用例。` },
+  { id: 'assign', key: 'assign', label: '用例分配', html: '用户 <strong>[测试用户]</strong> 将本版本测试用例 <strong>[3 条]</strong> 分配给 <strong>[测试成员 A、测试成员 B]</strong>。' },
+  { id: 'comment', key: 'comment', label: '成员备注', html: `用户 <strong>[测试用户]</strong> 备注了 ID 为 [${caseLink}]、用例标题为 <strong>[未授权APP 升级]</strong> 的测试用例。备注内容：<strong>[这是通知样式测试，不会写入用例。]</strong>` },
+  { id: 'export', key: 'export', label: '用例导出', html: '用户 <strong>[测试用户]</strong> 批量导出了模块名称为 <strong>[平板授权认证（共 2 条）、设备连接（共 1 条）]</strong> 的测试用例。' },
+]
 const form = ref({
   wecom: '',
   feishu: '',
@@ -107,6 +190,36 @@ const fetchSettings = async () => {
   } catch (error) {
     console.error('Failed to fetch settings:', error)
     // api interceptor handles 401/errors usually, but we catch here too
+  }
+}
+
+const fetchNotificationTypes = async () => {
+  try {
+    const saved = await api.get('system/settings/notification-types/')
+    preferences.value = { ...defaults, ...saved }
+  } catch (error) {
+    console.error('Failed to load notification types:', error)
+    ElMessage.error('通知类型设置加载失败')
+  }
+}
+
+const openNotificationTypes = () => {
+  draftPreferences.value = { ...preferences.value }
+  notificationDrawer.value = true
+}
+
+const saveNotificationTypes = async () => {
+  savingPreferences.value = true
+  try {
+    const saved = await api.post('system/settings/notification-types/', draftPreferences.value)
+    preferences.value = { ...defaults, ...saved }
+    notificationDrawer.value = false
+    ElMessage.success('通知类型设置已保存')
+  } catch (error) {
+    console.error('Failed to save notification types:', error)
+    ElMessage.error('保存通知类型设置失败')
+  } finally {
+    savingPreferences.value = false
   }
 }
 
@@ -147,6 +260,7 @@ const testWebhook = async channel => {
 
 onMounted(() => {
   fetchSettings()
+  fetchNotificationTypes()
 })
 </script>
 
@@ -174,6 +288,10 @@ onMounted(() => {
 }
 
 .page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
   margin-bottom: 20px;
 }
 
@@ -234,6 +352,150 @@ onMounted(() => {
   border: 1px solid #e6ebf1;
   border-radius: 8px;
   background: #fff;
+}
+
+.event-panel {
+  overflow: hidden;
+  margin-top: 18px;
+  border: 1px solid #e6ebf1;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.event-header {
+  justify-content: space-between;
+}
+
+.event-count {
+  color: #667085;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.event-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  padding: 18px 22px 22px;
+}
+
+.event-card {
+  display: flex;
+  gap: 10px;
+  min-height: 94px;
+  padding: 14px 12px;
+  border: 1px solid #e7edf4;
+  border-radius: 6px;
+}
+
+.event-card.disabled,
+.preview-row.disabled {
+  opacity: 0.55;
+}
+
+.event-icon {
+  display: grid;
+  flex: 0 0 32px;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  background: #eef5ff;
+  color: #409eff;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.event-card strong,
+.preference-row strong {
+  color: #25364b;
+  font-size: 13px;
+}
+
+.event-card p,
+.preference-row p {
+  margin: 4px 0 0;
+  color: #8492a6;
+  font-size: 12px;
+}
+
+.event-state {
+  display: block;
+  margin-top: 8px;
+  color: #409eff;
+  font-size: 11px;
+}
+
+.event-card.disabled .event-state {
+  color: #98a3b3;
+}
+
+.preview-list {
+  padding: 4px 22px 12px;
+}
+
+.preview-row {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  padding: 13px 0;
+  border-bottom: 1px solid #edf0f4;
+}
+
+.preview-row:last-child {
+  border-bottom: 0;
+}
+
+.preview-content {
+  color: #344054;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.preview-content :deep(a) {
+  color: #409eff;
+  text-decoration: none;
+}
+
+.preview-content :deep(a:hover) {
+  text-decoration: underline;
+}
+
+.preview-scope,
+.preview-disabled {
+  color: #8a98aa;
+  font-size: 11px;
+}
+
+.drawer-description {
+  margin: 0 0 14px;
+  color: #667085;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.preference-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  min-height: 68px;
+  padding: 12px 0;
+  border-bottom: 1px solid #edf0f4;
+}
+
+.drawer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 9px;
+}
+
+.drawer-footer span {
+  margin-right: auto;
+  color: #667085;
+  font-size: 12px;
 }
 
 .panel-header {
@@ -369,6 +631,10 @@ onMounted(() => {
   .channel-actions {
     grid-column: 2 / -1;
   }
+
+  .event-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 767px) {
@@ -377,7 +643,24 @@ onMounted(() => {
   }
 
   .page-header {
+    align-items: flex-start;
+    flex-direction: column;
     margin-bottom: 16px;
+  }
+
+  .event-grid {
+    grid-template-columns: 1fr;
+    padding: 14px 16px;
+  }
+
+  .preview-list {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+
+  .preview-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
   }
 
   .panel-header,

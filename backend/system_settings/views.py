@@ -6,11 +6,20 @@ import requests
 from .models import SystemSetting
 from .serializers import SystemSettingSerializer
 from accounts.permissions import IsPasswordChangeDone
+from utils.case_notifications import notification_preferences, save_notification_preferences
+
+
+class IsSystemAdmin(permissions.BasePermission):
+    def has_permission(self, request, view):
+        return request.user.is_authenticated and (
+            request.user.is_superuser or getattr(request.user, 'role', '') == 'admin'
+        )
+
 
 class SystemSettingViewSet(viewsets.ModelViewSet):
     queryset = SystemSetting.objects.all()
     serializer_class = SystemSettingSerializer
-    permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone]
+    permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone, IsSystemAdmin]
 
     def get_queryset(self):
         # Only admin should see settings? Or at least only admin can edit.
@@ -20,8 +29,21 @@ class SystemSettingViewSet(viewsets.ModelViewSet):
             return SystemSetting.objects.none()
         return SystemSetting.objects.all()
 
+    @action(detail=False, methods=['get', 'post'], url_path='notification-types')
+    def notification_types(self, request):
+        if not (request.user.is_superuser or getattr(request.user, 'role', '') == 'admin'):
+            return Response({'error': 'Permission denied'}, status=status.HTTP_403_FORBIDDEN)
+        if request.method == 'GET':
+            return Response(notification_preferences())
+        try:
+            return Response(save_notification_preferences(request.data))
+        except ValueError as error:
+            return Response({'error': str(error)}, status=status.HTTP_400_BAD_REQUEST)
+
     @action(detail=False, methods=['post'])
     def update_setting(self, request):
+        if not (request.user.is_superuser or getattr(request.user, 'role', '') == 'admin'):
+            return Response({'error': 'Permission denied'}, status=status.HTTP_403_FORBIDDEN)
         key = request.data.get('key')
         value = request.data.get('value')
         
@@ -36,6 +58,8 @@ class SystemSettingViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['post'])
     def test_webhook(self, request):
+        if not (request.user.is_superuser or getattr(request.user, 'role', '') == 'admin'):
+            return Response({'error': 'Permission denied'}, status=status.HTTP_403_FORBIDDEN)
         platform = request.data.get('platform', 'wecom')
         channel_settings = {
             'wecom': 'wecom_webhook',

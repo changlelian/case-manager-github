@@ -24,6 +24,8 @@
 - **前后端已在运行：**双击仓库根目录的 `start_mcp_lan.bat`，只启动 MCP。首次启动会安装依赖，需能访问 Python 包源。
 - **前后端均已停止：**双击 `start_all_with_mcp.bat`。它调用现有 `start_project.bat`，分别打开后端和前端窗口，再在当前窗口启动 MCP。
 
+全量启动脚本同时为后端设置 `FRONTEND_URL=http://192.168.16.194:5173`，供通知里的用例 ID 链接使用。若只启动 `start_project.bat`，请在启动后端前自行设置 `FRONTEND_URL`；修改服务器地址后也要同步修改此值。
+
 保持这些命令窗口打开；关闭 MCP 窗口会停止 MCP 服务。不要在前后端已经运行时再次双击全量启动脚本，以免端口重复。若服务器的 IP 或端口改变，修改 `start_mcp_lan.bat` 内的 `MCP_PUBLIC_HOST`、`MCP_PUBLIC_ORIGIN`，以及 `frontend/vite.config.js` 中的 MCP 代理目标；改完后重启相应进程。
 
 脚本使用的设置如下：

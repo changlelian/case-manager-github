@@ -6,7 +6,6 @@ from django.db import models, transaction
 from django.db.models import Count, Q
 from django.http import HttpResponse
 from django.utils import timezone
-from django.conf import settings
 import pandas as pd
 import io
 from openpyxl.styles import Alignment
@@ -14,7 +13,7 @@ from openpyxl.styles import Alignment
 from .models import TestCase, TestCaseAttachment, TestCaseLog, TestCaseComment
 from .serializers import TestCaseSerializer, TestCaseListSerializer, TestCaseAttachmentSerializer, TestCaseLogSerializer, TestCaseCommentSerializer
 from projects.models import Project, ProjectCaseType, Version
-from utils.notifications import send_configured_notifications
+from utils.case_notifications import send_case_notification, send_grouped_case_notification
 from notifications.models import Notification
 from accounts.permissions import IsPasswordChangeDone
 from external_api.change_events import publish_bulk_cases, publish_bulk_logs
@@ -137,18 +136,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             content='Moved to Recycle Bin'
         )
 
-        # Send Notification
-        try:
-            # We don't link to the case since it's deleted (conceptually), or maybe link to recycle bin?
-            # For now, just show text without link or link to project list.
-            # But the requirement implies link "xxx operation".
-            # "Deleted xxx test case #123"
-            action_text = f"删除了 {instance.project.name} 测试用例 #{instance.id} {instance.title}"
-            # Maybe link to the list view?
-            target_url = f"{settings.FRONTEND_URL}/projects/{instance.project.id}/testcases"
-            send_configured_notifications(self.request.user, action_text, target_url)
-        except Exception as e:
-            print(f"Notification error: {e}")
+        send_case_notification(self.request.user, 'delete', case=instance, single_delete=True)
 
     def perform_create(self, serializer):
         # Additional check for project membership during creation
@@ -168,22 +156,18 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             content='Created test case'
         )
 
-        # Send Notification
-        try:
-            action_text = f"创建了 {instance.project.name} 测试用例 #{instance.id} {instance.title}"
-            target_url = f"{settings.FRONTEND_URL}/projects/{instance.project.id}/testcases?caseId={instance.id}"
-            # Or direct link to detail: /testcases/{id} (if global route exists) or project route.
-            # Frontend route: /projects/:projectId/testcases?version=...&caseId=... (usually opens drawer)
-            # Or /testcases/:id for standalone view (we have that route).
-            target_url = f"{settings.FRONTEND_URL}/testcases/{instance.id}"
-            send_configured_notifications(self.request.user, action_text, target_url)
-        except Exception as e:
-            print(f"Notification error: {e}")
+        send_case_notification(self.request.user, 'create', case=instance)
 
     def perform_update(self, serializer):
         user = self.request.user
         instance = serializer.instance
         validated_data = serializer.validated_data
+        old_status = instance.status
+        old_assignee_id = instance.assigned_to_id
+        changed_fields = {
+            field for field, value in validated_data.items()
+            if field not in ('updated_by', 'updated_at') and getattr(instance, field) != value
+        }
 
         target_project = validated_data.get('project', instance.project)
         if target_project.pk != instance.project_id and not (
@@ -245,18 +229,18 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 content='\n'.join(changes)
             )
             
-            # Send Notification
-            try:
-                change_str = " ".join(change_details)
-                if not change_str:
-                    change_str = "更新了内容"
-                
-                # "更新了智能焊接系统测试用例 #1094 添加工艺类型名输入为空"
-                action_text = f"更新了 {instance.project.name} 测试用例 #{instance.id} {change_str}"
-                target_url = f"{settings.FRONTEND_URL}/testcases/{instance.id}"
-                send_configured_notifications(self.request.user, action_text, target_url)
-            except Exception as e:
-                print(f"Notification error: {e}")
+            if 'status' in changed_fields:
+                send_case_notification(
+                    self.request.user, 'status', case=instance,
+                    old_status=old_status, new_status=instance.status,
+                )
+            if changed_fields - {'status', 'assigned_to'}:
+                send_case_notification(self.request.user, 'edit', case=instance)
+            if 'assigned_to' in changed_fields and instance.assigned_to_id != old_assignee_id and instance.assigned_to:
+                send_case_notification(
+                    self.request.user, 'assign', case=instance,
+                    cases=[instance], assignees=[instance.assigned_to],
+                )
 
     @action(detail=False, methods=['get'], url_path='dashboard-stats')
     def dashboard_stats(self, request):
@@ -847,15 +831,19 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 link=link
             )
 
-            # External notifications (WeCom and Feishu when configured)
-            try:
-                base_url = getattr(settings, 'FRONTEND_URL', '')
-                target_url = f"{base_url}{link}"
-                assignee_name = assignee.first_name or assignee.username
-                action_text = f"给 {assignee_name} 分配了 {count} 条测试用例"
-                send_configured_notifications(request.user, action_text, target_url)
-            except Exception as e:
-                print(f"Failed to send notification: {e}")
+            assigned_cases = list(
+                TestCase.objects.filter(pk__in=updated_ids).select_related('project', 'version')
+            )
+            grouped = {}
+            for assigned_case in assigned_cases:
+                grouped.setdefault(
+                    (assigned_case.project_id, assigned_case.version_id), []
+                ).append(assigned_case)
+            for scoped_cases in grouped.values():
+                send_case_notification(
+                    request.user, 'assign', project=scoped_cases[0].project,
+                    version=scoped_cases[0].version, cases=scoped_cases, assignees=[assignee],
+                )
         
         return Response({'message': f'成功分配 {count} 条用例给 {assignee.username}，状态已重置为 PEND'})
 
@@ -1052,6 +1040,9 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             publish_bulk_cases([case.pk for case in created_cases])
             publish_bulk_logs([log.pk for log in log_entries])
 
+        if created_cases:
+            send_grouped_case_notification(request.user, 'import', created_cases)
+
         message = f'成功导入 {len(created_cases)} 条测试用例'
         if skipped_count:
             message += f'，自动跳过重复用例 {skipped_count} 条'
@@ -1112,6 +1103,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         }
 
         success_count = 0
+        imported_cases = []
         errors = []
 
         try:
@@ -1246,8 +1238,12 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 )
                 
                 success_count += 1
+                imported_cases.append(instance)
             except Exception as e:
                 errors.append(f"第 {index+2} 行：{str(e)}")
+
+        if imported_cases:
+            send_grouped_case_notification(request.user, 'import', imported_cases)
 
         return Response({
             'status': 'success', 
@@ -1284,7 +1280,8 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         }
         status_map_rev = {'pass': 'Pass', 'fail': 'Fail', 'na': 'N/A', 'pending': 'PEND'}
         
-        for tc in queryset:
+        exported_cases = list(queryset)
+        for tc in exported_cases:
             data.append({
                 'ID': tc.pk,
                 '模块名称': tc.module,
@@ -1336,6 +1333,8 @@ class TestCaseViewSet(viewsets.ModelViewSet):
 
             response.write(output.getvalue())
             
+        if exported_cases:
+            send_grouped_case_notification(request.user, 'export', exported_cases)
         return response
 
     @action(detail=False, methods=['post'], url_path='batch-delete')
@@ -1350,6 +1349,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
              return Response({'error': 'Permission denied'}, status=status.HTTP_403_FORBIDDEN)
 
         with transaction.atomic():
+            deleted_cases = list(queryset.select_related('project', 'version'))
             updated_ids = list(queryset.values_list('id', flat=True))
             count = len(updated_ids)
             queryset.update(is_deleted=True, deleted_at=timezone.now(), deleted_by=request.user, updated_at=timezone.now())
@@ -1359,6 +1359,9 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             ) for tc_id in updated_ids]
             TestCaseLog.objects.bulk_create(log_entries)
             publish_bulk_cases(updated_ids)
+
+        if deleted_cases:
+            send_grouped_case_notification(request.user, 'delete', deleted_cases)
 
         return Response({'status': 'success', 'deleted': count}, status=status.HTTP_200_OK)
 
@@ -1397,7 +1400,8 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             test_cases = test_cases.filter(assigned_to=request.user)
             
         # Get the actual IDs that will be updated (for logging)
-        target_ids = list(test_cases.values_list('id', flat=True))
+        cases_before_update = list(test_cases.select_related('project', 'version'))
+        target_ids = [case.pk for case in cases_before_update]
         
         if not target_ids:
              return Response({'status': 'success', 'updated': 0, 'message': 'No matching cases found or permission denied.'}, status=status.HTTP_200_OK)
@@ -1419,6 +1423,23 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             TestCaseLog.objects.bulk_create(log_entries)
             publish_bulk_cases(target_ids)
             publish_bulk_logs([log.pk for log in log_entries])
+
+        cases_after_update = {
+            case.pk: case for case in TestCase.objects.filter(pk__in=target_ids).select_related('project', 'version')
+        }
+        for previous_case in cases_before_update:
+            changed_case = cases_after_update[previous_case.pk]
+            if 'status' in update_data and previous_case.status != update_data['status']:
+                send_case_notification(
+                    request.user, 'status', case=changed_case,
+                    old_status=previous_case.status, new_status=update_data['status'],
+                )
+            if any(
+                key not in ('status', 'updated_by', 'updated_at')
+                and getattr(previous_case, key) != value
+                for key, value in update_data.items()
+            ):
+                send_case_notification(request.user, 'edit', case=changed_case)
 
         return Response({'status': 'success', 'updated': count}, status=status.HTTP_200_OK)
 
@@ -1468,7 +1489,10 @@ class TestCaseCommentViewSet(viewsets.ModelViewSet):
             if not (project.owner == user or project.members.filter(id=user.id).exists()):
                 raise PermissionDenied("You do not have permission to comment on this test case.")
         
-        serializer.save(author=self.request.user)
+        comment = serializer.save(author=self.request.user)
+        send_case_notification(
+            user, 'comment', case=test_case, comment=comment.content,
+        )
 
     def perform_update(self, serializer):
         instance = serializer.instance

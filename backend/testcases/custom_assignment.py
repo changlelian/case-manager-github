@@ -1,4 +1,3 @@
-from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core import signing
 from django.db import OperationalError, connection, transaction
@@ -13,7 +12,7 @@ from accounts.permissions import IsPasswordChangeDone
 from external_api.change_events import publish_bulk_cases, publish_bulk_logs
 from notifications.models import Notification
 from projects.models import Version
-from utils.notifications import send_configured_notifications
+from utils.case_notifications import send_case_notification
 from utils.pagination import StandardResultsSetPagination
 
 from .models import TestCase, TestCaseLog
@@ -292,18 +291,11 @@ class CustomAssignmentViewSet(viewsets.GenericViewSet):
             return Response({'detail': '用例正在被其他请求处理，请重新预览'}, status=status.HTTP_409_CONFLICT)
 
         if changed_ids:
-            base_url = getattr(settings, 'FRONTEND_URL', '')
-            for user in assignees:
-                count = len(changed_by_user[user.pk])
-                if count:
-                    try:
-                        name = user.first_name or user.username
-                        link = f'/projects/{version.project_id}/testcases?version={version.pk}&assigned_to={user.pk}'
-                        send_configured_notifications(
-                            request.user, f'给 {name} 分配了 {count} 条测试用例', f'{base_url}{link}',
-                        )
-                    except Exception:
-                        pass
+            recipients = [user for user in assignees if changed_by_user[user.pk]]
+            send_case_notification(
+                request.user, 'assign', project=version.project, version=version,
+                cases=changed_ids, assignees=recipients,
+            )
         return Response({
             'message': (
                 f'成功平均分配 {len(changed_ids)} 条用例给 {len(assignees)} 位成员'
