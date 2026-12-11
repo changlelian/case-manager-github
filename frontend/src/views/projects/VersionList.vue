@@ -3,37 +3,31 @@
     <el-card shadow="never">
       <template #header>
         <div class="card-header">
-          <div class="left">
-            <h3>版本管理</h3>
-          </div>
-          <div class="right">
-            <el-button type="primary" icon="Plus" @click="handleCreate">
-              新建版本
-            </el-button>
-          </div>
+          <h3>版本管理</h3>
+          <el-form inline :model="filters" class="filters" @submit.prevent="fetchVersions">
+            <el-form-item label="项目">
+              <el-select v-model="filters.project" placeholder="选择项目" clearable style="width: 200px" filterable>
+                <el-option
+                  v-for="project in projects"
+                  :key="project.id"
+                  :label="project.name"
+                  :value="project.id"
+                />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="版本名">
+              <el-input v-model="filters.name" placeholder="输入版本名搜索" clearable />
+            </el-form-item>
+            <el-form-item>
+              <el-button type="primary" icon="Search" native-type="submit">查询</el-button>
+              <el-button icon="Refresh" @click="resetFilters">重置</el-button>
+            </el-form-item>
+          </el-form>
+          <el-button class="create-version" type="primary" icon="Plus" @click="handleCreate">
+            新建版本
+          </el-button>
         </div>
       </template>
-
-      <!-- 筛选栏 -->
-      <el-form :inline="true" :model="filters" class="filters">
-        <el-form-item label="项目">
-           <el-select v-model="filters.project" placeholder="选择项目" clearable style="width: 200px" filterable>
-            <el-option
-              v-for="project in projects"
-              :key="project.id"
-              :label="project.name"
-              :value="project.id"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="版本名">
-          <el-input v-model="filters.name" placeholder="输入版本名搜索" clearable />
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" icon="Search" @click="fetchVersions">查询</el-button>
-          <el-button icon="Refresh" @click="resetFilters">重置</el-button>
-        </el-form-item>
-      </el-form>
 
       <!-- 表格 -->
       <el-table
@@ -365,11 +359,23 @@ onMounted(() => {
 <style scoped>
 .card-header {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+}
+.card-header h3 {
+  margin: 0;
 }
 .filters {
-  margin-top: 20px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.filters :deep(.el-form-item) {
+  margin: 0;
+}
+.create-version {
+  margin-inline-start: auto;
 }
 .pagination-container {
   margin-top: 20px;

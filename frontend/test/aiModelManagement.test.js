@@ -71,13 +71,13 @@ test('model pagination returns to the last valid page after a deletion', async (
 
 test('AI model management routes and navigation are administrator-only', () => {
   const routerSource = readSource('src/router/index.js')
-  const layoutSource = readSource('src/components/Layout.vue')
+  const sidebarSource = readSource('src/components/Sidebar/index.vue')
 
   assert.match(routerSource, /path: 'settings\/ai-models',[\s\S]*?meta: \{ requiresAdmin: true \}/)
   assert.match(routerSource, /path: 'settings\/ai-models\/new',[\s\S]*?meta: \{ requiresAdmin: true \}/)
   assert.match(routerSource, /path: 'settings\/ai-models\/:id',[\s\S]*?meta: \{ requiresAdmin: true \}/)
-  assert.match(layoutSource, /<el-menu-item index="\/settings\/ai-models">[\s\S]*?AI 模型管理/)
-  assert.match(layoutSource, /<template v-if="isAdmin">[\s\S]*?AI 模型管理/)
+  assert.match(sidebarSource, /path: '\/settings\/ai-models', title: 'AI 模型管理'/)
+  assert.match(sidebarSource, /canAccessRoute\(router\.resolve\(item\.path\)\.meta, role\)/)
 })
 
 test('model list renders only API records and protects disabled current-model action', () => {

@@ -29,7 +29,9 @@ class TestCasePermission(permissions.BasePermission):
     def has_permission(self, request, view):
         if not request.user.is_authenticated:
             return False
-        if view.action in ['list', 'retrieve', 'logs', 'export_cases', 'module_statistics', 'modules', 'dashboard_stats']:
+        if view.action in (
+            'list', 'retrieve', 'logs', 'export_cases', 'module_statistics', 'modules', 'dashboard_stats', 'library_totals',
+        ):
             return True
             
         # Allow updates so has_object_permission can check assignment
@@ -241,6 +243,18 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                     self.request.user, 'assign', case=instance,
                     cases=[instance], assignees=[instance.assigned_to],
                 )
+
+    @action(detail=False, methods=['get'], url_path='library-totals')
+    def library_totals(self, request):
+        return Response(self.get_queryset().aggregate(
+            total=models.Count('pk', distinct=True),
+            case_library=models.Count(
+                'pk', filter=models.Q(version__category=Version.Category.TEST_LIBRARY), distinct=True,
+            ),
+            dev_library=models.Count(
+                'pk', filter=models.Q(version__category=Version.Category.DEV_LIBRARY), distinct=True,
+            ),
+        ))
 
     @action(detail=False, methods=['get'], url_path='dashboard-stats')
     def dashboard_stats(self, request):

@@ -9,8 +9,8 @@ test('flattens project versions into entries that can open the correct case libr
       id: 8,
       name: '焊接控制系统',
       versions: [
-        { id: 81, name: 'v2.1.0', category: 'dev_library', status: 'active' },
-        { id: 82, name: 'v2.1.0', category: 'case_library', status: 'released' },
+        { id: 81, name: 'v2.1.0', category: 'dev_library', status: 'active', case_count: 12 },
+        { id: 82, name: 'v2.1.0', category: 'case_library', status: 'released', case_count: 0 },
       ],
     },
   ])
@@ -25,6 +25,7 @@ test('flattens project versions into entries that can open the correct case libr
       libraryLabel: '执行库',
       status: 'active',
       releaseDate: undefined,
+      caseCount: 12,
     },
     {
       versionId: 82,
@@ -35,6 +36,7 @@ test('flattens project versions into entries that can open the correct case libr
       libraryLabel: '基线库',
       status: 'released',
       releaseDate: undefined,
+      caseCount: 0,
     },
   ])
 })

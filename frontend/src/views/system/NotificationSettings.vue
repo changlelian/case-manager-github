@@ -1,695 +1,496 @@
 <template>
   <div class="notification-settings">
-    <header class="page-header" aria-labelledby="notification-settings-title">
-      <div>
-        <h1 id="notification-settings-title">通知设置</h1>
-        <p>下方七类用例操作按开关设置推送；单条新建用例沿用现有通知规则。</p>
-      </div>
-      <el-button :icon="Setting" @click="openNotificationTypes">配置通知类型</el-button>
-    </header>
-
-    <section class="channel-panel" aria-labelledby="notification-channels-title">
-      <div class="panel-header">
-        <div>
-          <h2 id="notification-channels-title">通知渠道</h2>
-          <p>可为每个渠道单独保存配置和测试连接。</p>
-        </div>
+    <section class="settings-panel channel-panel" aria-labelledby="notification-channels-title">
+      <div class="panel-header channel-header">
+        <h2 id="notification-channels-title">通知渠道</h2>
+        <el-button type="primary" :icon="Plus" :disabled="!routes" @click="openDeviceEditor()">
+          添加通知类型
+        </el-button>
       </div>
 
-      <div class="channel-list">
-        <article
-          v-for="channel in notificationChannels"
-          :key="channel.platform"
-          class="channel-row"
-          :class="channel.platform"
-          v-loading="loadingChannel === channel.platform"
-        >
-          <div class="channel-identity">
-            <div class="channel-icon" aria-hidden="true">
-              <component :is="channel.icon" />
+      <el-alert v-if="deviceLoadError" type="error" :closable="false" show-icon>
+        <template #title>通知渠道加载失败 <el-button link type="primary" @click="fetchDevices">重试</el-button></template>
+      </el-alert>
+      <el-table v-loading="loadingDevices" :data="deviceRows" row-key="id" class="device-table" border stripe scrollbar-always-on>
+        <el-table-column prop="name" label="通知名称" min-width="200" align="center" show-overflow-tooltip />
+        <el-table-column label="通知设备" width="156" align="center">
+          <template #default="{ row }">
+            <div class="device-name">
+              <el-icon :class="row.device" aria-hidden="true"><component :is="row.icon" /></el-icon>
+              <strong>{{ row.label }}</strong>
             </div>
-            <div>
-              <h3>{{ channel.label }}</h3>
-              <p>{{ channel.description }}</p>
+          </template>
+        </el-table-column>
+        <el-table-column label="通知类型" min-width="240" align="center">
+          <template #default="{ row }">
+            <div v-if="row.events.length" class="device-events">
+              <el-tag
+                v-for="event in row.events"
+                :key="event"
+                size="small"
+                effect="plain"
+              >
+                {{ eventLabels[event] }}
+              </el-tag>
             </div>
-          </div>
-
-          <el-form :model="form" class="channel-form" @submit.prevent>
-            <el-form-item label="机器人 Webhook 地址" class="webhook-field">
-              <el-input
-                v-model="form[channel.platform]"
-                :placeholder="channel.placeholder"
-                type="password"
-                show-password
-                clearable
+            <span v-else class="muted">未添加</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="配置状态" width="105" align="center">
+          <template #default="{ row }">
+            <span :title="row.configured ? undefined : '请先配置 Webhook 地址'">
+              <el-switch
+                :model-value="row.configured && row.enabled !== false"
+                :loading="togglingRoute === row.id"
+                :disabled="!row.configured || !!togglingRoute || savingDevice"
+                :aria-label="`${row.name}启用状态`"
+                inline-prompt
+                active-text="启用"
+                inactive-text="停用"
+                :width="52"
+                @change="toggleDevice(row, $event)"
               />
-              <div class="help-row">
-                <span>留空则不推送通知</span>
-                <el-collapse class="webhook-example">
-                  <el-collapse-item name="example">
-                    <template #title>查看地址格式</template>
-                    <code>{{ channel.example }}</code>
-                  </el-collapse-item>
-                </el-collapse>
-              </div>
-            </el-form-item>
-          </el-form>
-
-          <div class="channel-state">
-            <el-tag :type="getNotificationChannelState(form[channel.platform]).type" effect="light" round>
-              {{ getNotificationChannelState(form[channel.platform]).label }}
-            </el-tag>
-          </div>
-
-          <div class="channel-actions">
-            <el-button type="primary" :loading="loadingChannel === channel.platform" @click="saveSettings(channel)">
-              保存配置
-            </el-button>
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="165" align="center">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="openDeviceEditor(row)">配置</el-button>
             <el-button
+              link
               type="primary"
-              plain
-              :disabled="!form[channel.platform]?.trim()"
-              :loading="loadingChannel === channel.platform"
-              @click="testWebhook(channel)"
+              :loading="testingDevice === row.id"
+              :disabled="!row.configured || !!testingDevice"
+              @click="testDevice(row)"
             >
-              测试连接
+              {{ row.device === 'platform' ? '测试通知' : '测试连接' }}
             </el-button>
-          </div>
-        </article>
-      </div>
+          </template>
+        </el-table-column>
+      </el-table>
     </section>
 
-    <section class="event-panel" aria-labelledby="notification-types-title">
-      <div class="panel-header event-header">
-        <div>
-          <h2 id="notification-types-title">通知类型</h2>
-          <p>选择已配置的企业微信、飞书群机器人需要接收的消息。</p>
-        </div>
-        <span class="event-count">已启用 {{ enabledCount }} / {{ eventTypes.length }}</span>
-      </div>
-      <div class="event-grid">
-        <div v-for="event in eventTypes" :key="event.key" class="event-card" :class="{ disabled: !preferences[event.key] }">
-          <span class="event-icon">{{ event.short }}</span>
-          <div>
-            <strong>{{ event.label }}</strong>
-            <p>{{ event.description }}</p>
-            <span class="event-state">{{ preferences[event.key] ? '已启用' : '已关闭' }}</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="event-panel preview-panel" aria-labelledby="notification-preview-title">
+    <section class="settings-panel preview-panel" aria-labelledby="notification-preview-title">
       <div class="panel-header">
         <div>
           <h2 id="notification-preview-title">通知内容预览</h2>
           <p>以下为文案示例；实际通知会填入操作所属项目、库、版本和真实内容。</p>
         </div>
       </div>
-      <div class="preview-list">
-        <div v-for="example in previewExamples" :key="example.id" class="preview-row" :class="{ disabled: !preferences[example.key] }">
+      <div class="preview-list" @click="openPreviewCase">
+        <div class="preview-scope">
+          <el-icon aria-hidden="true"><FolderOpened /></el-icon>
+          <span>智能焊接系统 · 执行库 · v1.0.10-客户端自测</span>
+        </div>
+        <div v-for="example in previewExamples" :key="example.id" class="preview-row">
           <el-tag size="small" effect="plain">{{ example.label }}</el-tag>
           <div class="preview-content">
-            <div class="preview-scope">[智能焊接系统 · 执行库 · v1.0.10-客户端自测]</div>
             <span v-html="example.html" />
-            <div v-if="!preferences[example.key]" class="preview-disabled">此类型已关闭，不再向群机器人推送</div>
           </div>
         </div>
       </div>
     </section>
 
-    <el-drawer v-model="notificationDrawer" title="通知类型配置" size="420px" :destroy-on-close="false">
-      <p class="drawer-description">关闭后不再向已配置的企业微信、飞书群机器人推送该类消息。单条与批量删除共用一个开关；单条新建用例沿用现有通知规则。</p>
-      <div v-for="event in eventTypes" :key="event.key" class="preference-row">
-        <div><strong>{{ event.label }}</strong><p>{{ event.description }}</p></div>
-        <el-switch v-model="draftPreferences[event.key]" :aria-label="`${event.label}通知`" />
-      </div>
+    <TestCaseForm
+      v-if="previewCaseId"
+      v-model:visible="previewCaseVisible"
+      :mode="previewCaseMode"
+      :test-case-id="previewCaseId"
+      append-to-body
+      @update:mode="previewCaseMode = $event"
+      @close="previewCaseId = null"
+    />
+
+    <el-dialog
+      v-model="deviceDialog"
+      :title="deviceDraft.id ? '配置通知渠道' : '添加通知类型'"
+      width="min(540px, calc(100vw - 32px))"
+      append-to-body
+      :z-index="3100"
+      :close-on-click-modal="!savingDevice"
+      :close-on-press-escape="!savingDevice"
+      :show-close="!savingDevice"
+    >
+      <el-form :model="deviceDraft" label-position="top" @submit.prevent>
+        <el-form-item label="通知名称" required>
+          <el-input v-model="deviceDraft.name" maxlength="60" placeholder="例如：回归测试群" />
+          <span class="field-note">用于区分配置用途，不会写入推送消息。</span>
+        </el-form-item>
+        <el-form-item label="通知设备">
+          <el-select v-model="deviceDraft.device" :teleported="false" :disabled="!!deviceDraft.id" placeholder="选择通知设备" @change="resetDeviceWebhook">
+            <el-option v-for="device in notificationChannels" :key="device.platform" :label="device.label" :value="device.platform" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="通知类型">
+          <el-select
+            v-model="deviceDraft.events"
+            :teleported="false"
+            :disabled="!deviceDraft.device"
+            multiple
+            collapse-tags
+            collapse-tags-tooltip
+            :max-collapse-tags="3"
+            placeholder="选择用例操作触发的通知"
+          >
+            <el-option v-for="(label, event) in eventLabels" :key="event" :label="label" :value="event" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="editedChannel?.settingKey" label="机器人 Webhook 地址">
+          <el-input
+            v-model="deviceDraft.webhook"
+            type="password"
+            show-password
+            :disabled="deviceDraft.clearWebhook"
+            :placeholder="currentDevice?.configured ? '留空保留已保存的地址' : editedChannel.placeholder"
+          />
+          <code class="webhook-example">{{ editedChannel.example }}</code>
+          <el-checkbox v-if="currentDevice?.configured" v-model="deviceDraft.clearWebhook">
+            清除已保存的 Webhook
+          </el-checkbox>
+        </el-form-item>
+        <p v-else-if="editedChannel" class="platform-description">
+          通过右上角通知铃铛发给项目负责人和成员。个人任务分配提醒照常发送。
+        </p>
+      </el-form>
       <template #footer>
-        <div class="drawer-footer">
-          <span>已选择 {{ selectedDraftCount }} 项</span>
-          <el-button @click="notificationDrawer = false">取消</el-button>
-          <el-button type="primary" :loading="savingPreferences" @click="saveNotificationTypes">保存设置</el-button>
-        </div>
+        <el-button :disabled="savingDevice" @click="deviceDialog = false">取消</el-button>
+        <el-button type="primary" :disabled="!canSaveDevice" :loading="savingDevice" @click="saveDevice">保存</el-button>
       </template>
-    </el-drawer>
+    </el-dialog>
+
   </div>
 </template>
 
 <script setup>
 import { computed, ref, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Setting } from '@element-plus/icons-vue'
+import { FolderOpened, Plus } from '@element-plus/icons-vue'
 import api from '@/api'
-import { getNotificationChannelState, notificationChannels } from '@/composables/notificationChannels'
+import { getNotificationChannel, notificationChannels } from '@/composables/notificationChannels'
+import TestCaseForm from '../testcases/TestCaseForm.vue'
 
-const loadingChannel = ref('')
-const eventTypes = [
-  { key: 'status', label: '执行状态', short: '状', description: '用例执行状态发生变更' },
-  { key: 'edit', label: '用例编辑', short: '编', description: '用例内容被修改' },
-  { key: 'import', label: '批量导入', short: '入', description: '按模块汇总导入数量' },
-  { key: 'delete', label: '用例删除', short: '删', description: '单条与批量删除' },
-  { key: 'assign', label: '用例分配', short: '分', description: '执行任务分配给成员' },
-  { key: 'comment', label: '成员备注', short: '注', description: '成员新增用例备注' },
-  { key: 'export', label: '用例导出', short: '出', description: '按模块汇总导出数量' },
-]
-const defaults = Object.fromEntries(eventTypes.map(event => [event.key, true]))
-const preferences = ref({ ...defaults })
-const draftPreferences = ref({ ...defaults })
-const notificationDrawer = ref(false)
-const savingPreferences = ref(false)
-const enabledCount = computed(() => eventTypes.filter(event => preferences.value[event.key]).length)
-const selectedDraftCount = computed(() => eventTypes.filter(event => draftPreferences.value[event.key]).length)
-const caseLink = '<a href="/testcases/8959">8959</a>'
+const eventLabels = {
+  status: '执行状态',
+  edit: '用例编辑',
+  import: '批量导入',
+  delete: '用例删除',
+  assign: '用例分配',
+  comment: '成员备注',
+  export: '用例导出',
+  create: '用例创建',
+}
+const exampleCaseId = 8959
+const caseLink = `<a href="/testcases/${exampleCaseId}">${exampleCaseId}</a>`
+const previewCaseId = ref(null)
+const previewCaseVisible = ref(false)
+const previewCaseMode = ref('view')
+
+function openPreviewCase(event) {
+  if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+  const link = event.target.closest('a')
+  if (link?.getAttribute('href') !== `/testcases/${exampleCaseId}`) return
+
+  event.preventDefault()
+  previewCaseId.value = exampleCaseId
+  previewCaseMode.value = 'view'
+  previewCaseVisible.value = true
+}
+
 const previewExamples = [
-  { id: 'status', key: 'status', label: '执行状态', html: `用户 <strong>[测试用户]</strong> 将 ID 为 [${caseLink}]、模块名称为 <strong>[平板授权认证]</strong> 的测试用例执行状态由 <strong>[PEND-待执行]</strong> 修改为 <strong>[PASS-通过]</strong>。` },
-  { id: 'edit', key: 'edit', label: '用例编辑', html: `用户 <strong>[测试用户]</strong> 编辑了 ID 为 [${caseLink}]、模块名称为 <strong>[平板授权认证]</strong> 的测试用例。` },
-  { id: 'import', key: 'import', label: '批量导入', html: '用户 <strong>[测试用户]</strong> 批量导入了模块名称为 <strong>[平板授权认证（共 2 条）、设备连接（共 1 条）]</strong> 的测试用例。' },
-  { id: 'bulk-delete', key: 'delete', label: '批量删除', html: '用户 <strong>[测试用户]</strong> 批量删除了模块名称为 <strong>[平板授权认证（共 2 条）、设备连接（共 1 条）]</strong> 的测试用例。' },
-  { id: 'single-delete', key: 'delete', label: '单条删除', html: `用户 <strong>[测试用户]</strong> 删除了 ID 为 [${caseLink}]、模块名称为 <strong>[平板授权认证]</strong> 的测试用例。` },
-  { id: 'assign', key: 'assign', label: '用例分配', html: '用户 <strong>[测试用户]</strong> 将本版本测试用例 <strong>[3 条]</strong> 分配给 <strong>[测试成员 A、测试成员 B]</strong>。' },
-  { id: 'comment', key: 'comment', label: '成员备注', html: `用户 <strong>[测试用户]</strong> 备注了 ID 为 [${caseLink}]、用例标题为 <strong>[未授权APP 升级]</strong> 的测试用例。备注内容：<strong>[这是通知样式测试，不会写入用例。]</strong>` },
-  { id: 'export', key: 'export', label: '用例导出', html: '用户 <strong>[测试用户]</strong> 批量导出了模块名称为 <strong>[平板授权认证（共 2 条）、设备连接（共 1 条）]</strong> 的测试用例。' },
+  { id: 'status', label: '执行状态', html: `用户 <strong>[测试用户]</strong> 将 ID 为 [${caseLink}]、模块名称为 <strong>[平板授权认证]</strong> 的测试用例执行状态由 <strong>[PEND-待执行]</strong> 修改为 <strong>[PASS-通过]</strong>。` },
+  { id: 'edit', label: '用例编辑', html: `用户 <strong>[测试用户]</strong> 编辑了 ID 为 [${caseLink}]、模块名称为 <strong>[平板授权认证]</strong> 的测试用例。` },
+  { id: 'import', label: '批量导入', html: '用户 <strong>[测试用户]</strong> 批量导入了模块名称为 <strong>[平板授权认证（共 2 条）、设备连接（共 1 条）]</strong> 的测试用例。' },
+  { id: 'bulk-delete', label: '批量删除', html: '用户 <strong>[测试用户]</strong> 批量删除了模块名称为 <strong>[平板授权认证（共 2 条）、设备连接（共 1 条）]</strong> 的测试用例。' },
+  { id: 'single-delete', label: '单条删除', html: `用户 <strong>[测试用户]</strong> 删除了 ID 为 [${caseLink}]、模块名称为 <strong>[平板授权认证]</strong> 的测试用例。` },
+  { id: 'assign', label: '用例分配', html: '用户 <strong>[测试用户]</strong> 将本版本测试用例 <strong>[3 条]</strong> 分配给 <strong>[测试成员 A、测试成员 B]</strong>。' },
+  { id: 'comment', label: '成员备注', html: `用户 <strong>[测试用户]</strong> 备注了 ID 为 [${caseLink}]、用例标题为 <strong>[未授权APP 升级]</strong> 的测试用例。备注内容：<strong>[这是通知样式测试，不会写入用例。]</strong>` },
+  { id: 'export', label: '用例导出', html: '用户 <strong>[测试用户]</strong> 批量导出了模块名称为 <strong>[平板授权认证（共 2 条）、设备连接（共 1 条）]</strong> 的测试用例。' },
 ]
-const form = ref({
-  wecom: '',
-  feishu: '',
-})
+const routes = ref(null)
+const loadingDevices = ref(false)
+const deviceLoadError = ref(false)
+const testingDevice = ref('')
+const togglingRoute = ref('')
+const deviceDialog = ref(false)
+const savingDevice = ref(false)
+const deviceDraft = ref({ id: '', device: '', events: [], name: '', webhook: '', clearWebhook: false })
+const deviceRows = computed(() => (routes.value || []).map(route => ({
+  ...getNotificationChannel(route.device),
+  ...route,
+})))
+const editedChannel = computed(() => getNotificationChannel(deviceDraft.value.device))
+const currentDevice = computed(() => routes.value?.find(route => route.id === deviceDraft.value.id))
+const canSaveDevice = computed(() => Boolean(deviceDraft.value.device && deviceDraft.value.name.trim())
+  && !togglingRoute.value && (Boolean(deviceDraft.value.id) || deviceDraft.value.events.length > 0))
 
-const fetchSettings = async () => {
+const fetchDevices = async () => {
+  loadingDevices.value = true
+  deviceLoadError.value = false
   try {
-    const res = await api.get('system/settings/')
-    // Handle pagination if present, or list
-    const settings = res.results || res
-    
-    if (Array.isArray(settings)) {
-      notificationChannels.forEach(channel => {
-        const setting = settings.find(item => item.key === channel.settingKey)
-        form.value[channel.platform] = setting?.value || ''
-      })
-    }
-  } catch (error) {
-    console.error('Failed to fetch settings:', error)
-    // api interceptor handles 401/errors usually, but we catch here too
-  }
-}
-
-const fetchNotificationTypes = async () => {
-  try {
-    const saved = await api.get('system/settings/notification-types/')
-    preferences.value = { ...defaults, ...saved }
-  } catch (error) {
-    console.error('Failed to load notification types:', error)
-    ElMessage.error('通知类型设置加载失败')
-  }
-}
-
-const openNotificationTypes = () => {
-  draftPreferences.value = { ...preferences.value }
-  notificationDrawer.value = true
-}
-
-const saveNotificationTypes = async () => {
-  savingPreferences.value = true
-  try {
-    const saved = await api.post('system/settings/notification-types/', draftPreferences.value)
-    preferences.value = { ...defaults, ...saved }
-    notificationDrawer.value = false
-    ElMessage.success('通知类型设置已保存')
-  } catch (error) {
-    console.error('Failed to save notification types:', error)
-    ElMessage.error('保存通知类型设置失败')
+    routes.value = await api.get('system/settings/notification-channels/')
+  } catch {
+    deviceLoadError.value = true
   } finally {
-    savingPreferences.value = false
+    loadingDevices.value = false
   }
 }
 
-const saveSettings = async channel => {
-  loadingChannel.value = channel.platform
+const openDeviceEditor = row => {
+  deviceDraft.value = {
+    id: row?.id || '',
+    device: row?.device || '',
+    events: row ? [...row.events] : [],
+    name: row?.name || '',
+    webhook: '',
+    clearWebhook: false,
+  }
+  deviceDialog.value = true
+}
+
+const resetDeviceWebhook = () => {
+  Object.assign(deviceDraft.value, { webhook: '', clearWebhook: false })
+}
+
+const toggleDevice = async (row, enabled) => {
+  if (!row.configured || togglingRoute.value || savingDevice.value) return
+  togglingRoute.value = row.id
   try {
-    await api.post('system/settings/update_setting/', {
-      key: channel.settingKey,
-      value: form.value[channel.platform],
-    })
-    ElMessage.success(`${channel.label}通知配置已保存`)
+    const state = await api.patch('system/settings/notification-channels/', { id: row.id, enabled })
+    routes.value = routes.value.map(route => route.id === state.id ? { ...route, enabled: state.enabled } : route)
   } catch (error) {
-    console.error('Failed to save settings:', error)
-    ElMessage.error('保存配置失败')
+    ElMessage.error(error.response?.data?.error || '更新通知渠道状态失败')
   } finally {
-    loadingChannel.value = ''
+    togglingRoute.value = ''
   }
 }
 
-const testWebhook = async channel => {
-  loadingChannel.value = channel.platform
+const saveDevice = async () => {
+  if (savingDevice.value || !canSaveDevice.value) return
+  const { id, device, events, name, webhook, clearWebhook } = deviceDraft.value
+  const payload = { device, events, name: name.trim() }
+  if (id) payload.id = id
+  if (editedChannel.value?.settingKey && (clearWebhook || webhook.trim())) {
+    payload.webhook_url = clearWebhook ? '' : webhook.trim()
+  }
+
+  savingDevice.value = true
   try {
-    await api.post('system/settings/test_webhook/', {
-      platform: channel.platform,
-      webhook_url: form.value[channel.platform],
-    })
-    ElMessage.success('测试消息发送成功，请在群内查看')
+    routes.value = await api.post('system/settings/notification-channels/', payload)
+    deviceDialog.value = false
+    ElMessage.success('通知设备已保存')
   } catch (error) {
-    console.error('Test failed:', error)
-    // Error message might be in error.response.data.error or just error.message depending on interceptor
-    // The interceptor returns Promise.reject(error), so error is the axios error object.
-    const errorMsg = error.response?.data?.error || '测试发送失败'
-    ElMessage.error(errorMsg)
+    ElMessage.error(error.response?.data?.error || '保存通知设备失败')
   } finally {
-    loadingChannel.value = ''
+    savingDevice.value = false
   }
 }
 
-onMounted(() => {
-  fetchSettings()
-  fetchNotificationTypes()
-})
+const testDevice = async row => {
+  if (testingDevice.value || !row.configured) return
+  testingDevice.value = row.id
+  try {
+    await api.post('system/settings/test_webhook/', { route_id: row.id })
+    if (row.device === 'platform') window.dispatchEvent(new Event('notification-updated'))
+    ElMessage.success(row.device === 'platform' ? '测试通知已发送到右上角铃铛' : '测试通知已发送，请在群内查看')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.error || '测试通知发送失败')
+  } finally {
+    testingDevice.value = ''
+  }
+}
+
+onMounted(fetchDevices)
 </script>
 
 <style scoped>
 .notification-settings {
-  max-width: 1120px;
-  margin: 0 auto;
-  padding: 24px 0 32px;
+  --settings-text: #1f3047;
+  --settings-muted: #5e6e83;
+  --settings-line: #e4eaf2;
+  --settings-tint: #f7f9fc;
+  container: notification-settings / inline-size;
+  padding-bottom: 24px;
 }
 
-.channel-identity,
-.channel-actions,
-.help-row {
-  display: flex;
-  align-items: center;
+.settings-panel {
+  min-width: 0;
+  border: 1px solid var(--settings-line);
+  border-radius: 8px;
+  background: #fff;
 }
 
-.page-header h1,
-.page-header p,
-.panel-header h2,
-.panel-header p,
-.channel-identity h3,
-.channel-identity p {
-  margin: 0;
-}
-
-.page-header {
+.panel-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 20px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--settings-line);
+  border-radius: 8px 8px 0 0;
+  background: var(--settings-tint);
 }
 
-.page-header h1 {
-  color: #1f2d3d;
-  font-size: 20px;
-  font-weight: 600;
-  line-height: 1.35;
+.panel-header h2 {
+  margin: 0;
+  color: var(--settings-text);
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.4;
 }
 
-.page-header p,
-.panel-header p,
-.channel-identity p,
-.help-row {
-  color: #667085;
-  font-size: 12px;
-}
-
-.page-header p,
 .panel-header p {
-  margin-top: 3px;
-}
-
-.channel-identity {
-  gap: 9px;
-}
-
-.channel-icon {
-  display: grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  background: #07c160;
-  color: #fff;
-  font-size: 18px;
-}
-
-.channel-row.feishu .channel-icon {
-  background: #3370ff;
-}
-
-.channel-identity h3 {
-  color: #1f2d3d;
-  font-size: 15px;
-  font-weight: 600;
+  margin: 3px 0 0;
+  color: var(--settings-muted);
+  font-size: 12px;
   line-height: 1.45;
 }
 
-.channel-identity p {
-  margin-top: 2px;
-  font-size: 12px;
-}
-
-.channel-panel {
-  overflow: hidden;
-  border: 1px solid #e6ebf1;
-  border-radius: 8px;
-  background: #fff;
-}
-
-.event-panel {
-  overflow: hidden;
-  margin-top: 18px;
-  border: 1px solid #e6ebf1;
-  border-radius: 8px;
-  background: #fff;
-}
-
-.event-header {
-  justify-content: space-between;
-}
-
-.event-count {
-  color: #667085;
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.event-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  padding: 18px 22px 22px;
-}
-
-.event-card {
+.device-name,
+.device-events {
   display: flex;
-  gap: 10px;
-  min-height: 94px;
-  padding: 14px 12px;
-  border: 1px solid #e7edf4;
-  border-radius: 6px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
 }
 
-.event-card.disabled,
-.preview-row.disabled {
-  opacity: 0.55;
+.device-events {
+  flex-wrap: wrap;
 }
 
-.event-icon {
+.device-table {
+  width: 100%;
+  --el-table-header-bg-color: #f8f8f9;
+  --el-table-header-text-color: #515a6e;
+}
+
+.device-name {
+  min-height: 40px;
+}
+
+.device-name .el-icon {
   display: grid;
-  flex: 0 0 32px;
   place-items: center;
+  flex: none;
   width: 32px;
   height: 32px;
-  border-radius: 6px;
-  background: #eef5ff;
-  color: #409eff;
-  font-size: 13px;
-  font-weight: 600;
+  border-radius: 7px;
+  background: #edf4fe;
+  color: #2864ab;
+  font-size: 18px;
 }
 
-.event-card strong,
-.preference-row strong {
-  color: #25364b;
-  font-size: 13px;
+.device-name .wecom {
+  background: #e7f8ee;
+  color: #087946;
 }
 
-.event-card p,
-.preference-row p {
-  margin: 4px 0 0;
-  color: #8492a6;
+.device-name strong {
+  color: var(--settings-text);
+}
+
+.muted {
+  margin: 0;
+  color: var(--settings-muted);
   font-size: 12px;
 }
 
-.event-state {
-  display: block;
-  margin-top: 8px;
-  color: #409eff;
-  font-size: 11px;
+.device-events {
+  gap: 5px;
+  padding-block: 3px;
 }
 
-.event-card.disabled .event-state {
-  color: #98a3b3;
+.device-events :deep(.el-tag) {
+  max-width: 100%;
+}
+
+.device-events :deep(.el-tag__content) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.field-note {
+  margin-top: 4px;
+  color: #53647a;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.webhook-example {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+  color: #53647a;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.preview-panel {
+  margin-top: 14px;
 }
 
 .preview-list {
-  padding: 4px 22px 12px;
+  padding: 12px 16px 4px;
+}
+
+.preview-scope {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  border-radius: 5px;
+  background: #f0f5fb;
+  color: #465c77;
+  font-size: 12px;
 }
 
 .preview-row {
   display: grid;
-  grid-template-columns: 90px minmax(0, 1fr);
-  gap: 12px;
+  grid-template-columns: 76px minmax(0, 1fr);
   align-items: start;
-  padding: 13px 0;
-  border-bottom: 1px solid #edf0f4;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--settings-line);
+}
+
+.preview-content {
+  color: #344054;
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.preview-content :deep(a) {
+  color: #205eaa;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .preview-row:last-child {
   border-bottom: 0;
 }
 
-.preview-content {
-  color: #344054;
+.platform-description {
+  margin: 0 0 12px;
+  color: #5e6e83;
   font-size: 13px;
-  line-height: 1.7;
-}
-
-.preview-content :deep(a) {
-  color: #409eff;
-  text-decoration: none;
-}
-
-.preview-content :deep(a:hover) {
-  text-decoration: underline;
-}
-
-.preview-scope,
-.preview-disabled {
-  color: #8a98aa;
-  font-size: 11px;
-}
-
-.drawer-description {
-  margin: 0 0 14px;
-  color: #667085;
-  font-size: 12px;
   line-height: 1.6;
 }
 
-.preference-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  min-height: 68px;
-  padding: 12px 0;
-  border-bottom: 1px solid #edf0f4;
-}
-
-.drawer-footer {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 9px;
-}
-
-.drawer-footer span {
-  margin-right: auto;
-  color: #667085;
-  font-size: 12px;
-}
-
-.panel-header {
-  display: flex;
-  align-items: center;
-  min-height: 66px;
-  padding: 14px 22px;
-  border-bottom: 1px solid #edf0f4;
-  background: #fcfdff;
-}
-
-.panel-header h2 {
-  color: #1f2d3d;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.45;
-}
-
-.channel-row {
-  display: grid;
-  grid-template-columns: 145px minmax(260px, 1fr) auto 178px;
-  align-items: center;
-  gap: 22px;
-  min-height: 146px;
-  padding: 20px 22px;
-}
-
-.channel-row + .channel-row {
-  border-top: 1px solid #edf0f4;
-}
-
-.channel-row:hover {
-  background: #fcfdff;
-}
-
-.channel-form,
-.webhook-field {
-  min-width: 0;
-  margin: 0;
-}
-
-.webhook-field :deep(.el-form-item__label) {
-  height: auto;
-  padding-bottom: 6px;
-  color: #475467;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.35;
-}
-
-.webhook-field :deep(.el-input__wrapper) {
-  min-height: 38px;
-  border-radius: 6px;
-  box-shadow: 0 0 0 1px #dbe3ec inset;
-}
-
-.webhook-field :deep(.el-input__wrapper.is-focus) {
-  box-shadow: 0 0 0 1px #409eff inset, 0 0 0 3px rgb(64 158 255 / 12%);
-}
-
-.help-row {
-  gap: 8px;
-  margin-top: 6px;
-  line-height: 1.4;
-}
-
-.webhook-example {
-  display: inline-block;
-  position: relative;
-  border: 0;
-}
-
-.webhook-example :deep(.el-collapse-item__header) {
-  height: 17px;
-  border: 0;
-  color: #409eff;
-  font-size: 12px;
-  font-weight: 400;
-}
-
-.webhook-example :deep(.el-collapse-item__wrap) {
-  position: absolute;
-  z-index: 2;
-  left: 0;
-  width: min(440px, calc(100vw - 80px));
-  margin-top: 7px;
-  border: 1px solid #e6ebf1;
-  border-radius: 6px;
-  background: #fff;
-  box-shadow: 0 8px 20px rgb(32 56 85 / 12%);
-}
-
-.webhook-example :deep(.el-collapse-item__content) {
-  padding: 8px;
-}
-
-.webhook-example code {
-  display: block;
-  overflow-wrap: anywhere;
-  padding: 7px 8px;
-  border-radius: 4px;
-  background: #f6f8fb;
-  color: #5e6f82;
-  font-size: 11px;
-  line-height: 1.45;
-}
-
-.webhook-example :deep(.el-collapse-item__arrow) {
-  margin-left: 3px;
-}
-
-.channel-actions {
-  justify-content: flex-end;
-  gap: 7px;
-}
-
-.channel-actions :deep(.el-button) {
-  min-width: 82px;
-  height: 36px;
-  margin-left: 0;
-  border-radius: 6px;
-}
-
-@media (max-width: 959px) {
-  .notification-settings {
-    max-width: 760px;
-  }
-
-  .channel-row {
-    grid-template-columns: 145px minmax(0, 1fr) auto;
-  }
-
-  .channel-actions {
-    grid-column: 2 / -1;
-  }
-
-  .event-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 767px) {
-  .notification-settings {
-    padding: 18px 0 24px;
-  }
-
-  .page-header {
-    align-items: flex-start;
-    flex-direction: column;
-    margin-bottom: 16px;
-  }
-
-  .event-grid {
-    grid-template-columns: 1fr;
-    padding: 14px 16px;
-  }
-
+@container notification-settings (max-width: 440px) {
+  .panel-header,
   .preview-list {
-    padding-right: 16px;
-    padding-left: 16px;
+    padding-inline: 12px;
   }
 
   .preview-row {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 6px;
   }
 
-  .panel-header,
-  .channel-row {
-    padding-right: 16px;
-    padding-left: 16px;
-  }
-
-  .channel-row {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 14px;
-    padding-top: 18px;
-    padding-bottom: 18px;
-  }
-
-  .channel-form,
-  .channel-actions {
-    grid-column: 1 / -1;
-  }
-
-  .channel-actions {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-  }
-
-  .channel-actions :deep(.el-button) {
-    width: 100%;
-    min-width: 0;
+  .preview-row > :deep(.el-tag) {
+    justify-self: start;
   }
 }
 </style>

@@ -8,6 +8,34 @@ from notifications.models import Notification
 
 User = get_user_model()
 
+
+class LibraryTotalsTest(TestCase):
+    def test_member_counts_only_accessible_live_cases(self):
+        owner = User.objects.create_user(username='library_owner', role='admin')
+        member = User.objects.create_user(username='library_member', role='member')
+        member.must_change_password = False
+        member.save(update_fields=['must_change_password'])
+        project = Project.objects.create(name='Shared project', owner=owner)
+        project.members.add(member)
+        other = Project.objects.create(name='Unshared project', owner=owner)
+        baseline = Version.objects.create(project=project, name='Baseline', category=Version.Category.TEST_LIBRARY)
+        execution = Version.objects.create(project=project, name='Execution', category=Version.Category.DEV_LIBRARY)
+        TestCaseModel.objects.bulk_create([
+            TestCaseModel(project=project, version=baseline, title='Baseline case'),
+            TestCaseModel(project=project, version=execution, title='Execution case'),
+            TestCaseModel(project=project, title='Unversioned case'),
+            TestCaseModel(project=project, version=execution, title='Deleted case', is_deleted=True),
+            TestCaseModel(project=other, title='Unshared case'),
+        ])
+
+        client = APIClient()
+        client.force_authenticate(user=member)
+        response = client.get('/api/testcases/library-totals/')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(response.data, {'total': 3, 'case_library': 1, 'dev_library': 1})
+
+
 class AssignNotificationTest(TestCase):
     def setUp(self):
         self.client = APIClient()

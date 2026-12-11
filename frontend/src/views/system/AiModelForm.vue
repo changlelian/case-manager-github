@@ -205,9 +205,7 @@ watch(() => route.params.id, loadModelConfig)
 
 <style scoped>
 .ai-model-form-page {
-  max-width: 760px;
-  margin: 0 auto;
-  padding: 24px 0 32px;
+  padding-bottom: 32px;
 }
 
 .page-header {
@@ -248,6 +246,9 @@ watch(() => route.params.id, loadModelConfig)
 .form-card {
   padding: 4px 8px;
 }
+.form-card :deep(.el-form) {
+  max-inline-size: 760px;
+}
 
 .field-help {
   display: flex;
@@ -270,10 +271,6 @@ watch(() => route.params.id, loadModelConfig)
 }
 
 @media (max-width: 767px) {
-  .ai-model-form-page {
-    padding-top: 18px;
-  }
-
   .page-header {
     flex-direction: column;
   }

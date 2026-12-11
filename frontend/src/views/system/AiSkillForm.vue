@@ -273,7 +273,7 @@ onMounted(loadSkill)
 </script>
 
 <style scoped>
-.ai-skill-form-page { max-width: 920px; margin: 0 auto; padding: 24px 0 32px; }
+.ai-skill-form-page { padding-bottom: 32px; }
 .page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
 .page-header h1, .page-header p { margin: 0; }
 .page-header h1 { color: #1f2d3d; font-size: 20px; font-weight: 600; }
@@ -281,6 +281,7 @@ onMounted(loadSkill)
 .page-header p { margin-top: 4px; }
 .error-alert { margin-bottom: 16px; }
 .form-card { padding: 4px 8px; }
+.form-card :deep(.el-form) { max-inline-size: 920px; }
 .form-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
 .field-help { margin-top: 6px; }
 .preview-panel { margin-top: 4px; border: 1px solid #dcdfe6; border-radius: 4px; overflow: hidden; }
@@ -291,5 +292,5 @@ onMounted(loadSkill)
 .markdown-preview :deep(table) { width: 100%; border-collapse: collapse; }
 .markdown-preview :deep(th), .markdown-preview :deep(td) { padding: 6px 8px; border: 1px solid #dcdfe6; }
 .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
-@media (max-width: 767px) { .ai-skill-form-page { padding-top: 18px; } .page-header { flex-direction: column; } .form-grid { grid-template-columns: 1fr; gap: 0; } }
+@media (max-width: 767px) { .page-header { flex-direction: column; } .form-grid { grid-template-columns: 1fr; gap: 0; } }
 </style>

@@ -14,7 +14,8 @@
       <span class="detail-navigation-position">{{ navigation.position }} / {{ navigation.total }}</span>
       <el-button :disabled="!navigation.hasNext || navigation.loading" @click="emit('navigate', 1)">下一条 →</el-button>
     </div>
-    <div ref="dialogContentRef" class="dialog-content" v-loading="loading">
+    <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" show-icon />
+    <div v-else ref="dialogContentRef" class="dialog-content" v-loading="loading">
       <el-form :model="form" ref="formRef" :rules="rules" label-width="100px" class="form-content" :disabled="isViewMode">
       <div class="form-section">
         <div class="section-title">基础信息</div>
@@ -157,7 +158,8 @@
 
         <el-form-item label="预期结果" prop="expected">
           <el-input 
-            v-model="form.expected" 
+            :model-value="isViewMode ? formatTestCaseText(form.expected) : form.expected"
+            @update:model-value="form.expected = $event"
             type="textarea" 
             :rows="3" 
             placeholder="执行步骤后应达到的结果"
@@ -218,45 +220,38 @@
 
       </el-form>
 
-      <div v-if="isExistingTestCase" class="ai-context-section">
-        <div>
-          <div class="section-title">AI 智能体焦点</div>
-          <p>开启后只传用例编号、AI 仍可做全局查询；不会读取用例正文，也不会修改或保存数据。</p>
-        </div>
-        <el-switch
-          v-model="aiFocusEnabled"
-          active-text="以当前用例为焦点"
-          aria-label="以当前用例为 AI 焦点（仅传用例编号）"
-          @change="handleAiFocusChange"
-        />
-      </div>
-
       <!-- 相关记录 -->
       <div v-if="isEdit || isViewMode" class="form-section related-records-section">
         <div class="section-title">相关记录</div>
-        <el-tabs type="border-card">
+        <el-tabs class="records-tabs">
           <el-tab-pane label="成员备注">
-            <div class="comments-section">
-              <div class="add-comment" v-if="canComment">
+            <section class="comments-section" aria-label="成员备注">
+              <form v-if="canComment" class="comment-composer" @submit.prevent="submitComment">
+                <h3>写备注</h3>
                 <el-input
                   v-model="newComment"
                   type="textarea"
-                  :rows="3"
-                  placeholder="发表您的备注..."
+                  :autosize="{ minRows: 2, maxRows: 6 }"
+                  aria-label="备注内容"
+                  placeholder="输入备注内容"
                 />
-                <div style="margin-top: 10px; text-align: right;">
-                  <el-button type="primary" @click="submitComment" :loading="commentLoading">发布备注</el-button>
+                <div class="comment-form-actions">
+                  <el-button type="primary" native-type="submit" :loading="commentLoading" :disabled="!newComment.trim()">发布备注</el-button>
                 </div>
-              </div>
+              </form>
 
-              <div v-if="comments.length === 0" class="no-comments">
-                暂无备注
+              <div class="records-list-header">
+                <h3>历史备注</h3>
+                <span v-if="comments.length" class="record-meta">{{ comments.length }} 条</span>
               </div>
-              <div v-else class="comment-list">
-                <div v-for="comment in comments" :key="comment.id" class="comment-item">
+              <ul v-if="comments.length" class="comment-list">
+                <li v-for="comment in commentsByNewest" :key="comment.id" class="comment-item">
                   <div class="comment-header">
-                    <span class="comment-author">{{ comment.author_name }}</span>
-                    <span class="comment-time">{{ new Date(comment.created_at).toLocaleString() }}</span>
+                    <span class="comment-author">
+                      <el-icon class="comment-avatar" aria-hidden="true"><User /></el-icon>
+                      {{ comment.author_name || '未知成员' }}
+                    </span>
+                    <time class="record-meta" :datetime="comment.created_at">{{ formatRecordTime(comment.created_at) }}</time>
                   </div>
                   <div class="comment-content">
                     <template v-if="editingCommentId === comment.id">
@@ -264,62 +259,69 @@
                         v-model="editingContent"
                         type="textarea"
                         :rows="2"
+                        aria-label="编辑备注内容"
                       />
-                      <div class="comment-edit-actions">
+                      <div class="comment-form-actions">
                         <el-button type="primary" size="small" @click="saveEditComment(comment.id)">保存</el-button>
                         <el-button size="small" @click="cancelEditComment">取消</el-button>
                       </div>
                     </template>
-                    <template v-else>
-                      <pre>{{ comment.content }}</pre>
-                    </template>
+                    <p v-else class="comment-text">{{ comment.content }}</p>
                   </div>
                   <div class="comment-actions" v-if="comment.can_edit && editingCommentId !== comment.id && !isViewMode">
-                     <el-button link type="primary" size="small" @click="startEditComment(comment)">编辑</el-button>
-                     <el-button link type="danger" size="small" @click="handleDeleteComment(comment.id)">删除</el-button>
+                    <el-button link type="primary" size="small" @click="startEditComment(comment)">编辑</el-button>
+                    <el-button link type="danger" size="small" @click="handleDeleteComment(comment.id)">删除</el-button>
                   </div>
-                </div>
-              </div>
-            </div>
+                </li>
+              </ul>
+              <p v-else class="records-empty">暂无备注</p>
+            </section>
           </el-tab-pane>
 
           <el-tab-pane label="变更记录">
             <div class="log-container">
-              <div class="log-summary">
+              <div v-if="logs.length" class="records-list-header record-meta">
                 <span>按时间倒序</span>
-                <span v-if="logsTotal">共 {{ logsTotal }} 条，已显示 {{ logs.length }} 条</span>
+                <span v-if="hasMoreLogs">已显示 {{ logs.length }} / {{ logsTotal }} 条</span>
+                <span v-else>共 {{ logsTotal }} 条</span>
               </div>
 
-              <el-timeline v-if="logs.length">
+              <el-timeline v-if="logs.length" class="log-timeline">
                 <el-timeline-item
-                  v-for="log in logs"
+                  v-for="log in displayedLogs"
                   :key="log.id"
-                  :timestamp="new Date(log.created_at).toLocaleString()"
-                  placement="top"
+                  hide-timestamp
                   :type="log.action === 'Create' ? 'success' : 'primary'"
                 >
-                  <div class="log-event">
+                  <article class="log-event">
                     <div class="log-event-header">
-                      <span class="log-operator">{{ log.operator_name || '系统' }}</span>
-                      <span class="log-action" :class="getLogActionClass(log.action)">
-                        {{ getLogActionLabel(log.action) }}
-                      </span>
+                      <div class="log-heading">
+                        <span class="log-operator">{{ log.operator_name || '系统' }}</span>
+                        <span class="log-action" :class="getLogActionClass(log.action)">{{ getLogActionLabel(log.action) }}</span>
+                      </div>
+                      <time class="record-meta" :datetime="log.created_at">{{ formatRecordTime(log.created_at) }}</time>
                     </div>
-                    <div v-if="getLogDetails(log.content).length" class="log-details">
-                      <div v-for="(detail, detailIndex) in getLogDetails(log.content)" :key="detailIndex" class="log-change-row">
+                    <div v-if="log.changes.length" class="log-details">
+                      <div v-for="(detail, detailIndex) in log.changes" :key="detailIndex" class="log-change-row">
                         <template v-if="detail.field">
                           <span class="log-field">{{ detail.field }}</span>
-                          <span class="log-before">{{ detail.before }}</span>
-                          <span class="log-arrow">→</span>
-                          <span class="log-after">{{ detail.after }}</span>
+                          <div class="log-value log-before">
+                            <span class="log-value-label">变更前</span>
+                            <span class="log-value-text">{{ detail.before }}</span>
+                          </div>
+                          <span class="log-arrow" aria-hidden="true">→</span>
+                          <div class="log-value log-after">
+                            <span class="log-value-label">变更后</span>
+                            <span class="log-value-text">{{ detail.after }}</span>
+                          </div>
                         </template>
                         <span v-else class="log-summary-text">{{ detail.summary }}</span>
                       </div>
                     </div>
-                  </div>
+                  </article>
                 </el-timeline-item>
               </el-timeline>
-              <el-empty v-else :image-size="48" description="暂无变更记录" />
+              <p v-else class="records-empty">{{ logsLoading ? '正在加载变更记录…' : '暂无变更记录' }}</p>
               <div v-if="hasMoreLogs" class="log-load-more">
                 <el-button link type="primary" :loading="logsLoading" @click="loadMoreLogs">加载更多记录</el-button>
               </div>
@@ -331,7 +333,8 @@
 
     <template #footer>
       <div class="dialog-footer">
-        <template v-if="!isViewMode">
+        <el-button v-if="loadError" @click="handleCancel" size="large">关闭</el-button>
+        <template v-else-if="!isViewMode">
           <el-button type="primary" @click="save" :loading="loading" size="large">保存用例</el-button>
           <el-button @click="handleCancel" size="large">取消</el-button>
         </template>
@@ -345,16 +348,15 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onUnmounted, watch } from 'vue'
+import { formatTestCaseText } from '@/composables/formatTestCaseText'
+import { ref, reactive, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getTestCase, createTestCase, updateTestCase, uploadAttachment, deleteAttachment, getTestCaseLogs, getTestCaseComments, createTestCaseComment, updateTestCaseComment, deleteTestCaseComment, getModules } from '../../api/testcases'
 import { getProjects } from '../../api/projects'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Upload, Document, Download, Delete } from '@element-plus/icons-vue'
-import { normalizeAiAssistantId } from '@/composables/aiAssistantIdentifiers'
+import { Upload, Document, Download, Delete, User } from '@element-plus/icons-vue'
 import { caseTypeOptions, defaultCaseType } from '@/composables/testCaseTypes'
 import { getCaseTypes } from '@/api/caseTypes'
-import { useAiAssistantFocus } from '@/composables/useAiAssistantFocus'
 
 const props = defineProps({
   visible: {
@@ -413,12 +415,11 @@ const dialogTitle = computed(() => {
 const isViewMode = computed(() => props.mode === 'view')
 const isEdit = computed(() => props.mode === 'edit' && props.testCaseId)
 const isExistingTestCase = computed(() => Boolean(props.testCaseId) && (isEdit.value || isViewMode.value))
-const { activeFocus, setTestCaseFocus, clearFocus } = useAiAssistantFocus()
-const aiFocusEnabled = ref(false)
 
 const formRef = ref(null)
 const dialogContentRef = ref(null)
 const loading = ref(false)
+const loadError = ref('')
 const moduleOptions = ref([])
 const projects = ref([])
 const caseTypes = ref([])
@@ -431,12 +432,16 @@ const logsTotal = ref(0)
 const logsLoading = ref(false)
 const logsPageSize = 20
 const comments = ref([])
+const commentsByNewest = computed(() => [...comments.value].sort((left, right) => (
+  Date.parse(right.created_at) - Date.parse(left.created_at) || right.id - left.id
+)))
 const commentLoading = ref(false)
 const newComment = ref('')
 const editingCommentId = ref(null)
 const editingContent = ref('')
 const commentDrafts = new Map()
 let loadRequestId = 0
+let commentsRequestId = 0
 
 const canComment = computed(() => Boolean(isExistingTestCase.value))
 const hasMoreLogs = computed(() => logs.value.length < logsTotal.value)
@@ -473,6 +478,16 @@ const displayLogValue = (value) => {
 
 const getLogActionLabel = (action) => logActionLabels[action] || action || '更新用例'
 const getLogActionClass = (action) => `log-action--${String(action || '').toLowerCase()}`
+const recordTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+})
+
+const formatRecordTime = (value) => {
+  if (!value) return '—'
+  const time = new Date(value)
+  return Number.isNaN(time.getTime()) ? '—' : recordTimeFormatter.format(time)
+}
 
 const getLogDetails = (content) => {
   if (typeof content !== 'string' || !content.trim()) return []
@@ -514,6 +529,11 @@ const getLogDetails = (content) => {
     return { summary: text }
   }).filter(Boolean)
 }
+
+const displayedLogs = computed(() => logs.value.map(log => ({
+  ...log,
+  changes: getLogDetails(log.content),
+})))
 
 const form = reactive({
   project: null,
@@ -572,30 +592,6 @@ const handleProjectChange = () => {
   loadCaseTypes(form.project)
 }
 
-const activeFocusMatchesCurrentTestCase = () => {
-  const currentTestCaseId = normalizeAiAssistantId(props.testCaseId)
-  const focusedTestCaseId = activeFocus.value?.kind === 'test_case'
-    ? normalizeAiAssistantId(activeFocus.value?.id)
-    : null
-
-  return Boolean(isExistingTestCase.value && currentTestCaseId && focusedTestCaseId === currentTestCaseId)
-}
-
-const handleAiFocusChange = (enabled) => {
-  if (enabled && isExistingTestCase.value) {
-    setTestCaseFocus(props.testCaseId)
-    aiFocusEnabled.value = activeFocusMatchesCurrentTestCase()
-    return
-  }
-
-  clearFocus()
-}
-
-const clearAiFocus = () => {
-  aiFocusEnabled.value = false
-  clearFocus()
-}
-
 const fetchLogs = async ({ append = false } = {}) => {
   if (!props.testCaseId) return
   if (append && !hasMoreLogs.value) return
@@ -623,9 +619,10 @@ const fetchComments = async () => {
   if (!props.testCaseId) return
   const caseId = props.testCaseId
   const requestId = loadRequestId
+  const commentsRequest = ++commentsRequestId
   try {
     const res = await getTestCaseComments(caseId)
-    if (requestId !== loadRequestId || String(caseId) !== String(props.testCaseId)) return
+    if (requestId !== loadRequestId || commentsRequest !== commentsRequestId) return
     comments.value = res
   } catch (error) {
     console.error('Failed to fetch comments', error)
@@ -633,19 +630,21 @@ const fetchComments = async () => {
 }
 
 const submitComment = async () => {
-  if (!newComment.value.trim()) return
+  if (commentLoading.value || !newComment.value.trim()) return
   const caseId = props.testCaseId
+  const requestId = loadRequestId
   const content = newComment.value
   commentLoading.value = true
   try {
-    await createTestCaseComment({
+    const comment = await createTestCaseComment({
       test_case: caseId,
       content
     })
     ElMessage.success('备注发布成功')
-    commentDrafts.delete(String(caseId))
-    if (String(caseId) === String(props.testCaseId)) {
-      newComment.value = ''
+    if (commentDrafts.get(String(caseId)) === content) commentDrafts.delete(String(caseId))
+    if (requestId === loadRequestId) {
+      if (!comments.value.some(note => note.id === comment.id)) comments.value = [...comments.value, comment]
+      if (newComment.value === content) newComment.value = ''
       fetchComments()
     }
   } catch (error) {
@@ -738,6 +737,7 @@ const loadData = async () => {
   const requestId = ++loadRequestId
   const caseId = props.testCaseId
   loading.value = true
+  loadError.value = ''
   try {
     const projRes = await getProjects({ page_size: 100 })
     if (requestId !== loadRequestId) return
@@ -787,7 +787,9 @@ const loadData = async () => {
   } catch (error) {
     if (requestId === loadRequestId) {
       console.error(error)
-      ElMessage.error('加载数据失败')
+      loadError.value = [403, 404].includes(error.response?.status)
+        ? '该用例已删除、不存在或你没有查看权限。'
+        : '用例数据加载失败，请稍后重试。'
     }
   } finally {
     if (requestId === loadRequestId) loading.value = false
@@ -883,12 +885,10 @@ const switchToEditMode = () => {
 }
 
 const handleCancel = () => {
-  clearAiFocus()
   dialogVisible.value = false
 }
 
 const handleClose = () => {
-  clearAiFocus()
   commentDrafts.clear()
   resetForm()
   if (formRef.value) {
@@ -907,26 +907,8 @@ watch([() => props.visible, () => props.testCaseId], ([visible, caseId], [wasVis
   } else {
     loadRequestId += 1
     commentDrafts.clear()
-    clearAiFocus()
   }
 }, { immediate: true })
-
-watch(activeFocus, () => {
-  if (!activeFocusMatchesCurrentTestCase()) {
-    aiFocusEnabled.value = false
-  }
-}, { flush: 'sync' })
-
-watch([() => props.testCaseId, () => props.mode], () => {
-  if (aiFocusEnabled.value && isExistingTestCase.value) {
-    setTestCaseFocus(props.testCaseId)
-    aiFocusEnabled.value = activeFocusMatchesCurrentTestCase()
-  } else if (!isExistingTestCase.value) {
-    clearAiFocus()
-  }
-}, { flush: 'sync' })
-
-onUnmounted(clearFocus)
 </script>
 
 <style scoped>
@@ -961,26 +943,6 @@ onUnmounted(clearFocus)
   border: 1px solid #ebeef5;
   margin-bottom: 20px;
 }
-.ai-context-section {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px;
-  margin-bottom: 20px;
-  padding: 16px 24px;
-  border: 1px solid #d9ecff;
-  border-radius: 8px;
-  background: #ecf5ff;
-}
-.ai-context-section .section-title {
-  margin-bottom: 8px;
-}
-.ai-context-section p {
-  margin: 0;
-  color: #606266;
-  font-size: 13px;
-  line-height: 1.6;
-}
 .section-title {
   font-size: 15px;
   font-weight: 600;
@@ -1001,33 +963,126 @@ onUnmounted(clearFocus)
 .upload-container {
   margin-bottom: 15px;
 }
+.related-records-section {
+  container: case-records / inline-size;
+}
+.related-records-section > .section-title {
+  margin-bottom: 10px;
+}
+.records-tabs :deep(.el-tabs__header) {
+  margin-bottom: 16px;
+}
+.records-list-header,
+.comment-header,
+.log-event-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.records-list-header {
+  margin-bottom: 10px;
+}
+.record-meta {
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.comment-composer {
+  margin-bottom: 20px;
+  padding: 12px 14px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  background: var(--el-fill-color-light);
+}
+.comment-composer h3,
+.records-list-header h3 {
+  margin: 0;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+}
+.comment-composer h3 {
+  margin-bottom: 8px;
+}
+.comment-form-actions,
+.comment-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+.comment-list,
+.log-timeline {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.comment-list {
+  display: grid;
+  gap: 8px;
+}
+.comment-item,
+.log-event {
+  padding: 12px 14px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  background: var(--el-bg-color);
+}
+.comment-author {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  color: var(--el-text-color-primary);
+  font-weight: 600;
+}
+.comment-avatar {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary-dark-2);
+}
+.comment-content {
+  margin: 6px 0 0 36px;
+}
+.comment-text,
+.log-value-text,
+.log-summary-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+.comment-text {
+  margin: 0;
+  color: var(--el-text-color-regular);
+}
+.records-empty {
+  margin: 0;
+  padding: 24px 12px;
+  border: 1px dashed var(--el-border-color);
+  border-radius: 8px;
+  color: var(--el-text-color-secondary);
+  text-align: center;
+}
 .log-container {
   padding: 0;
 }
-.log-summary {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-  color: #909399;
-  font-size: 12px;
+.log-timeline :deep(.el-timeline-item__node),
+.log-timeline :deep(.el-timeline-item__tail) {
+  top: 15px;
 }
-.log-event {
-  padding: 10px 12px;
-  border: 1px solid #ebeef5;
-  border-radius: 8px;
-  background: #fff;
-  box-shadow: 0 3px 10px rgba(31, 35, 41, 0.05);
-}
-.log-event-header {
+.log-heading {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  line-height: 20px;
 }
 .log-operator {
-  color: #303133;
+  overflow-wrap: anywhere;
+  color: var(--el-text-color-primary);
   font-weight: 600;
 }
 .log-action {
@@ -1049,102 +1104,64 @@ onUnmounted(clearFocus)
 }
 .log-details {
   display: grid;
-  gap: 5px;
-  margin-top: 8px;
+  gap: 8px;
+  margin-top: 10px;
 }
 .log-change-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  min-height: 26px;
-  padding: 4px 8px;
-  border-radius: 5px;
-  color: #606266;
-  background: #f7f9fc;
-  font-size: 12px;
-  line-height: 18px;
+  display: grid;
+  grid-template-columns: minmax(4.5em, 8em) minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: stretch;
+  gap: 8px;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
 }
 .log-field {
-  min-width: 72px;
+  align-self: center;
+  overflow-wrap: anywhere;
   color: #475467;
   font-weight: 600;
 }
-.log-before {
-  max-width: 36ch;
-  overflow: hidden;
-  color: #98a2b3;
-  text-decoration: line-through;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.log-value {
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  min-width: 0;
+  padding: 6px 9px;
+  border-radius: 5px;
+  background: var(--el-fill-color-light);
+}
+.log-value-label {
+  color: var(--el-text-color-regular);
+  font-size: 12px;
 }
 .log-arrow {
-  color: #b2b9c5;
+  align-self: center;
+  color: var(--el-text-color-secondary);
 }
 .log-after {
-  max-width: 36ch;
-  overflow: hidden;
-  color: #337ecc;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-text-color-primary);
+}
+.log-after .log-value-label {
+  color: var(--el-color-primary-dark-2);
 }
 .log-summary-text {
-  color: #667085;
+  grid-column: 1 / -1;
 }
 .log-load-more {
   padding: 4px 0 0;
   text-align: center;
 }
-.comments-section {
-  padding: 10px 0;
-}
-.comment-item {
-  border-bottom: 1px solid #ebeef5;
-  padding: 15px 0;
-}
-.comment-item:last-child {
-  border-bottom: none;
-}
-.comment-header {
-  display: flex;
-  justify-content: space-between;
-  margin-bottom: 8px;
-  font-size: 13px;
-}
-.comment-author {
-  font-weight: bold;
-  color: #303133;
-}
-.comment-time {
-  color: #909399;
-}
-.comment-content {
-  color: #606266;
-  line-height: 1.6;
-  white-space: pre-wrap;
-}
-.comment-content pre {
-  margin: 0;
-  font-family: inherit;
-  white-space: pre-wrap;
-}
-.comment-actions {
-  margin-top: 8px;
-  text-align: right;
-}
-.add-comment {
-  margin-top: 20px;
-  border-top: 1px solid #ebeef5;
-  padding-top: 20px;
-}
-.no-comments {
-  text-align: center;
-  color: #909399;
-  padding: 20px;
-}
-.comment-edit-actions {
-  margin-top: 10px;
-  text-align: right;
+@container case-records (max-width: 520px) {
+  .comment-content {
+    margin-inline-start: 0;
+  }
+  .log-change-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+  }
+  .log-arrow {
+    display: none;
+  }
 }
 </style>

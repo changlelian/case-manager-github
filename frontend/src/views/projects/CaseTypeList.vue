@@ -3,22 +3,22 @@
     <el-card shadow="never">
       <template #header>
         <div class="page-header">
-          <div>
-            <h3>用例类型管理</h3>
-            <p>每个项目独立维护自己的用例类型。</p>
+          <h3>用例类型管理</h3>
+          <div class="project-filter">
+            <span>所属项目</span>
+            <el-select v-model="projectId" placeholder="请选择项目" filterable :disabled="dialogVisible" @change="loadTypes">
+              <el-option label="全部项目" :value="ALL_PROJECTS" />
+              <el-option v-for="project in projects" :key="project.id" :label="project.name" :value="project.id" />
+            </el-select>
           </div>
-          <el-button type="primary" :disabled="!projectId" @click="openCreate">新增类型</el-button>
+          <el-button class="create-type" type="primary" :disabled="!projects.length" @click="openCreate">新增类型</el-button>
         </div>
       </template>
 
-      <div class="project-filter">
-        <span>所属项目</span>
-        <el-select v-model="projectId" placeholder="请选择项目" filterable :disabled="dialogVisible" style="width: 280px" @change="loadTypes">
-          <el-option v-for="project in projects" :key="project.id" :label="project.name" :value="project.id" />
-        </el-select>
-      </div>
-
       <el-table v-loading="loading" :data="types" border stripe style="width: 100%">
+        <el-table-column label="项目名称" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">{{ projectNames.get(row.project) || '—' }}</template>
+        </el-table-column>
         <el-table-column prop="name" label="类型名称" min-width="150" />
         <el-table-column prop="code" label="类型代码" min-width="150" />
         <el-table-column prop="description" label="说明" min-width="200" show-overflow-tooltip>
@@ -49,6 +49,11 @@
 
     <el-dialog v-model="dialogVisible" :title="editingId ? '编辑用例类型' : '新增用例类型'" width="500px" :close-on-click-modal="false">
       <el-form ref="formRef" :model="form" :rules="rules" label-width="90px">
+        <el-form-item label="所属项目" prop="project">
+          <el-select v-model="form.project" placeholder="请选择所属项目" filterable :disabled="Boolean(editingId)" @change="resetCreateOrder">
+            <el-option v-for="project in projects" :key="project.id" :label="project.name" :value="project.id" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="类型名称" prop="name"><el-input v-model="form.name" maxlength="30" show-word-limit /></el-form-item>
         <el-form-item label="类型代码" prop="code">
           <el-input v-model="form.code" maxlength="20" :disabled="Boolean(editingId)" placeholder="小写字母开头，可用数字和下划线" />
@@ -65,24 +70,27 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getProjects } from '@/api/projects'
 import { getCaseTypes, createCaseType, updateCaseType, setDefaultCaseType, deleteCaseType } from '@/api/caseTypes'
 
+const ALL_PROJECTS = 'all'
 const route = useRoute()
 const projects = ref([])
 const projectId = ref(null)
+const projectNames = computed(() => new Map(projects.value.map(({ id, name }) => [id, name])))
 const types = ref([])
 const loading = ref(false)
 const saving = ref(false)
 const dialogVisible = ref(false)
 const editingId = ref(null)
 const formRef = ref(null)
-const form = reactive({ name: '', code: '', description: '', sort_order: 0 })
+const form = reactive({ project: null, name: '', code: '', description: '', sort_order: 0 })
 let typeRequestId = 0
 const rules = {
+  project: [{ required: true, message: '请选择所属项目', trigger: 'change' }],
   name: [{ required: true, whitespace: true, message: '请输入类型名称', trigger: 'blur' }],
   code: [
     { required: true, message: '请输入类型代码', trigger: 'blur' },
@@ -138,13 +146,25 @@ onMounted(async () => {
 
 const openCreate = () => {
   editingId.value = null
-  Object.assign(form, { name: '', code: '', description: '', sort_order: types.value.length * 10 })
+  const project = projectId.value === ALL_PROJECTS ? null : projectId.value
+  Object.assign(form, { project, name: '', code: '', description: '' })
+  resetCreateOrder(form.project)
   dialogVisible.value = true
+}
+
+const resetCreateOrder = (project) => {
+  form.sort_order = types.value.filter(row => row.project === project).length * 10
 }
 
 const openEdit = (row) => {
   editingId.value = row.id
-  Object.assign(form, { name: row.name, code: row.code, description: row.description, sort_order: row.sort_order })
+  Object.assign(form, {
+    project: row.project,
+    name: row.name,
+    code: row.code,
+    description: row.description,
+    sort_order: row.sort_order,
+  })
   dialogVisible.value = true
 }
 
@@ -155,7 +175,9 @@ const saveType = async () => {
     if (editingId.value) {
       await updateCaseType(editingId.value, { name: form.name, description: form.description, sort_order: form.sort_order })
     } else {
-      await createCaseType({ project: projectId.value, ...form })
+      const payload = { ...form }
+      await createCaseType(payload)
+      if (projectId.value !== ALL_PROJECTS) projectId.value = payload.project
     }
     dialogVisible.value = false
     ElMessage.success('保存成功')
@@ -196,9 +218,11 @@ const removeType = async (row) => {
 </script>
 
 <style scoped>
-.case-type-page { padding: 20px; }
-.page-header { display: flex; align-items: center; justify-content: space-between; }
-.page-header h3 { margin: 0 0 4px; font-size: 18px; }
-.page-header p { margin: 0; color: #909399; font-size: 13px; }
-.project-filter { display: flex; align-items: center; gap: 14px; margin-bottom: 20px; }
+.case-type-page { padding-bottom: 20px; }
+.page-header { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; }
+.page-header h3 { margin: 0; font-size: 18px; }
+.project-filter { display: flex; align-items: center; gap: 14px; max-width: 100%; }
+.project-filter span { white-space: nowrap; }
+.project-filter :deep(.el-select) { width: 280px; min-width: 0; }
+.create-type { margin-inline-start: auto; }
 </style>

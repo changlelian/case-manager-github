@@ -76,11 +76,18 @@ class VersionSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'created_at', 'updated_at']
 
 
+class ProjectVersionSerializer(VersionSerializer):
+    case_count = serializers.IntegerField(read_only=True)
+
+    class Meta(VersionSerializer.Meta):
+        fields = [*VersionSerializer.Meta.fields, 'case_count']
+
+
 class ProjectSerializer(serializers.ModelSerializer):
     owner_username = serializers.CharField(source='owner.username', read_only=True)
     department_name = serializers.CharField(source='department.name', read_only=True)
     members_info = serializers.SerializerMethodField()
-    versions = VersionSerializer(many=True, read_only=True)
+    versions = ProjectVersionSerializer(many=True, read_only=True)
 
     class Meta:
         model = Project

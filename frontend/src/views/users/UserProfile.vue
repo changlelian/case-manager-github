@@ -109,9 +109,10 @@ const handleChangePassword = async () => {
 
 <style scoped>
 .user-profile {
-  padding: 20px;
-  max-width: 800px;
-  margin: 0 auto;
+  padding-bottom: 20px;
+}
+.box-card :deep(.el-form) {
+  max-inline-size: 760px;
 }
 .card-header {
   display: flex;

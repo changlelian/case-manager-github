@@ -127,6 +127,17 @@ class ProjectCaseTypeTests(TestCase):
             'project': self.project.id, 'name': '自定义', 'code': 'custom',
         }, format='json').status_code, 403)
 
+    def test_list_all_projects_respects_project_access(self):
+        for user, projects in ((self.admin, [self.project, self.other]), (self.member, [self.project])):
+            with self.subTest(user=user.username):
+                self.client.force_authenticate(user=user)
+                response = self.client.get('/api/case-types/', {'project': 'all'})
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertCountEqual(
+                    [row['id'] for row in response.data],
+                    ProjectCaseType.objects.filter(project__in=projects).values_list('id', flat=True),
+                )
+
     def test_case_validation_preserves_disabled_historical_type(self):
         smoke = ProjectCaseType.objects.create(project=self.project, name='冒烟测试', code='smoke')
         created = self.client.post('/api/testcases/', {'project': self.project.id, 'title': '默认用例'}, format='json')

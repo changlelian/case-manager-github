@@ -35,45 +35,12 @@ test('quick question handler only fills draft and focuses input while idle', () 
   assert.doesNotMatch(handler, /sendMessage\(\)/)
 })
 
-test('labels the global assistant composer and exposes focus scope in the switch label', () => {
-  const widgetSource = readFileSync(widgetPath, 'utf8')
-  const formSource = readFileSync(formPath, 'utf8')
-
-  assert.match(widgetSource, /<el-input[\s\S]*?aria-label="向 AI 智能体提问"/)
-  assert.match(formSource, /<p>开启后只传用例编号、AI 仍可做全局查询/)
-  assert.match(formSource, /<el-switch[\s\S]*?aria-label="以当前用例为 AI 焦点（仅传用例编号）"/)
-  assert.doesNotMatch(formSource, /aria-describedby/)
+test('labels the global assistant composer', () => {
+  const source = readFileSync(widgetPath, 'utf8')
+  assert.match(source, /<el-input[\s\S]*?aria-label="向 AI 智能体提问"/)
 })
 
-test('test case form provides an optional identifier-only assistant focus and clears it through its lifecycle', () => {
+test('test case detail and edit dialogs have no assistant focus setting', () => {
   const source = readFileSync(formPath, 'utf8')
-
-  assert.match(source, /useAiAssistantFocus/)
-  assert.match(source, /normalizeAiAssistantId/)
-  assert.match(source, /v-if="isExistingTestCase"/)
-  assert.match(source, /AI 智能体焦点/)
-  assert.match(source, /以当前用例为焦点/)
-  assert.match(source, /只传用例编号、AI 仍可做全局查询/)
-  assert.match(source, /@change="handleAiFocusChange"/)
-  assert.match(source, /setTestCaseFocus\(props\.testCaseId\)/)
-  assert.match(source, /clearFocus\(\)/)
-  assert.match(source, /const handleCancel[\s\S]*?clearAiFocus\(\)/)
-  assert.match(source, /const handleClose[\s\S]*?clearAiFocus\(\)/)
-  assert.match(source, /watch\(\[\(\) => props\.visible, \(\) => props\.testCaseId\][\s\S]*?clearAiFocus\(\)/)
-  assert.match(source, /watch\(\[\(\) => props\.testCaseId, \(\) => props\.mode\][\s\S]*?clearAiFocus\(\)/)
-  assert.match(source, /onUnmounted\(clearFocus\)/)
-  assert.doesNotMatch(source, /useAiTestCaseContext|setActiveTestCase|clearActiveTestCase|aiContextEnabled/)
-})
-
-test('synchronously turns off the local focus switch when its shared focus is cleared or no longer matches', () => {
-  const source = readFileSync(formPath, 'utf8')
-
-  assert.match(source, /const \{ activeFocus, setTestCaseFocus, clearFocus \} = useAiAssistantFocus\(\)/)
-  assert.match(source, /const activeFocusMatchesCurrentTestCase = \(\) =>/)
-  assert.match(source, /normalizeAiAssistantId\(props\.testCaseId\)/)
-  assert.match(source, /normalizeAiAssistantId\(activeFocus\.value\?\.id\)/)
-  assert.match(source, /aiFocusEnabled\.value = activeFocusMatchesCurrentTestCase\(\)/)
-  assert.match(source, /watch\(activeFocus,[\s\S]*?\{ flush: 'sync' \}\)/)
-  assert.match(source, /watch\(\[\(\) => props\.testCaseId, \(\) => props\.mode\],[\s\S]*?\{ flush: 'sync' \}\)/)
-  assert.doesNotMatch(source, /Number\(props\.testCaseId\)|Number\(activeFocus\.value\?\.id\)/)
+  assert.equal(/AI 智能体焦点|以当前用例为焦点|useAiAssistantFocus/.test(source), false)
 })

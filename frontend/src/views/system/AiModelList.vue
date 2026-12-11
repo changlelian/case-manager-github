@@ -1,16 +1,5 @@
 <template>
   <div class="ai-model-list">
-    <header class="page-header">
-      <div>
-        <h1>AI 模型管理</h1>
-        <p>仅展示已添加的模型配置。当前模型将用于用例 AI 问答。</p>
-      </div>
-      <div class="header-actions">
-        <el-button :icon="Refresh" :loading="loading" @click="fetchModelConfigs">刷新</el-button>
-        <el-button type="primary" :icon="Plus" @click="goToCreate">添加模型</el-button>
-      </div>
-    </header>
-
     <el-alert
       v-if="errorMessage"
       class="error-alert"
@@ -21,6 +10,16 @@
     />
 
     <el-card shadow="never" class="model-card">
+      <template #header>
+        <div class="list-header">
+          <h1>AI模型管理</h1>
+          <div class="list-actions">
+            <el-button :icon="Refresh" :loading="loading" @click="fetchModelConfigs">刷新</el-button>
+            <el-button type="primary" :icon="Plus" @click="goToCreate">添加模型</el-button>
+          </div>
+        </div>
+      </template>
+
       <el-table
         v-loading="loading"
         :data="modelConfigs"
@@ -180,43 +179,32 @@ onMounted(fetchModelConfigs)
 
 <style scoped>
 .ai-model-list {
-  max-width: 1320px;
-  margin: 0 auto;
-  padding: 24px 0 32px;
+  padding-bottom: 32px;
 }
 
-.page-header,
-.header-actions {
+.list-header {
   display: flex;
   align-items: center;
-}
-
-.page-header {
   justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 20px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
 }
 
-.page-header h1,
-.page-header p {
+.list-header h1 {
   margin: 0;
-}
-
-.page-header h1 {
-  color: #1f2d3d;
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 600;
 }
 
-.page-header p {
-  margin-top: 4px;
-  color: #667085;
-  font-size: 13px;
+.list-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
-.header-actions {
-  flex: 0 0 auto;
-  gap: 8px;
+.list-actions :deep(.el-button + .el-button) {
+  margin-inline-start: 0;
 }
 
 .error-alert {
@@ -229,22 +217,15 @@ onMounted(fetchModelConfigs)
 
 .pagination-container {
   display: flex;
-  justify-content: flex-end;
   margin-top: 20px;
+  overflow-x: auto;
+}
+
+.pagination-container :deep(.el-pagination) {
+  margin-inline-start: auto;
 }
 
 .muted {
   color: #98a2b3;
-}
-
-@media (max-width: 767px) {
-  .ai-model-list {
-    padding-top: 18px;
-  }
-
-  .page-header {
-    align-items: flex-start;
-    flex-direction: column;
-  }
 }
 </style>

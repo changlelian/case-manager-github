@@ -1,11 +1,14 @@
 <template>
-  <TestCaseForm
-    v-model:visible="visible"
-    :mode="mode"
-    :test-case-id="testCaseId"
-    @close="handleClose"
-    @update:mode="mode = $event"
-  />
+  <div>
+    <TestCaseForm
+      v-model:visible="visible"
+      :mode="mode"
+      :test-case-id="testCaseId"
+      append-to-body
+      @close="handleClose"
+      @update:mode="mode = $event"
+    />
+  </div>
 </template>
 
 <script setup>

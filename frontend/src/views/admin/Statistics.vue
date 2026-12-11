@@ -326,7 +326,7 @@ onMounted(() => {
 
 <style scoped>
 .statistics-container {
-  padding: 24px;
+  padding-bottom: 24px;
   background-color: #f0f2f5;
   min-height: calc(100vh - 84px);
 }

@@ -5,8 +5,11 @@ import test from 'node:test'
 
 const dashboardPath = fileURLToPath(new URL('../src/views/Dashboard.vue', import.meta.url))
 
-test('shows the newest v3.2.0 notes and retains prior notes', () => {
+test('shows the current package release and retains prior notes', () => {
   const dashboardSource = readFileSync(dashboardPath, 'utf8')
+  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  const latestVersion = dashboardSource.match(/const releaseNotes = \[\s*\{\s*date: '[^']+',\s*version: 'v([^']+)'/)?.[1]
+  assert.equal(latestVersion, version)
   assert.match(dashboardSource, /date: '2026-11-18',\s*version: 'v3\.2\.0'/)
   assert.match(dashboardSource, /MCP 与外部用例查询/)
   assert.match(dashboardSource, /自定义分配支持多选成员平均分配/)

@@ -30,11 +30,10 @@ test('places related records last in the detail scroll area, outside the disable
   assert.ok(detailScroll, 'detail scroll container exists')
   const sections = detailScroll.children.filter((node) => node.type === 1)
   assert.equal(sections[0].tag, 'el-form')
-  assert.ok(hasClass(sections[1], 'ai-context-section'))
-  assert.ok(hasClass(sections[2], 'related-records-section'))
-  assert.equal(sections.length, 3)
+  assert.ok(hasClass(sections[1], 'related-records-section'))
+  assert.equal(sections.length, 2)
 
-  const commentInput = findElement(sections[2], (node) => node.type === 1 && node.tag === 'el-input' && node.props.some(
+  const commentInput = findElement(sections[1], (node) => node.type === 1 && node.tag === 'el-input' && node.props.some(
     (prop) => prop.type === 7 && prop.name === 'model' && prop.exp?.content === 'newComment'
   ))
   assert.ok(commentInput, 'member note editor is outside the disabled case form')

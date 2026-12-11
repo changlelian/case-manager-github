@@ -29,6 +29,7 @@ export const toTestCaseVersionRows = (projects, library) => (
         libraryLabel: libraryLabels[library] || '基线库',
         status: version.status,
         releaseDate: version.release_date,
+        caseCount: version.case_count ?? '—',
       }
     })
   ))

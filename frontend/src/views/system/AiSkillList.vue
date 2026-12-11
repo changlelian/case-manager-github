@@ -1,16 +1,5 @@
 <template>
   <div class="ai-skill-list">
-    <header class="page-header">
-      <div>
-        <h1>AI 技能管理</h1>
-        <p>管理保存在服务器上的 AI 技能规则，修改会同步更新对应的 SKILL.md 文件。</p>
-      </div>
-      <div class="header-actions">
-        <el-button :icon="Refresh" :loading="loading" @click="fetchSkills">刷新</el-button>
-        <el-button type="primary" :icon="Plus" @click="goToCreate">添加技能</el-button>
-      </div>
-    </header>
-
     <el-alert
       v-if="errorMessage"
       class="error-alert"
@@ -21,6 +10,16 @@
     />
 
     <el-card shadow="never" class="skill-card">
+      <template #header>
+        <div class="list-header">
+          <h1>AI技能管理</h1>
+          <div class="list-actions">
+            <el-button :icon="Refresh" :loading="loading" @click="fetchSkills">刷新</el-button>
+            <el-button type="primary" :icon="Plus" @click="goToCreate">添加技能</el-button>
+          </div>
+        </div>
+      </template>
+
       <el-table
         v-loading="loading"
         :data="skills"
@@ -170,15 +169,50 @@ onMounted(fetchSkills)
 </script>
 
 <style scoped>
-.ai-skill-list { max-width: 1320px; margin: 0 auto; padding: 24px 0 32px; }
-.page-header, .header-actions { display: flex; align-items: center; }
-.page-header { justify-content: space-between; gap: 16px; margin-bottom: 20px; }
-.page-header h1, .page-header p { margin: 0; }
-.page-header h1 { color: #1f2d3d; font-size: 20px; font-weight: 600; }
-.page-header p { margin-top: 4px; color: #667085; font-size: 13px; }
-.header-actions { flex: 0 0 auto; gap: 8px; }
-.error-alert { margin-bottom: 16px; }
-.skill-card :deep(.el-table__row) { cursor: pointer; }
-.pagination-container { display: flex; justify-content: flex-end; margin-top: 20px; }
-@media (max-width: 767px) { .ai-skill-list { padding-top: 18px; } .page-header { align-items: flex-start; flex-direction: column; } }
+.ai-skill-list {
+  padding-bottom: 32px;
+}
+
+.list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.list-header h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.list-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.list-actions :deep(.el-button + .el-button) {
+  margin-inline-start: 0;
+}
+
+.error-alert {
+  margin-bottom: 16px;
+}
+
+.skill-card :deep(.el-table__row) {
+  cursor: pointer;
+}
+
+.pagination-container {
+  display: flex;
+  margin-top: 20px;
+  overflow-x: auto;
+}
+
+.pagination-container :deep(.el-pagination) {
+  margin-inline-start: auto;
+}
 </style>

@@ -46,7 +46,7 @@
       </el-form>
       <div class="login-footer">
         <span>研发：焊研二十五部@连常乐</span>
-        <span class="login-version">版本 v3.2.1</span>
+        <span class="login-version">版本 v{{ appVersion }}</span>
       </div>
     </el-card>
 
@@ -116,6 +116,7 @@ import api from '@/api'
 import { ElMessage } from 'element-plus'
 import { User, Lock } from '@element-plus/icons-vue'
 import loginIndustrialWorkshop from '@/assets/login-industrial-workshop.jpg'
+import { version as appVersion } from '../../package.json'
 
 const router = useRouter()
 const loading = ref(false)

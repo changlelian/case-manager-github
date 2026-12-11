@@ -3,35 +3,29 @@
     <el-card shadow="never">
       <template #header>
         <div class="card-header">
-          <div class="left">
-            <h3>人员管理</h3>
-          </div>
-          <div class="right">
-            <el-button type="primary" icon="Plus" @click="handleCreate">
-              新建人员
-            </el-button>
-          </div>
+          <h3>人员管理</h3>
+          <el-form inline :model="filters" class="filters" @submit.prevent="fetchUsers">
+            <el-form-item label="用户名">
+              <el-input v-model="filters.username" placeholder="输入用户名" clearable />
+            </el-form-item>
+            <el-form-item label="角色">
+              <el-select v-model="filters.role" placeholder="选择角色" clearable style="width: 150px">
+                <el-option label="管理员" value="admin" />
+                <el-option label="测试经理" value="manager" />
+                <el-option label="测试成员" value="tester" />
+                <el-option label="普通成员" value="member" />
+              </el-select>
+            </el-form-item>
+            <el-form-item>
+              <el-button type="primary" icon="Search" native-type="submit">查询</el-button>
+              <el-button icon="Refresh" @click="resetFilters">重置</el-button>
+            </el-form-item>
+          </el-form>
+          <el-button class="create-user" type="primary" icon="Plus" @click="handleCreate">
+            新建人员
+          </el-button>
         </div>
       </template>
-
-      <!-- 筛选栏 -->
-      <el-form :inline="true" :model="filters" class="filters">
-        <el-form-item label="用户名">
-          <el-input v-model="filters.username" placeholder="输入用户名" clearable />
-        </el-form-item>
-        <el-form-item label="角色">
-          <el-select v-model="filters.role" placeholder="选择角色" clearable style="width: 150px">
-            <el-option label="管理员" value="admin" />
-            <el-option label="测试经理" value="manager" />
-            <el-option label="测试成员" value="tester" />
-            <el-option label="普通成员" value="member" />
-          </el-select>
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" icon="Search" @click="fetchUsers">查询</el-button>
-          <el-button icon="Refresh" @click="resetFilters">重置</el-button>
-        </el-form-item>
-      </el-form>
 
       <!-- 表格 -->
       <el-table
@@ -407,15 +401,27 @@ onMounted(() => {
 
 <style scoped>
 .user-list {
-  padding: 20px;
+  padding-bottom: 20px;
 }
 .card-header {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+}
+.card-header h3 {
+  margin: 0;
 }
 .filters {
-  margin-bottom: 20px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.filters :deep(.el-form-item) {
+  margin: 0;
+}
+.create-user {
+  margin-inline-start: auto;
 }
 .pagination-container {
   margin-top: 20px;

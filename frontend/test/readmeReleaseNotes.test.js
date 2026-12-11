@@ -5,12 +5,14 @@ import test from 'node:test'
 
 const readmePath = fileURLToPath(new URL('../../readme.md', import.meta.url))
 
-test('documents the current v3.2.0 release while retaining prior history', () => {
+test('documents the current package release while retaining prior history', () => {
   const readme = readFileSync(readmePath, 'utf8')
+  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.ok(readme.includes(`当前版本：**v${version}**`))
+  assert.ok(readme.includes(`### v${version}（`))
 
   ;[
     '## 更新说明',
-    '当前版本：**v3.2.0**',
     '### v3.2.0（2026-11-18）',
     'MCP Server',
     '平均分配',

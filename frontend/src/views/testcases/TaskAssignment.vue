@@ -407,7 +407,7 @@ const getStatusLabel = (status) => {
 
 <style scoped>
 .task-assignment {
-  padding: 20px;
+  padding-bottom: 20px;
 }
 .header {
   display: flex;

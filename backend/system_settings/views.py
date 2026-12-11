@@ -1,12 +1,19 @@
+import requests
+from django.conf import settings
 from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
-import requests
 
 from .models import SystemSetting
 from .serializers import SystemSettingSerializer
 from accounts.permissions import IsPasswordChangeDone
-from utils.case_notifications import notification_preferences, save_notification_preferences
+from notifications.models import Notification
+from utils.case_notifications import (
+    NOTIFICATION_ROUTES_KEY, notification_device_status, notification_preferences, notification_route_status,
+    notification_routes, save_notification_device, save_notification_preferences, save_notification_route,
+    set_notification_route_enabled,
+)
+from utils.notification_webhooks import WEBHOOK_SETTINGS, validate_webhook_url, webhook_payload, webhook_result_code
 
 
 class IsSystemAdmin(permissions.BasePermission):
@@ -17,7 +24,7 @@ class IsSystemAdmin(permissions.BasePermission):
 
 
 class SystemSettingViewSet(viewsets.ModelViewSet):
-    queryset = SystemSetting.objects.order_by('key')
+    queryset = SystemSetting.objects.exclude(key=NOTIFICATION_ROUTES_KEY).order_by('key')
     serializer_class = SystemSettingSerializer
     permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone, IsSystemAdmin]
 
@@ -27,7 +34,7 @@ class SystemSettingViewSet(viewsets.ModelViewSet):
         user = self.request.user
         if not (user.is_superuser or getattr(user, 'role', '') == 'admin'):
             return SystemSetting.objects.none()
-        return SystemSetting.objects.order_by('key')
+        return self.queryset.all()
 
     @action(detail=False, methods=['get', 'post'], url_path='notification-types')
     def notification_types(self, request):
@@ -40,6 +47,37 @@ class SystemSettingViewSet(viewsets.ModelViewSet):
         except ValueError as error:
             return Response({'error': str(error)}, status=status.HTTP_400_BAD_REQUEST)
 
+    @action(detail=False, methods=['get', 'post'], url_path='notification-devices')
+    def notification_devices(self, request):
+        if request.method == 'GET':
+            return Response(notification_device_status())
+        if not isinstance(request.data, dict):
+            return Response({'error': '通知设备设置必须为对象'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            return Response(save_notification_device(request.data))
+        except ValueError as error:
+            return Response({'error': str(error)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=False, methods=['get', 'post'], url_path='notification-channels')
+    def notification_channels(self, request):
+        if request.method == 'GET':
+            return Response(notification_route_status())
+        if not isinstance(request.data, dict):
+            return Response({'error': '通知配置必须为对象'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            return Response(save_notification_route(request.data))
+        except ValueError as error:
+            return Response({'error': str(error)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @notification_channels.mapping.patch
+    def change_notification_channel_state(self, request):
+        if not isinstance(request.data, dict):
+            return Response({'error': '通知配置必须为对象'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            return Response(set_notification_route_enabled(request.data.get('id'), request.data.get('enabled')))
+        except ValueError as error:
+            return Response({'error': str(error)}, status=status.HTTP_400_BAD_REQUEST)
+
     @action(detail=False, methods=['post'])
     def update_setting(self, request):
         if not (request.user.is_superuser or getattr(request.user, 'role', '') == 'admin'):
@@ -49,6 +87,8 @@ class SystemSettingViewSet(viewsets.ModelViewSet):
         
         if not key:
             return Response({'error': 'Key is required'}, status=status.HTTP_400_BAD_REQUEST)
+        if key == NOTIFICATION_ROUTES_KEY:
+            return Response({'error': '请通过通知渠道接口修改通知配置'}, status=status.HTTP_400_BAD_REQUEST)
             
         setting, created = SystemSetting.objects.get_or_create(key=key)
         setting.value = value
@@ -58,69 +98,43 @@ class SystemSettingViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['post'])
     def test_webhook(self, request):
-        if not (request.user.is_superuser or getattr(request.user, 'role', '') == 'admin'):
-            return Response({'error': 'Permission denied'}, status=status.HTTP_403_FORBIDDEN)
+        if not isinstance(request.data, dict):
+            return Response({'error': '测试参数必须为对象'}, status=status.HTTP_400_BAD_REQUEST)
         platform = request.data.get('platform', 'wecom')
-        channel_settings = {
-            'wecom': 'wecom_webhook',
-            'feishu': 'feishu_webhook',
-        }
-        if platform not in channel_settings:
-            return Response({'error': 'Unsupported notification platform'}, status=status.HTTP_400_BAD_REQUEST)
+        url = request.data.get('webhook_url')
+        if 'route_id' in request.data:
+            route_id = request.data['route_id']
+            route = notification_routes().get(route_id) if isinstance(route_id, str) else None
+            if route is None:
+                return Response({'error': '通知配置不存在'}, status=status.HTTP_404_NOT_FOUND)
+            platform = route['device']
+            url = route['webhook']
+        title = '测试用例平台测试通知'
+        message = '这是一条测试通知消息'
+        if platform == 'platform':
+            Notification.objects.create(recipient=request.user, title=title, message=message)
+            return Response({'status': 'success'})
+        if not isinstance(platform, str) or platform not in WEBHOOK_SETTINGS:
+            return Response({'error': '不支持的通知设备'}, status=status.HTTP_400_BAD_REQUEST)
 
-        webhook_url = request.data.get('webhook_url')
-        if not webhook_url:
-            try:
-                setting = SystemSetting.objects.get(key=channel_settings[platform])
-                webhook_url = setting.value
-            except SystemSetting.DoesNotExist:
-                return Response({'error': 'Webhook URL not provided and not set'}, status=status.HTTP_400_BAD_REQUEST)
-
+        if url is None:
+            url = SystemSetting.objects.filter(key=WEBHOOK_SETTINGS[platform]).values_list('value', flat=True).first()
         try:
-            user = request.user
-            username = user.first_name if user.first_name else user.username
-            user_display = f"{username}用户"
-            action_text = "这是一条测试通知消息"
-            target_url = "http://localhost"
+            url = validate_webhook_url(platform, url or '')
+        except ValueError as error:
+            return Response({'error': str(error)}, status=status.HTTP_400_BAD_REQUEST)
+        if not url:
+            return Response({'error': '请先保存 Webhook 地址'}, status=status.HTTP_400_BAD_REQUEST)
 
-            if platform == 'feishu':
-                payload = {
-                    'msg_type': 'interactive',
-                    'card': {
-                        'header': {
-                            'template': 'blue',
-                            'title': {'tag': 'plain_text', 'content': '测试用例平台测试通知'},
-                        },
-                        'elements': [{
-                            'tag': 'div',
-                            'text': {
-                                'tag': 'lark_md',
-                                'content': f'**{user_display}** [{action_text}]({target_url})',
-                            },
-                        }],
-                    },
-                }
-            else:
-                markdown_content = f"[测试用例平台]公告：{user_display}-[{action_text}]({target_url})"
-                payload = {
-                    "msgtype": "markdown",
-                    "markdown": {
-                        "content": markdown_content,
-                    },
-                }
-
-            response = requests.post(webhook_url, json=payload, timeout=5)
-            if response.status_code != 200:
-                return Response({'error': f"HTTP Error: {response.status_code}"}, status=status.HTTP_400_BAD_REQUEST)
-
-            res_json = response.json()
-            if platform == 'feishu':
-                if res_json.get('code') == 0:
-                    return Response({'status': 'success', 'message': 'Notification sent successfully'})
-                return Response({'error': f"Feishu Error: {res_json.get('msg', 'Unknown error')}"}, status=status.HTTP_400_BAD_REQUEST)
-
-            if res_json.get('errcode') == 0:
-                return Response({'status': 'success', 'message': 'Notification sent successfully'})
-            return Response({'error': f"WeCom Error: {res_json.get('errmsg')}"}, status=status.HTTP_400_BAD_REQUEST)
-        except Exception as e:
-            return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        root = settings.FRONTEND_URL.rstrip('/')
+        payload = webhook_payload(platform, title, f'[{message}]({root}/)')
+        try:
+            response = requests.post(url, json=payload, timeout=5, allow_redirects=False)
+            if response.status_code == 200 and webhook_result_code(platform, response.json()) == 0:
+                return Response({'status': 'success'})
+        except (requests.RequestException, ValueError):
+            pass
+        return Response(
+            {'error': '测试发送失败，请检查设备配置和机器人响应'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )

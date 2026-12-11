@@ -2,6 +2,11 @@
 
 基于 Vue 3 + Vite + Element Plus 构建的测试用例管理系统前端应用。
 
+## 若依前端基线
+
+后台导航基于 [RuoYi-Vue3 v3.9.3](https://github.com/yangzongzhuan/RuoYi-Vue3/tree/v3.9.3)，上游提交为 `2bdbc4b845194759001237fe0a0472509a057e52`。
+本项目适配了若依的侧栏、折叠按钮、菜单图标和 Logo，并使用项目现有的 Django 登录、权限和业务接口。平台自身的版本号记录在 `package.json` 中，若依资源的许可证见 `LICENSE-RuoYi`。
+
 ## 更新日志
 
 ### 2026-03-23 更新内容

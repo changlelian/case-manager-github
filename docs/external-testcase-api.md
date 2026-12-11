@@ -1,12 +1,174 @@
-# 外部测试用例只读同步 API
+# API 文档
 
-此接口供外部系统定时同步、制作报表，也可供受限 AI Agent 查询。它与系统内部的 `/api/` JWT 接口隔离；外部 Key 只能读取获授权的项目，不能创建或修改用例。请求不混合项目、基线库/执行库或版本。附件、附件元数据及文件 URL 均不返回。
+通过外部 API 查询获授权项目的测试用例、评论、变更记录和统计，也可以将数据持续同步到报表系统。查询按项目、库和版本划分。接口只读，用例正文完整返回，附件不在返回范围内。
+
+## 快速开始
+
+### 准备平台地址和 Key
+
+从平台管理员处获取测试用例平台地址和一把已授权所需项目的外部 API Key。每次请求都将 Key 放入 `Authorization` 请求头，格式为 `Bearer <外部 API Key>`。请将 Key 保存在服务端的密钥管理系统或环境变量中。
+
+### 发出第一个请求
+
+在 PowerShell 里运行下列命令。平台地址填写你访问系统时的地址，例如 `https://test.example.com`。
+
+```powershell
+$platform = (Read-Host '输入平台地址').TrimEnd('/')
+$api = "$platform/api/external/v1"
+$secret = Read-Host '输入外部 API Key' -AsSecureString
+$key = [System.Net.NetworkCredential]::new('', $secret).Password
+$headers = @{ Authorization = "Bearer $key" }
+$projects = Invoke-RestMethod -Uri "$api/projects" -Headers $headers
+$projects.data | Select-Object id, code, name
+```
+
+返回的 `data` 是 Key 获得授权的项目。记下目标项目的 `id`，后续用它查版本和用例。返回 `401` 时，先检查请求头是否使用外部 API Key，以及 Key 是否已过期或停用。
+
+## 查询用例与统计
+
+### 找到版本并读取用例
+
+每个用例列表请求都需要明确范围。`case_library` 表示基线库，`dev_library` 表示执行库。版本名称用于查找，调用用例接口时使用版本 ID。继续在同一 PowerShell 窗口执行。
+
+```powershell
+$projectId = [int](Read-Host '输入项目 ID')
+$library = Read-Host '输入库标识 case_library 或 dev_library'
+$libraryPath = "$api/projects/$projectId/libraries/$library"
+$versions = Invoke-RestMethod -Uri "$libraryPath/versions" -Headers $headers
+$versions.data | Select-Object id, name, testcase_count
+
+$versionId = [int](Read-Host '输入版本 ID')
+$scope = "$libraryPath/versions/$versionId"
+$page = Invoke-RestMethod -Uri "$scope/testcases?page_size=100" -Headers $headers
+$page.data | Select-Object id, title, status
+```
+
+`testcase_count` 是该版本未删除的用例数。查单条用例时，将用例 ID 加到 `/testcases/` 后面，并保留上面的项目、库和版本路径。
+
+### 筛选与翻页
+
+| 参数 | 用法 |
+| --- | --- |
+| `status` | `pass` 通过、`fail` 失败、`pending` 待执行、`na` 不适用。多个状态以逗号分隔。 |
+| `assignee_id` | 按当前负责人的 ID 筛选。 |
+| `execution_state` | 仅执行库支持。`pending` 查询待执行，`completed` 查询 `pass`、`fail` 和 `na`。 |
+| `priority`、`type_code`、`module` | 按 P0–P3、项目用例类型代码或模块筛选。 |
+| `execution_method` | `manual` 为人工，`automated` 为自动化。 |
+
+普通列表默认每页 20 条，`page_size` 可设为 1–100。把上一页的 `next_cursor` 作为下一次请求的 `cursor`，保持请求路径、筛选和页大小一致。`next_cursor` 为 `null` 时，列表已读完。
+
+```powershell
+if ($page.next_cursor) {
+    $cursor = [Uri]::EscapeDataString($page.next_cursor)
+    $page = Invoke-RestMethod -Uri "$scope/testcases?page_size=100&cursor=$cursor" -Headers $headers
+    $page.data | Select-Object id, title, status
+}
+```
+
+### 查看执行结果
+
+`statistics?group_by=status` 按状态汇总，也可以按 `priority`、`type` 或 `module` 分组。省略 `group_by` 时只看总数。要按当前负责人查看执行库结果，请在 `$library` 为 `dev_library` 时调用 `assignee-summary`。
+
+```powershell
+Invoke-RestMethod -Uri "$scope/statistics?group_by=status" -Headers $headers
+# 以下请求适用于执行库
+Invoke-RestMethod -Uri "$scope/assignee-summary" -Headers $headers
+```
+
+完成率是通过、失败和不适用之和除以总数，通过率是通过数除以通过和失败之和。比率是 0–1 的小数，分母为零时返回 `null`。未分配用例归入 `assignee=null`。统计按当前负责人归组，实际操作人、执行时间和历史每日通过率无法根据这份汇总确定。
+
+## 同步到本地
+
+### 首次全量同步
+
+每个项目、库和版本分别同步并保存游标，未归版本也有独立范围。首次调用 `/sync` 时省略 `cursor`，建议将页大小设为 100。
+
+```powershell
+$syncPage = Invoke-RestMethod -Uri "$scope/sync?page_size=100" -Headers $headers
+```
+
+1. 按返回顺序写入用例、评论和变更记录。每页数据落库成功后再记录游标。
+2. 响应带 `next_cursor` 时，用它作为下一次请求的 `cursor`。同一轮保持 `page_size` 一致。
+3. 响应带 `sync_cursor` 时，全量分页完成。立即用该游标再拉一轮增量，补齐全量期间发生的变更，再对外标记同步完成。
+
+### 持续同步增量
+
+按计划将上次成功保存的 `sync_cursor` 传入同一接口，继续翻页至获得新的 `sync_cursor`。`upsert` 按 `entity + id` 新增或更新本地副本，`delete` 按相同主键删除。删除用例时一起清理它的评论与变更记录。跨版本移动会在旧范围发送删除、新范围发送写入。重试可能重复收到事件，请让消费逻辑可以安全地重复执行。
+
+```json
+{
+  "scope": {
+    "project_id": 100,
+    "library": "dev_library",
+    "version_id": 200,
+    "version_name": "v2.0.0"
+  },
+  "data": [
+    {
+      "event_id": 43,
+      "entity": "comment",
+      "operation": "delete",
+      "id": 701,
+      "occurred_at": "2026-09-28T00:00:01Z",
+      "tombstone": {
+        "id": 701,
+        "project_id": 100,
+        "library": "dev_library",
+        "version_id": 200,
+        "deleted_at": "2026-09-28T00:00:01Z"
+      }
+    }
+  ],
+  "sync_cursor": "<本轮结束后的游标>",
+  "request_id": "req_example"
+}
+```
+
+游标绑定 Key、范围和页大小，默认有效期 30 天。收到 `410 sync_cursor_expired` 时，重建对应范围的副本。每轮同步重新读取授权项目、版本和项目类型列表，以处理授权撤回、版本删除和类型更名。旧副本若要补齐全部历史用例的 `execution_method`，需要重新全量同步。
+
+## 接口参考
+
+### 路径
+
+以下接口均使用 `GET`，统一加前缀 `/api/external/v1`，末尾无需斜杠。`{scope}` 为 `/projects/{project_id}/libraries/{library}/versions/{version_id}`。
+
+| 路径 | 返回内容 |
+| --- | --- |
+| `/projects` | 已授权项目。 |
+| `/projects/{project_id}/case-types` | 项目的用例类型，含停用的历史类型。 |
+| `/projects/{project_id}/libraries/{library}/versions` | 指定库的版本及未删除用例数。 |
+| `{scope}/testcases`、`{scope}/testcases/{case_id}` | 用例列表、单条详情。 |
+| `{scope}/comments`、`{scope}/logs` | 用例评论、变更记录，可用 `testcase_id` 精确筛选。 |
+| `{scope}/statistics` | 用例总数和分组统计。 |
+| `{scope}/assignee-summary` | 执行库当前负责人汇总，可用 `module`、`type_code` 筛选。 |
+| `{scope}/sync` | 全量和增量同步。 |
+| `/projects/{project_id}/unversioned/` 加资源名 | 未归版本用例，支持 `testcases`、`comments`、`logs`、`statistics` 和 `sync`。 |
+
+### 返回字段
+
+用例归属由 `project_id`、`project_name`、`library`、`version_id` 和 `version_name` 标识。正文包含 `module`、`test_item`、`title`、`preconditions`、`steps`、`test_data` 和 `expected`。执行和追踪字段包含 `priority`、`type_code`、`type_name`、`execution_method`、`status`、`assignee`、`created_by`、`updated_by`、`created_at` 和 `updated_at`。用户字段为 `{id, display_name}` 或 `null`，时间戳采用 UTC ISO 8601。
+
+可在本页的 **OpenAPI 调试** 查看完整参数和响应结构。JSON 规范路径为 `/api/external/schema/?format=json`。
+
+## 排查请求错误
+
+响应中的 `error.code` 和 `error.message` 用于判断原因，向管理员反馈时附上 `request_id` 即可。
+
+| 状态 | 怎么处理 |
+| --- | --- |
+| `400` | 检查参数取值，确认游标对应同一路径、筛选和页大小。 |
+| `401` | 检查是否使用外部 API Key，确认授权头格式及 Key 状态。 |
+| `403` | 请管理员核对这把 Key 已授权的项目。 |
+| `404` | 核对项目、库、版本和用例 ID 的归属关系。 |
+| `405` | 外部读取接口使用 `GET`。 |
+| `410` | 同步游标过期，重新执行该范围的全量同步。 |
+| `429` | 按 `Retry-After` 等待后重试。默认每把 Key 每分钟 60 次。 |
 
 ## 部署与开通
 
-部署新代码后，先在后端运行 `python manage.py migrate`。生产环境设置独立、持久的 `DJANGO_SECRET_KEY`、`DJANGO_DEBUG=false` 和 `DJANGO_ALLOWED_HOSTS=你的域名`，只通过 HTTPS 暴露接口；不要把 API Key 放在 URL、日志或浏览器前端。未配置域名时只允许本机访问，配置公网域名却未设置密钥时服务会拒绝启动。Key 明文仅在创建或轮换的响应中出现一次，应放进外部同步服务的密钥管理系统。部署在多实例时，各实例必须使用同一个 `DJANGO_SECRET_KEY`，否则游标会失效。
+### 管理员签发和维护 Key
 
-系统管理员使用现有后台 JWT 创建 Key：
+用后台管理员 JWT 调用 Key 管理接口。将 `project_ids` 改为接入方实际需要的项目 ID，`expires_at` 可以省略。
 
 ```http
 POST /api/external-admin/v1/keys
@@ -16,88 +178,26 @@ Content-Type: application/json
 {"name":"报表系统","project_ids":[100],"expires_at":"2027-01-01T00:00:00Z"}
 ```
 
-返回 `201`，包含 `id`、`prefix`、授权项目、有效期以及只展示一次的 `token`。`GET /api/external-admin/v1/keys` 列出 Key 元数据，不返回明文或哈希；`POST /api/external-admin/v1/keys/{id}/rotate` 使旧 Key 立即失效并返回新明文；`POST /api/external-admin/v1/keys/{id}/deactivate` 停用。上述管理接口仅管理员可用，不属于外部只读 API。
+创建成功返回 `201`，将响应中的 `token` 交付给接入方保存。Key 明文仅在创建或轮换时返回一次。后台管理员 JWT 用于管理 Key，接入方使用外部 Key 查询。
 
-外部系统随后统一使用：
-
-```http
-Authorization: Bearer <外部 API Key>
-```
-
-后台 JWT 不能调用外部接口；外部 Key 也不能调用后台管理接口。外部 OpenAPI 文档位于 `/api/external/docs/`，JSON 规范位于 `/api/external/schema/?format=json`。
-
-## 查询项目与版本
-
-所有下列路径均以 `/api/external/v1` 为前缀，无末尾斜杠：
-
-| 路径 | 返回内容 |
+| 操作 | 请求 |
 | --- | --- |
-| `GET /projects` | Key 获授权的项目，含 ID、编码、名称、状态、更新时间。 |
-| `GET /projects/{project_id}/case-types` | 项目类型配置，含停用的历史类型。 |
-| `GET /projects/{project_id}/libraries/{library}/versions` | 指定库的版本及未删除用例数。 |
-| `GET {scope}/testcases`、`GET {scope}/testcases/{case_id}` | 完整用例列表、单条详情。 |
-| `GET {scope}/comments`、`GET {scope}/logs` | 用例评论、变更记录。 |
-| `GET {scope}/statistics` | 总量或按状态、优先级、类型、模块汇总。 |
-| `GET {scope}/assignee-summary` | 仅执行库：按当前负责人汇总状态。 |
-| `GET {scope}/sync` | 首次全量及后续增量事件。 |
-| `GET /projects/{project_id}/unversioned/{testcases\|comments\|logs\|statistics\|sync}` | 未归版本的独立同步范围。 |
+| 查看 Key 元数据 | `GET /api/external-admin/v1/keys` |
+| 轮换 Key，立即使旧凭证失效 | `POST /api/external-admin/v1/keys/{id}/rotate` |
+| 停用 Key | `POST /api/external-admin/v1/keys/{id}/deactivate` |
 
-`{scope}` 为 `/projects/{project_id}/libraries/{library}/versions/{version_id}`。`library` 只能是 `case_library`（基线库）或 `dev_library`（执行库）。版本名称供发现和展示，后续以版本 ID 查询。用例详情中的 `project_id`、`project_name`、`library`、`version_id`、`version_name` 明确标识归属。单条详情路径也必须带正确项目、库和版本；不能只凭用例 ID 跨项目反查。
+### 服务端部署与运维
 
-例如查询“智能焊接系统”执行库 `v2.0.0`：
+部署后在后端目录运行迁移。
 
-1. 调用 `/projects`，由项目编码或名称找到 `project_id`。
-2. 调用 `/projects/{project_id}/libraries/dev_library/versions`，由名称找到 `version_id`。
-3. 调用 `{scope}/assignee-summary` 查看每名当前负责人的总数、通过、失败、待执行、不适用及比率。
-4. 调用 `{scope}/testcases?assignee_id=8&execution_state=pending` 查看该负责人待执行用例；将 `pending` 改为 `completed` 查看已处理用例。
-
-用例列表保留完整的 `module`、`test_item`、`title`、`preconditions`、`steps`、`test_data`、`expected`、`priority`、`type_code`、`type_name`、`execution_method`、`status`、`assignee`、`created_by`、`updated_by` 和创建/更新时间；长正文不做字符截断。`execution_method` 为 `manual`（人工）或 `automated`（自动化），历史用例默认人工。用户字段只有 `{id, display_name}`，可为空。状态为 `pass`、`fail`、`pending`、`na`；优先级为 `P0` 至 `P3`。时间为带时区的 UTC ISO 8601 字符串。
-
-已有外部同步副本若需为全部历史用例补齐 `execution_method`，部署此字段后应对每个范围重新执行一次全量同步；数据库迁移不会为未修改的历史用例逐条生成增量事件。
-
-## 筛选、统计与分页
-
-`testcases` 支持 `status`（可用逗号分隔）、`assignee_id`、`priority`、`type_code`、`execution_method`、`module`。执行库还支持 `execution_state=completed|pending`；`completed` 对应 `pass/fail/na`，`pending` 对应 `pending`。评论和日志可用 `testcase_id` 精确筛选；该用例若不在当前范围，返回 `404`。`statistics` 的 `group_by` 为 `status|priority|type|module`；不传时返回总数。
-
-普通列表默认每页 20 条，`page_size` 为 1–100。响应有 `data`、`next_cursor`、`request_id`，版本级响应另有 `scope`。将 `next_cursor` 原样带入同一接口的下一次请求，保持相同筛选及 `page_size`；直到 `next_cursor=null` 才算读取完毕。分页只限制单次响应条数，不限制最终可读取的总量。
-
-执行库负责人汇总中的 `total = pass + fail + pending + na`；`completed = pass + fail + na`；`completion_rate = completed / total`；`pass_rate = pass / (pass + fail)`，无分母时为 `null`。比率为 0–1 小数。未分配用例单独返回 `assignee=null`。这里的“谁执行了”仅表示**当前负责人名下用例已有结果**；系统没有结构化的实际执行人或执行时间，不能据此认定谁亲自操作，也不能还原历史每天的通过率。基线库不支持负责人执行汇总。
-
-## 首次全量与后续增量
-
-每个项目、库、版本（以及未归版本）分别保存一个游标，不能混用。首次请求：
-
-```http
-GET /api/external/v1/projects/100/libraries/dev_library/versions/200/sync?page_size=100
-Authorization: Bearer <外部 API Key>
+```powershell
+python manage.py migrate
 ```
 
-全量结果依次给出 `testcase`、`comment`、`log` 的 `upsert` 事件；每页只有 `next_cursor`，最后一页只有 `sync_cursor`。客户端先将本页事件落库，成功后才保存游标。全量完成后立即带最终 `sync_cursor` 再调用同一接口，消化全量过程中发生的写入，再将副本标记为同步完成。之后定时使用最新 `sync_cursor` 拉增量，直至再次得到最终 `sync_cursor`。
+生产环境使用 HTTPS，配置持久的 `DJANGO_SECRET_KEY`、`DJANGO_DEBUG=false` 和 `DJANGO_ALLOWED_HOSTS`。多实例共享同一个密钥以保证游标可用。备份和恢复时将 `external_api` 表与业务数据一起处理。响应使用 `Cache-Control: no-store`，审计按 Key 前缀和请求 ID 追踪，请保持代理日志中的 `Authorization` 脱敏。
 
-增量事件示例：
+可通过 `EXTERNAL_API_RATE_LIMIT_PER_MINUTE` 和 `EXTERNAL_SYNC_CURSOR_MAX_AGE_SECONDS` 调整限流和游标有效期。建议在低峰期运行以下清理命令。默认保留同步事件 31 天、审计 90 天、限流桶 2 天，事件保留期须长于游标有效期。
 
-```json
-{
-  "scope": {"project_id": 100, "library": "dev_library", "version_id": 200, "version_name": "v2.0.0"},
-  "data": [
-    {"event_id": 42, "entity": "testcase", "operation": "upsert", "id": 501, "occurred_at": "2026-09-28T00:00:00Z", "data": {"id": 501, "project_id": 100, "version_id": 200, "title": "示例用例"}},
-    {"event_id": 43, "entity": "comment", "operation": "delete", "id": 701, "occurred_at": "2026-09-28T00:00:01Z", "tombstone": {"id": 701, "project_id": 100, "library": "dev_library", "version_id": 200, "deleted_at": "2026-09-28T00:00:01Z"}}
-  ],
-  "sync_cursor": "<不透明游标>",
-  "request_id": "req_example"
-}
-```
-
-示例中的用例 `data` 为简写；真实 `upsert` 包含完整业务字段。`delete` 时按 `entity + id` 删除本地副本；删除父用例时还应级联删除它的评论和日志。跨版本移动会在旧范围发 `delete`、新范围发 `upsert`。事件可能重放，消费端必须幂等处理。同一轮翻页保持 `page_size` 不变。游标与 Key、范围和页大小绑定，有效期默认 30 天；过期返回 `410 sync_cursor_expired`，外部系统须清空该范围副本并重新全量同步。
-
-每轮任务都要重新读取获授权项目、版本和项目类型列表。它们是授权及元数据的权威快照：项目失去授权或版本被删除时，应清理外部相应副本；类型更名后更新 `code → name` 映射，不必等待每条用例产生事件。
-
-## 错误与运维
-
-错误统一包含 `error.code`、`error.message` 和 `request_id`。缺失、无效、停用或过期 Key 为 `401`；项目不在白名单为 `403`；范围内找不到资源为 `404`；非法参数/游标范围不符为 `400`；不支持的方法为 `405`；过期同步游标为 `410`；每 Key 默认每分钟 60 次，超限返回 `429` 和 `Retry-After`。响应均为 `Cache-Control: no-store`。审计仅记录 Key 前缀、请求 ID、路径、方法、项目/版本、状态码、耗时和时间，不记录 Key 明文或用例正文。
-
-可通过服务端设置 `EXTERNAL_API_RATE_LIMIT_PER_MINUTE` 和 `EXTERNAL_SYNC_CURSOR_MAX_AGE_SECONDS` 调整限流与游标有效期。同步事件保存在数据库中；备份和恢复时应连同业务数据一起保存 `external_api` 表。建议每天在低峰期运行 `python manage.py cleanup_external_api`：默认保留事件 31 天、审计 90 天、限流桶 2 天。事件保留期必须长于游标有效期；清理使旧游标缺失事件时返回 `410`。服务端测试命令为：
-
-```text
-python manage.py test accounts orgs projects testcases system_settings notifications ai_assistant external_api
+```powershell
+python manage.py cleanup_external_api
 ```

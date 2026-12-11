@@ -6,10 +6,10 @@ const source = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 
 test('admin navigation exposes project-scoped case type management', () => {
   const router = source('../src/router/index.js')
-  const layout = source('../src/components/Layout.vue')
+  const sidebar = source('../src/components/Sidebar/index.vue')
   const page = source('../src/views/projects/CaseTypeList.vue')
   assert.match(router, /path: 'case-types'[\s\S]*?requiresAdmin: true/)
-  assert.match(layout, /index="\/case-types"[\s\S]*?用例类型管理/)
+  assert.match(sidebar, /path: '\/case-types', title: '用例类型管理'/)
   assert.match(page, /getCaseTypes\(selected\)/)
   assert.match(page, /setDefaultCaseType\(row\.id\)/)
 })

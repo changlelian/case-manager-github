@@ -1,107 +1,12 @@
 <template>
-  <el-container class="layout-container">
-    <el-aside :width="isCollapse ? '64px' : '224px'" class="aside">
-      <div class="logo" :class="{ 'collapsed': isCollapse }">
-        <el-icon class="logo-icon"><Platform /></el-icon>
-        <span v-show="!isCollapse">测试管理平台</span>
-      </div>
-      <el-menu
-        :default-active="activeMenu"
-        class="el-menu-vertical"
-        router
-        :collapse="isCollapse"
-        :collapse-transition="false"
-        background-color="#1e293b"
-        text-color="#bfcbd9"
-        active-text-color="#f3f8ff"
-      >
-        <div v-show="!isCollapse" class="nav-section-label">工作台</div>
-        <el-menu-item index="/dashboard">
-          <el-icon><Odometer /></el-icon>
-          <span>仪表盘</span>
-        </el-menu-item>
+  <div class="app-wrapper" :class="{ mobile: isMobile, hideSidebar: !sidebarOpen, openSidebar: sidebarOpen }">
+    <div v-if="isMobile && sidebarOpen" class="drawer-bg" @click="sidebarOpen = false" />
+    <Sidebar :collapsed="isCollapse" :active-menu="activeMenu" :inert="isMobile && !sidebarOpen" />
 
-        <el-menu-item index="/statistics" v-if="isAdmin || isManager">
-          <el-icon><DataAnalysis /></el-icon>
-          <span>数据统计</span>
-        </el-menu-item>
-
-        <div v-show="!isCollapse" class="nav-section-label">测试资产</div>
-        <el-menu-item index="/testcases">
-          <el-icon><Document /></el-icon>
-          <span>用例基线</span>
-        </el-menu-item>
-        <el-menu-item index="/test-execution">
-          <el-icon><CircleCheck /></el-icon>
-          <span>用例执行</span>
-        </el-menu-item>
-
-        <template v-if="isAdmin">
-          <div v-show="!isCollapse" class="nav-section-label">基础配置</div>
-          <el-menu-item index="/projects">
-            <el-icon><Folder /></el-icon>
-            <span>项目管理</span>
-          </el-menu-item>
-
-          <el-menu-item index="/versions">
-            <el-icon><Platform /></el-icon>
-            <span>版本管理</span>
-          </el-menu-item>
-
-          <el-menu-item index="/case-types">
-            <el-icon><Document /></el-icon>
-            <span>用例类型管理</span>
-          </el-menu-item>
-
-          <div v-show="!isCollapse" class="nav-section-label">组织管理</div>
-          <el-menu-item index="/departments">
-            <el-icon><OfficeBuilding /></el-icon>
-            <span>部门管理</span>
-          </el-menu-item>
-
-          <el-menu-item index="/users">
-            <el-icon><User /></el-icon>
-            <span>人员管理</span>
-          </el-menu-item>
-
-          <div v-show="!isCollapse" class="nav-section-label">系统</div>
-          <el-sub-menu index="/settings">
-            <template #title>
-              <el-icon><Setting /></el-icon>
-              <span>系统设置</span>
-            </template>
-            <el-menu-item index="/settings/notification">
-              <el-icon><Bell /></el-icon>
-              <span>通知设置</span>
-            </el-menu-item>
-            <el-menu-item index="/settings/ai-models">
-              <el-icon><Cpu /></el-icon>
-              <span>AI 模型管理</span>
-            </el-menu-item>
-            <el-menu-item index="/settings/ai-skills">
-              <el-icon><MagicStick /></el-icon>
-              <span>AI 技能管理</span>
-            </el-menu-item>
-          </el-sub-menu>
-
-          <el-menu-item index="/recycle-bin">
-            <el-icon><Delete /></el-icon>
-            <span>回收站</span>
-          </el-menu-item>
-        </template>
-
-      </el-menu>
-    </el-aside>
-    
-    <el-container>
-      <el-header>
+    <div class="main-container">
+      <el-header class="navbar" height="64px">
         <div class="header-left">
-          <el-icon 
-            class="collapse-btn" 
-            @click="toggleCollapse"
-          >
-            <component :is="isCollapse ? Expand : Fold" />
-          </el-icon>
+          <RuoYiHamburger :is-active="sidebarOpen" @toggle-click="sidebarOpen = !sidebarOpen" />
           <el-breadcrumb separator="/">
             <el-breadcrumb-item :to="{ path: '/' }">首页</el-breadcrumb-item>
             <el-breadcrumb-item v-for="(item, index) in breadcrumbs" :key="index">
@@ -117,11 +22,11 @@
             trigger="click"
           >
             <template #reference>
-              <div class="notification-badge">
+              <button type="button" class="notification-badge" aria-label="通知">
                 <el-badge :value="unreadCount" :hidden="unreadCount === 0" class="item">
                   <el-icon :class="{ 'has-unread': unreadCount > 0 }"><Bell /></el-icon>
                 </el-badge>
-              </div>
+              </button>
             </template>
             <div class="notification-list">
               <div class="notification-header">
@@ -145,11 +50,11 @@
           </el-popover>
 
           <el-dropdown @command="handleCommand">
-            <span class="el-dropdown-link">
-              <el-avatar :size="32" icon="UserFilled" />
+            <button type="button" class="el-dropdown-link" aria-label="账户菜单">
+              <el-avatar :size="30" :icon="UserFilled" />
               <span class="username">{{ username }}</span>
               <el-icon class="el-icon--right"><arrow-down /></el-icon>
-            </span>
+            </button>
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item command="profile">个人中心</el-dropdown-item>
@@ -160,32 +65,48 @@
         </div>
       </el-header>
       
-      <el-main>
+      <RuoYiTagsView :title="breadcrumbs.map(item => item.text).join(' / ')" />
+      <el-main class="app-main">
         <router-view v-slot="{ Component }">
           <transition name="fade-transform" mode="out-in">
             <component :is="Component" />
           </transition>
         </router-view>
       </el-main>
-    </el-container>
+    </div>
     <AiChatWidget />
-  </el-container>
+  </div>
 </template>
 
 <script setup>
 import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Odometer, Folder, Document, OfficeBuilding, User, ArrowDown, Platform, UserFilled, DataAnalysis, Fold, Expand, Delete, Setting, Bell, CircleCheck, Cpu, MagicStick } from '@element-plus/icons-vue'
+import { ArrowDown, Bell, UserFilled } from '@element-plus/icons-vue'
 import { getProjects } from '@/api/projects'
 import notificationApi from '@/api/notifications'
 import { ElMessage } from 'element-plus'
 import AiChatWidget from './AiChatWidget.vue'
+import RuoYiHamburger from './RuoYiHamburger.vue'
+import RuoYiTagsView from './RuoYiTagsView.vue'
+import Sidebar from './Sidebar/index.vue'
 
 const route = useRoute()
 const router = useRouter()
 const projects = ref([])
 const username = ref(localStorage.getItem('username') || '用户')
-const isCollapse = ref(false)
+const mobileViewport = window.matchMedia('(max-width: 991px)')
+const isMobile = ref(mobileViewport.matches)
+const sidebarOpen = ref(!isMobile.value)
+const isCollapse = computed(() => !isMobile.value && !sidebarOpen.value)
+
+function updateViewport(event) {
+  isMobile.value = event.matches
+  sidebarOpen.value = !event.matches
+}
+
+watch(() => route.fullPath, () => {
+  if (isMobile.value) sidebarOpen.value = false
+})
 
 // Notifications
 const unreadCount = ref(0)
@@ -244,21 +165,6 @@ const handleMarkAllRead = async () => {
   }
 }
 
-const toggleCollapse = () => {
-  isCollapse.value = !isCollapse.value
-}
-
-
-const isAdmin = computed(() => {
-  const role = localStorage.getItem('user_role')
-  return role === 'admin'
-})
-
-const isManager = computed(() => {
-  const role = localStorage.getItem('user_role')
-  return role === 'manager'
-})
-
 const fetchProjects = async () => {
   try {
     // 项目数据用于项目页深链接的面包屑显示。
@@ -277,27 +183,29 @@ watch(() => route.path, (newPath) => {
 })
 
 onMounted(() => {
+  mobileViewport.addEventListener('change', updateViewport)
   fetchProjects()
   window.addEventListener('project-updated', fetchProjects)
+  window.addEventListener('notification-updated', fetchUnreadCount)
   
   fetchUnreadCount()
   pollTimer = setInterval(fetchUnreadCount, 30000) // Poll every 30s
 })
 
 onUnmounted(() => {
+  mobileViewport.removeEventListener('change', updateViewport)
   window.removeEventListener('project-updated', fetchProjects)
+  window.removeEventListener('notification-updated', fetchUnreadCount)
   if (pollTimer) clearInterval(pollTimer)
 })
 
 const activeMenu = computed(() => {
-  // Highlights the menu item even when in sub-routes
-  if (route.path === '/test-execution') return '/test-execution'
-  if (route.query.library === 'dev_library' && (
-    route.name === 'ProjectTestCaseList'
-    || route.name === 'TaskAssignment'
-    || route.name === 'TestCaseExecutionCenter'
-  )) return '/test-execution'
-  if (route.path.startsWith('/testcases') && !route.params.projectId) return '/testcases'
+  if (['TaskAssignment', 'TestCaseExecutionCenter'].includes(route.name)) return '/test-execution'
+  if (route.name === 'ProjectTestCaseList' || route.path.startsWith('/testcases')) {
+    return route.query.library === 'dev_library' ? '/test-execution' : '/testcases'
+  }
+  if (route.path.startsWith('/settings/ai-models/')) return '/settings/ai-models'
+  if (route.path.startsWith('/settings/ai-skills/')) return '/settings/ai-skills'
   return route.path
 })
 
@@ -337,9 +245,6 @@ const breadcrumbs = computed(() => {
   return items
 })
 
-const currentRouteName = computed(() => route.name)
-
-
 const routeNameMap = {
   'Dashboard': '仪表盘',
   'Statistics': '数据统计',
@@ -349,6 +254,7 @@ const routeNameMap = {
   'TestCaseExecutionCenter': '用例执行',
   'ProjectTestCaseList': '用例列表', // Add mapping just in case breadcrumb logic falls through
   'TestCaseCreate': '创建用例',
+  'TestCaseDetail': '用例详情',
   'TestCaseEdit': '编辑用例',
   'ProjectList': '项目管理',
   'VersionList': '版本管理',
@@ -363,6 +269,8 @@ const routeNameMap = {
   'AiSkillList': 'AI 技能管理',
   'AiSkillCreate': '添加 AI 技能',
   'AiSkillEdit': '编辑 AI 技能',
+  'ApiIntegration': 'API文档',
+  'McpIntegration': 'MCP文档',
   'RecycleBin': '回收站'
 }
 
@@ -380,189 +288,101 @@ const handleCommand = (command) => {
 </script>
 
 <style scoped>
-.layout-container {
-  height: 100vh;
+.app-wrapper {
+  height: 100dvh;
+  --current-color: #3b82f6;
+  --navigation-ink: #34445b;
+  --navigation-border: #e5eaf1;
 }
-.aside {
-  background-color: #1e293b;
-  color: #fff;
-  transition: width 0.2s ease;
-  box-shadow: 2px 0 8px rgb(15 23 42 / 18%);
-  z-index: 10;
+.drawer-bg {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  background: rgb(0 0 0 / 30%);
+}
+.main-container {
+  height: 100%;
   display: flex;
   flex-direction: column;
-}
-.aside :deep(.el-menu-vertical:not(.el-menu--collapse)) {
-  width: 224px;
-}
-.logo {
-  height: 56px;
-  line-height: 56px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 18px;
-  font-weight: 600;
-  color: #fff;
-  background-color: #172033;
-  overflow: hidden;
-  white-space: nowrap;
-  transition: all 0.3s;
-}
-.logo-icon {
-  margin-right: 9px;
-  font-size: 22px;
-  color: #409EFF;
-}
-.logo.collapsed .logo-icon {
-  margin-right: 0;
-}
-.el-menu {
-  border-right: none;
-  flex: 1;
-  padding: 10px 0 16px;
-  overflow-y: auto;
-}
-.aside :deep(.el-menu) {
-  background-color: #1e293b;
-}
-.nav-section-label {
-  padding: 16px 20px 7px;
-  color: #7f8ea3;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  line-height: 1;
-}
-.aside :deep(.el-menu-item),
-.aside :deep(.el-sub-menu__title) {
-  position: relative;
-  width: auto;
-  height: 44px;
-  margin: 4px 10px;
-  padding-right: 12px !important;
-  border-radius: 8px;
-  color: #b8c4d6;
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 44px;
-  transition: background-color 0.18s ease, color 0.18s ease;
-}
-.aside :deep(.el-menu-item:hover),
-.aside :deep(.el-sub-menu__title:hover) {
-  background-color: rgb(255 255 255 / 5%);
-  color: #f3f8ff;
-}
-.aside :deep(.el-menu-item.is-active) {
-  background-color: #243c5a;
-  color: #f3f8ff;
-}
-.aside :deep(.el-menu-item.is-active::before) {
-  position: absolute;
-  top: 10px;
-  bottom: 10px;
-  left: -10px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: #409eff;
-  content: '';
-}
-.aside :deep(.el-menu-item .el-icon),
-.aside :deep(.el-sub-menu__title .el-icon) {
-  width: 18px;
-  margin-right: 10px;
-  color: inherit;
-  font-size: 18px;
-  vertical-align: -3px;
-}
-.aside :deep(.el-sub-menu .el-menu) {
-  background-color: #1b2638;
-}
-.aside :deep(.el-sub-menu .el-menu-item) {
   min-width: 0;
-  margin-top: 2px;
-  margin-bottom: 2px;
 }
-.aside :deep(.el-menu--collapse) {
-  width: 64px;
-  padding-top: 10px;
-}
-.aside :deep(.el-menu--collapse .el-menu-item),
-.aside :deep(.el-menu--collapse .el-sub-menu__title) {
-  width: 44px;
-  margin-right: auto;
-  margin-left: auto;
-  padding: 0 !important;
-}
-.aside :deep(.el-menu--collapse .el-menu-item .el-icon),
-.aside :deep(.el-menu--collapse .el-sub-menu__title .el-icon) {
-  margin: 0;
-}
-.header-left {
-  display: flex;
-  align-items: center;
-}
-.collapse-btn {
-  font-size: 20px;
-  cursor: pointer;
-  margin-right: 20px;
-  color: #606266;
-  transition: color 0.3s;
-}
-.collapse-btn:hover {
-  color: #409EFF;
-}
-.el-header {
-  background-color: #fff;
-  border-bottom: 1px solid #e6e6e6;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 20px;
-  box-shadow: 0 1px 4px rgba(0, 21, 41, 0.08);
-  z-index: 9;
-}
+.header-left,
 .header-right {
   display: flex;
   align-items: center;
-  gap: 20px;
+  gap: 12px;
+}
+.header-left {
+  min-width: 0;
+}
+.navbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 20px;
+  z-index: 9;
+  background: #fff;
+  border-bottom: 1px solid var(--navigation-border);
+}
+.navbar :deep(.el-breadcrumb) {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.navbar :deep(.el-breadcrumb__item:last-child .el-breadcrumb__inner) {
+  color: #172943;
+  font-weight: 650;
+}
+.mobile .navbar :deep(.el-breadcrumb),
+.mobile .username {
+  display: none;
+}
+.el-dropdown-link,
+.notification-badge {
+  display: flex;
+  align-items: center;
+  height: 38px;
+  border: 1px solid var(--navigation-border);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--navigation-ink);
+  cursor: pointer;
 }
 .el-dropdown-link {
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  color: #606266;
+  gap: 8px;
+  padding: 3px 8px 3px 4px;
+}
+.el-dropdown-link :deep(.el-avatar) {
+  background: #eaf2ff;
+  color: #3064a8;
 }
 .username {
-  margin-left: 8px;
-  margin-right: 8px;
-  font-weight: 500;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
 }
-
-/* Notification Styles */
 .notification-badge {
-  cursor: pointer;
-  padding: 0 8px;
-  height: 100%;
-  display: flex;
-  align-items: center;
+  justify-content: center;
+  width: 38px;
+}
+.notification-badge:hover,
+.el-dropdown-link:hover {
+  background: #f1f6fd;
+}
+.notification-badge:focus-visible,
+.el-dropdown-link:focus-visible {
+  outline: 2px solid #3b82f6;
+  outline-offset: 2px;
 }
 .notification-badge .el-icon {
-  font-size: 20px;
-  color: #606266;
+  display: flex;
+  font-size: 18px;
 }
-.notification-badge .el-icon.has-unread {
-  color: #F56C6C;
-  animation: bell-shake 2s infinite;
-}
-@keyframes bell-shake {
-  0% { transform: rotate(0); }
-  10% { transform: rotate(15deg); }
-  20% { transform: rotate(-10deg); }
-  30% { transform: rotate(5deg); }
-  40% { transform: rotate(-5deg); }
-  50% { transform: rotate(0); }
-  100% { transform: rotate(0); }
+.notification-badge .has-unread {
+  color: #c63846;
 }
 
 .notification-list {

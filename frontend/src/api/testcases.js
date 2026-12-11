@@ -4,6 +4,8 @@ export const getTestCases = (params) => {
   return api.get('testcases/', { params })
 }
 
+export const getTestCaseLibraryTotals = () => api.get('testcases/library-totals/')
+
 export const getTestCase = (id) => {
   return api.get(`testcases/${id}/`)
 }

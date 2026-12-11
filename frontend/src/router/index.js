@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { canAccessRoute } from './permissions'
 import Layout from '../components/Layout.vue'
 import Dashboard from '../views/Dashboard.vue'
 import TestCaseList from '../views/testcases/TestCaseList.vue'
@@ -106,6 +107,18 @@ const routes = [
         meta: { roles: ['admin', 'manager'] }
       },
       {
+        path: 'integrations/api',
+        name: 'ApiIntegration',
+        component: () => import('../views/integrations/IntegrationGuide.vue'),
+        props: { channel: 'api' }
+      },
+      {
+        path: 'integrations/mcp',
+        name: 'McpIntegration',
+        component: () => import('../views/integrations/IntegrationGuide.vue'),
+        props: { channel: 'mcp' }
+      },
+      {
         path: 'recycle-bin',
         name: 'RecycleBin',
         component: () => import('../views/admin/RecycleBin.vue'),
@@ -173,9 +186,7 @@ router.beforeEach((to, from, next) => {
 
   if (to.name !== 'Login' && !token) {
     next({ name: 'Login' })
-  } else if (to.meta.requiresAdmin && role !== 'admin') {
-    next({ name: 'Dashboard' }) // Redirect non-admins to Dashboard
-  } else if (to.meta.roles && !to.meta.roles.includes(role)) {
+  } else if (!canAccessRoute(to.meta, role)) {
     next({ name: 'Dashboard' })
   } else {
     next()

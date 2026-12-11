@@ -3,10 +3,22 @@
     <el-card shadow="never">
       <template #header>
         <div class="card-header">
-          <div class="left">
+          <div class="list-toolbar-title">
             <h3>{{ currentVersionName ? currentVersionName + ' ' : '' }}用例列表</h3>
           </div>
-          <div class="right">
+          <div class="filter-toolbar-left">
+            <el-checkbox v-model="filters.myTasks" @change="handleSearch" label="只看我的" />
+            <el-button link type="primary" :aria-expanded="filtersExpanded" @click="filtersExpanded = !filtersExpanded">
+              {{ filtersExpanded ? '收起筛选' : '展开筛选' }}
+              <el-icon class="filter-toggle-icon" :class="{ expanded: filtersExpanded }"><ArrowDown /></el-icon>
+            </el-button>
+            <el-tag v-if="activeFilterCount" type="info" size="small">已选 {{ activeFilterCount }} 项</el-tag>
+          </div>
+          <div class="filter-toolbar-actions">
+            <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
+            <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
+          </div>
+          <div class="list-toolbar-actions">
             <el-button v-if="canAssign && selectedProjectId && isExecutionLibrary" type="warning" icon="User" @click="goToAssignment">
               任务分配
             </el-button>
@@ -15,7 +27,7 @@
             </el-button>
             
             <template v-if="canImport">
-              <el-dropdown style="margin-left: 10px;" @command="handleImportCommand">
+              <el-dropdown @command="handleImportCommand">
                 <el-button icon="Upload">
                   导入用例 <el-icon class="el-icon--right"><arrow-down /></el-icon>
                 </el-button>
@@ -35,7 +47,7 @@
               />
             </template>
 
-            <el-dropdown style="margin-left: 10px;" @command="handleExport">
+            <el-dropdown @command="handleExport">
               <el-button icon="Download">
                 导出用例 <el-icon class="el-icon--right"><arrow-down /></el-icon>
               </el-button>
@@ -50,7 +62,7 @@
             <!-- Column Settings -->
             <el-popover placement="bottom-end" title="显示列设置" :width="200" trigger="click">
               <template #reference>
-                 <el-button icon="Setting" circle style="margin-left: 10px;" title="自定义显示列" />
+                 <el-button icon="Setting" circle title="自定义显示列" />
               </template>
               <div class="column-settings-list">
                 <el-checkbox v-model="columnSettings.id" value="ID" style="display: block">ID</el-checkbox>
@@ -75,22 +87,7 @@
       </template>
 
         <!-- 筛选栏 -->
-        <el-form :model="filters" class="filters" label-width="76px">
-          <div class="filter-toolbar">
-            <div class="filter-toolbar-left">
-              <span class="filter-heading">筛选条件</span>
-              <el-checkbox v-model="filters.myTasks" @change="handleSearch" label="只看我的" />
-              <el-button link type="primary" :aria-expanded="filtersExpanded" @click="filtersExpanded = !filtersExpanded">
-                {{ filtersExpanded ? '收起筛选' : '展开筛选' }}
-                <el-icon class="filter-toggle-icon" :class="{ expanded: filtersExpanded }"><ArrowDown /></el-icon>
-              </el-button>
-              <el-tag v-if="activeFilterCount" type="info" size="small">已选 {{ activeFilterCount }} 项</el-tag>
-            </div>
-            <div class="filter-toolbar-actions">
-              <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
-              <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
-            </div>
-          </div>
+        <el-form :model="filters" class="filters" :class="{ 'filters-expanded': filtersExpanded }" label-width="76px">
           <el-collapse-transition>
           <el-row v-show="filtersExpanded" :gutter="20" class="advanced-filters">
             <template v-if="!props.projectId">
@@ -226,6 +223,7 @@
         @sort-change="handleSortChange"
         v-loading="loading"
         border
+        scrollbar-always-on
         stripe
       >
         <el-table-column v-if="canEdit" type="selection" width="55" align="center" />
@@ -244,7 +242,11 @@
           </template>
         </el-table-column>
         <el-table-column v-if="columnSettings.test_data" prop="test_data" label="测试数据" min-width="150" show-overflow-tooltip sortable="custom" />
-        <el-table-column v-if="columnSettings.expected" prop="expected" label="预期结果" min-width="200" show-overflow-tooltip sortable="custom" />
+        <el-table-column v-if="columnSettings.expected" prop="expected" label="预期结果" min-width="200" sortable="custom">
+          <template #default="{ row }">
+            <div class="expected-cell">{{ formatTestCaseText(row.expected) }}</div>
+          </template>
+        </el-table-column>
         <el-table-column v-if="columnSettings.priority" prop="priority" label="优先级" width="100" align="center" sortable="custom">
           <template #default="scope">
             <el-tag :type="getPriorityType(scope.row.priority)">{{ getPriorityLabel(scope.row.priority) }}</el-tag>
@@ -295,16 +297,16 @@
           </template>
         </el-table-column>
         <el-table-column v-if="columnSettings.operation" label="操作" width="150" align="center" fixed="right">
-          <template #default="scope">
-            <el-tooltip content="查看" placement="top">
-              <el-button link type="primary" :icon="View" @click="openViewDialog(scope.row.id)"></el-button>
-            </el-tooltip>
-            <el-tooltip v-if="canEdit || scope.row.assigned_to === currentUserId" content="编辑" placement="top">
-              <el-button link type="primary" :icon="Edit" @click="openEditDialog(scope.row.id)"></el-button>
-            </el-tooltip>
-            <el-tooltip v-if="canDelete" content="删除" placement="top">
-              <el-button link type="danger" :icon="Delete" @click="handleDelete(scope.row)"></el-button>
-            </el-tooltip>
+          <template #default="{ row }">
+            <button type="button" class="case-row-action" title="查看" aria-label="查看" @click="openViewDialog(row.id)">
+              <View aria-hidden="true" />
+            </button>
+            <button v-if="canEdit || row.assigned_to === currentUserId" type="button" class="case-row-action" title="编辑" aria-label="编辑" @click="openEditDialog(row.id)">
+              <Edit aria-hidden="true" />
+            </button>
+            <button v-if="canDelete" type="button" class="case-row-action case-row-action-danger" title="删除" aria-label="删除" @click="handleDelete(row)">
+              <Delete aria-hidden="true" />
+            </button>
           </template>
         </el-table-column>
       </el-table>
@@ -470,6 +472,7 @@
 </template>
 
 <script setup>
+import { formatTestCaseText } from '@/composables/formatTestCaseText'
 import { ref, reactive, onMounted, watch, computed, h } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -566,7 +569,7 @@ const props = defineProps({
   }
 })
 
-const pageSizes = [10, 20, 50, 100, 200, 500]
+const pageSizes = [10, 20, 50, 100]
 const pageSizeStorageKey = 'testcases'
 const pagination = reactive({
   page: 1,
@@ -1372,34 +1375,64 @@ const navigateDetail = async (direction) => {
 
 <style scoped>
 .test-case-list {
-  padding: 20px;
+  padding-bottom: 20px;
+}
+.card-header,
+.filter-toolbar-left,
+.filter-toolbar-actions,
+.list-toolbar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .card-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
+  column-gap: 16px;
 }
-.filters {
-  margin-bottom: 20px;
+.list-toolbar-actions {
+  position: relative;
+  padding-inline-start: 16px;
 }
-.filter-toolbar,
-.filter-toolbar-left,
-.filter-toolbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
+.list-toolbar-actions::before {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 50%;
+  width: 1px;
+  height: 24px;
+  transform: translateY(-50%);
+  background: var(--el-border-color);
+  content: '';
 }
-.filter-toolbar {
-  justify-content: space-between;
-  flex-wrap: wrap;
-  padding: 2px 0 12px;
+.list-toolbar-title {
+  flex: 1 1 180px;
+  min-width: 0;
 }
-.filter-toolbar-left {
-  flex-wrap: wrap;
+.list-toolbar-title h3 {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.filter-heading {
-  color: #606266;
-  font-weight: 600;
+.filter-toolbar-left :deep(.el-checkbox),
+.filter-toolbar-actions :deep(.el-button),
+.list-toolbar-actions :deep(.el-button) {
+  margin: 0;
+}
+@media (min-width: 1280px) {
+  .card-header,
+  .filter-toolbar-left,
+  .filter-toolbar-actions,
+  .list-toolbar-actions {
+    flex-wrap: nowrap;
+  }
+  .filter-toolbar-left,
+  .filter-toolbar-actions,
+  .list-toolbar-actions {
+    flex-shrink: 0;
+  }
+}
+.filters-expanded {
+  margin-bottom: 16px;
 }
 .filter-toggle-icon {
   margin-left: 4px;
@@ -1411,7 +1444,6 @@ const navigateDetail = async (direction) => {
 .advanced-filters {
   width: 100%;
   padding-top: 12px;
-  border-top: 1px solid #ebeef5;
 }
 .advanced-filters :deep(.el-form-item) {
   margin-bottom: 14px;
@@ -1533,5 +1565,43 @@ const navigateDetail = async (direction) => {
   max-height: 100px;
   overflow-y: auto;
   line-height: 1.5;
+}
+.expected-cell {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.case-row-action {
+  --case-action-color: var(--el-color-primary);
+  --case-action-hover: var(--el-color-primary-light-3);
+  display: inline-grid;
+  place-items: center;
+  vertical-align: middle;
+  min-inline-size: 28px;
+  min-block-size: 28px;
+  padding: 4px;
+  border: 0;
+  border-radius: var(--el-border-radius-base);
+  background: transparent;
+  color: var(--case-action-color);
+  cursor: pointer;
+}
+.case-row-action + .case-row-action {
+  margin-inline-start: 6px;
+}
+.case-row-action-danger {
+  --case-action-color: var(--el-color-danger);
+  --case-action-hover: var(--el-color-danger-light-3);
+}
+.case-row-action:hover {
+  color: var(--case-action-hover);
+}
+.case-row-action:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+.case-row-action svg {
+  inline-size: 14px;
+  block-size: 14px;
 }
 </style>

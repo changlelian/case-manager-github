@@ -3,33 +3,27 @@
     <el-card shadow="never">
       <template #header>
         <div class="card-header">
-          <div class="left">
-            <h3>项目管理</h3>
-          </div>
-          <div class="right">
-            <el-button type="primary" icon="Plus" @click="handleCreate">
-              新建项目
-            </el-button>
-          </div>
+          <h3>项目管理</h3>
+          <el-form inline :model="filters" class="filters" @submit.prevent="fetchProjects">
+            <el-form-item label="名称">
+              <el-input v-model="filters.name" placeholder="输入名称搜索" clearable />
+            </el-form-item>
+            <el-form-item label="状态">
+              <el-select v-model="filters.status" placeholder="选择状态" clearable style="width: 150px">
+                <el-option label="进行中" value="active" />
+                <el-option label="已归档" value="archived" />
+              </el-select>
+            </el-form-item>
+            <el-form-item>
+              <el-button type="primary" icon="Search" native-type="submit">查询</el-button>
+              <el-button icon="Refresh" @click="resetFilters">重置</el-button>
+            </el-form-item>
+          </el-form>
+          <el-button class="create-project" type="primary" icon="Plus" @click="handleCreate">
+            新建项目
+          </el-button>
         </div>
       </template>
-
-      <!-- 筛选栏 -->
-      <el-form :inline="true" :model="filters" class="filters">
-        <el-form-item label="名称">
-          <el-input v-model="filters.name" placeholder="输入名称搜索" clearable />
-        </el-form-item>
-        <el-form-item label="状态">
-          <el-select v-model="filters.status" placeholder="选择状态" clearable style="width: 150px">
-            <el-option label="进行中" value="active" />
-            <el-option label="已归档" value="archived" />
-          </el-select>
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" icon="Search" @click="fetchProjects">查询</el-button>
-          <el-button icon="Refresh" @click="resetFilters">重置</el-button>
-        </el-form-item>
-      </el-form>
 
       <!-- 表格 -->
       <el-table
@@ -44,6 +38,11 @@
         <el-table-column prop="owner" label="负责人" width="120">
           <template #default="scope">
              {{ getUserName(scope.row.owner) }}
+          </template>
+        </el-table-column>
+        <el-table-column label="项目成员" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ row.members_info?.map(member => member.username).join('、') || '—' }}
           </template>
         </el-table-column>
         <el-table-column prop="status" label="状态" width="100" align="center">
@@ -319,15 +318,27 @@ onMounted(() => {
 
 <style scoped>
 .project-list {
-  padding: 20px;
+  padding-bottom: 20px;
 }
 .card-header {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+}
+.card-header h3 {
+  margin: 0;
 }
 .filters {
-  margin-bottom: 20px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.filters :deep(.el-form-item) {
+  margin: 0;
+}
+.create-project {
+  margin-inline-start: auto;
 }
 .pagination-container {
   margin-top: 20px;

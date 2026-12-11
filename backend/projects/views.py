@@ -42,6 +42,9 @@ class ProjectCaseTypeViewSet(viewsets.ModelViewSet):
 
     def list(self, request, *args, **kwargs):
         project_id = request.query_params.get('project')
+        if project_id == 'all':
+            queryset = self.get_queryset().order_by('project__name', 'project_id', 'sort_order', 'id')
+            return Response(self.get_serializer(queryset, many=True).data)
         if not project_id:
             raise ValidationError({'project': '请选择项目'})
         if not str(project_id).isdigit():
@@ -85,7 +88,18 @@ class ProjectViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         try:
             user = self.request.user
-            queryset = Project.objects.all().order_by('-created_at')
+            versions = Version.objects.annotate(
+                case_count=models.Count(
+                    'testcases',
+                    filter=models.Q(
+                        testcases__is_deleted=False,
+                        testcases__project_id=models.F('project_id'),
+                    ),
+                ),
+            )
+            queryset = Project.objects.prefetch_related(
+                models.Prefetch('versions', queryset=versions),
+            ).order_by('-created_at')
             
             if user.is_superuser or getattr(user, 'role', '') == 'admin':
                 return queryset

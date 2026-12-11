@@ -216,6 +216,16 @@ let chartInstance = null
 
 const releaseNotes = [
   {
+    date: '2026-12-11',
+    version: 'v3.2.2',
+    title: '用例管理与通知体验优化',
+    items: [
+      '统一后台页面边距和筛选布局，基线库与执行库显示实际用例数。项目管理显示成员，用例类型可按项目新增和查看。',
+      '成员备注保存后立即置顶，变更记录分列对照修改前后的内容。通知渠道支持自定义名称，备注的机器人通知在后台发送。',
+      '二次开发菜单提供 API 文档和 MCP 文档，可按目录跳转和复制代码。',
+    ],
+  },
+  {
     date: '2026-11-18',
     version: 'v3.2.0',
     title: 'MCP 与外部用例查询',
@@ -563,7 +573,7 @@ onUnmounted(() => {
 .dashboard {
   position: relative;
   min-height: 100%;
-  padding: 24px;
+  padding-bottom: 24px;
   background:
     linear-gradient(180deg, #edf2f8 0, #f7f9fc 280px, #f4f7fb 100%);
   color: #12243a;
@@ -1016,7 +1026,7 @@ onUnmounted(() => {
 }
 
 @media (max-width: 767px) {
-  .dashboard { padding: 16px; }
+  .dashboard { padding-bottom: 16px; }
   .dashboard-hero { grid-template-columns: 1fr; gap: 20px; min-height: 0; padding: 24px 20px 20px; }
   .hero-content { grid-row: auto; }
   .hero-content h2 { font-size: 26px; }

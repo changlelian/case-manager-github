@@ -217,10 +217,13 @@ onMounted(() => {
 
 <style scoped>
 .recycle-bin {
-  padding: 20px;
+  padding-bottom: 20px;
 }
 .header {
   margin-bottom: 20px;
+}
+.header h2 {
+  margin-top: 0;
 }
 .pagination-container {
   margin-top: 20px;

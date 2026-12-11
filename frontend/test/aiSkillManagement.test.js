@@ -20,12 +20,13 @@ test('AI skill API client addresses the file-backed skill collection by slug', (
 
 test('AI skill routes and system navigation are administrator-only', () => {
   const routerSource = readSource('src/router/index.js')
+  const sidebarSource = readSource('src/components/Sidebar/index.vue')
   const layoutSource = readSource('src/components/Layout.vue')
 
   assert.match(routerSource, /path: 'settings\/ai-skills',[\s\S]*?name: 'AiSkillList',[\s\S]*?meta: \{ requiresAdmin: true \}/)
   assert.match(routerSource, /path: 'settings\/ai-skills\/new',[\s\S]*?name: 'AiSkillCreate',[\s\S]*?meta: \{ requiresAdmin: true \}/)
   assert.match(routerSource, /path: 'settings\/ai-skills\/:slug',[\s\S]*?name: 'AiSkillEdit',[\s\S]*?meta: \{ requiresAdmin: true \}/)
-  assert.match(layoutSource, /<el-menu-item index="\/settings\/ai-models">[\s\S]*?<el-menu-item index="\/settings\/ai-skills">[\s\S]*?AI 技能管理/)
+  assert.match(sidebarSource, /path: '\/settings\/ai-models'[\s\S]*?path: '\/settings\/ai-skills', title: 'AI 技能管理'/)
   assert.match(layoutSource, /'AiSkillList': 'AI 技能管理'/)
   assert.match(layoutSource, /'AiSkillCreate': '添加 AI 技能'/)
   assert.match(layoutSource, /'AiSkillEdit': '编辑 AI 技能'/)
