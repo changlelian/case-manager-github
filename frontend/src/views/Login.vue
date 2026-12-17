@@ -3,30 +3,52 @@
     class="login-container"
     :style="{ '--login-cover': `url(${loginIndustrialWorkshop})` }"
   >
-    <section class="login-intro" aria-label="生产现场">
-      <p class="eyebrow">TEST CASE MANAGEMENT</p>
-      <h1>让每一次测试<br><strong>都有迹可循</strong></h1>
-      <p class="intro-copy">从需求到交付，沉淀清晰、可靠、可追溯的质量资产。</p>
-      <div class="scene-caption">
-        <span class="scene-caption-dot"></span>
-        生产现场 · 品质先行
-      </div>
+    <LoginGoldStream />
+    <section class="login-intro" aria-labelledby="platform-title">
+      <p class="eyebrow" lang="en">AOTAI <span></span> INTELLIGENT TESTING</p>
+      <h1 id="platform-title" class="gilded">AI测试管理平台</h1>
+      <p class="intro-copy">从用例编写到自动执行，让每一次测试都有迹可循。</p>
+      <ol class="automation-flow gilded" aria-label="AI 自动化测试流程">
+        <li>
+          <svg viewBox="0 0 32 32" aria-hidden="true">
+            <path d="M23 16v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h10M9 11h5M9 16h8M9 21h5" />
+            <path d="M23 2c.8 5.2 1.8 6.2 7 7-5.2.8-6.2 1.8-7 7-.8-5.2-1.8-6.2-7-7 5.2-.8 6.2-1.8 7-7Z" />
+          </svg>
+          用例管理
+        </li>
+        <li>
+          <svg viewBox="0 0 32 32" aria-hidden="true">
+            <rect x="5" y="3" width="22" height="16" rx="2" />
+            <path d="m14 8 5 3-5 3zM16 19v5M5 26v-2h22v2M16 24v2" />
+            <path stroke-width="3.5" d="M5 28h.01M16 28h.01M27 28h.01" />
+          </svg>
+          AI 自动化测试
+        </li>
+        <li>
+          <svg viewBox="0 0 32 32" aria-hidden="true">
+            <path d="M13 28H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h15a2 2 0 0 1 2 2v6M9 10h9M9 15h5M9 20h2" />
+            <circle cx="22" cy="22" r="7.5" />
+            <path d="m20.5 19 4.5 3-4.5 3z" />
+          </svg>
+          报告回放
+        </li>
+      </ol>
     </section>
 
     <el-card class="login-card">
-      <div class="login-header">
-        <div class="logo-wrapper">
-          <img src="@/assets/vue.svg" alt="AOTAI" class="logo-img" />
-        </div>
-        <h2>山东奥太测试用例管理系统</h2>
-        <p>欢迎登录，请使用您的账号继续</p>
+      <div class="brand">
+        <span class="logo-img" role="img" aria-label="AOTAI"></span>
+        <span class="brand-name gilded">山东奥太电气有限公司</span>
       </div>
-      <el-form :model="form" @submit.prevent="handleLogin" size="large">
+      <h2 id="login-title" class="gilded">账号登录</h2>
+      <el-form :model="form" @submit.prevent="handleLogin" size="large" aria-labelledby="login-title">
         <el-form-item>
           <el-input 
             v-model="form.username" 
             placeholder="用户名" 
-            prefix-icon="User"
+            :prefix-icon="User"
+            aria-label="用户名"
+            autocomplete="username"
           />
         </el-form-item>
         <el-form-item>
@@ -34,12 +56,14 @@
             v-model="form.password" 
             type="password" 
             placeholder="密码" 
-            prefix-icon="Lock"
+            :prefix-icon="Lock"
+            aria-label="密码"
+            autocomplete="current-password"
             show-password
           />
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" native-type="submit" :loading="loading" style="width: 100%">
+          <el-button type="primary" native-type="submit" :loading="loading">
             登录
           </el-button>
         </el-form-item>
@@ -56,7 +80,7 @@
     <el-dialog
       v-model="changePasswordVisible"
       title="修改密码"
-      width="400px"
+      width="min(400px, 94vw)"
       :close-on-click-modal="false"
       :close-on-press-escape="false"
       :show-close="false"
@@ -118,6 +142,7 @@ import { useRouter } from 'vue-router'
 import api from '@/api'
 import { ElMessage } from 'element-plus'
 import { User, Lock } from '@element-plus/icons-vue'
+import LoginGoldStream from './LoginGoldStream.vue'
 import loginIndustrialWorkshop from '@/assets/login-industrial-workshop.jpg'
 import { version as appVersion } from '../../package.json'
 
@@ -238,203 +263,355 @@ const handleLogout = () => {
 
 <style scoped>
 .login-container {
+  --gold: #f1cb87;
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  justify-content: space-between;
+  gap: 40px;
   min-height: 100vh;
-  box-sizing: border-box;
-  padding: clamp(32px, 7vw, 112px);
-  overflow: hidden;
+  min-height: 100svh;
+  padding: 48px clamp(48px, 7.5vw, 208px) max(48px, 10vh);
   position: relative;
+  overflow: hidden;
   isolation: isolate;
-  background: var(--login-cover) center / cover no-repeat;
+  background: #111315;
 }
+.login-container::after,
 .login-container::before {
   content: '';
   position: absolute;
-  z-index: -1;
   inset: 0;
-  background:
-    linear-gradient(90deg, rgba(7, 21, 37, 0.92) 0%, rgba(10, 30, 50, 0.84) 36%, rgba(8, 25, 42, 0.45) 62%, rgba(6, 17, 29, 0.72) 100%),
-    linear-gradient(0deg, rgba(7, 19, 33, 0.32), rgba(7, 19, 33, 0.32));
+  pointer-events: none;
 }
 .login-container::after {
-  content: '';
-  position: absolute;
-  z-index: -1;
-  width: min(48vw, 680px);
-  height: min(48vw, 680px);
-  top: -32%;
-  left: 18%;
-  border: 1px solid rgba(160, 216, 255, 0.22);
-  border-radius: 50%;
-  box-shadow: 0 0 0 44px rgba(160, 216, 255, 0.035), 0 0 0 112px rgba(160, 216, 255, 0.025);
+  z-index: -3;
+  right: -26%;
+  background: var(--login-cover) center / cover no-repeat;
+  filter: grayscale(90%) sepia(38%);
+}
+.login-container::before {
+  z-index: -2;
+  background:
+    linear-gradient(0deg, #090b0e 0%, rgba(9, 11, 14, .65) 18%, transparent 46%, rgba(10, 12, 15, .58)),
+    linear-gradient(90deg, rgba(10, 13, 17, .97), rgba(14, 17, 21, .87) 32%, rgba(17, 18, 22, .38) 56%, rgba(8, 11, 16, .91)),
+    radial-gradient(ellipse 20% 32% at 53% 62%, #ffae416b, transparent);
 }
 .login-intro {
-  max-width: 550px;
-  color: #fff;
-  animation: enter-left 600ms ease-out both;
+  color: #fff7e8;
 }
 .eyebrow {
-  margin: 0;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.18em;
-}
-.eyebrow {
-  color: #91d7ff;
-}
-.login-intro h1 {
-  margin: 22px 0 20px;
-  font-size: clamp(40px, 4vw, 64px);
-  font-weight: 400;
-  line-height: 1.22;
-  letter-spacing: 0.03em;
-}
-.login-intro h1 strong {
-  color: #75caff;
-  font-weight: 700;
-}
-.intro-copy {
-  max-width: 410px;
-  margin: 0;
-  color: rgba(235, 246, 255, 0.76);
-  font-size: 16px;
-  line-height: 1.8;
-}
-.scene-caption {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-top: 56px;
-  color: rgba(232, 245, 255, 0.68);
-  font-size: 13px;
-  letter-spacing: 0.08em;
+  gap: 16px;
+  margin: 0;
+  color: var(--gold);
+  font-size: clamp(11px, .85vw, 15px);
+  font-weight: 600;
+  letter-spacing: .21em;
 }
-.scene-caption-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #75caff;
-  box-shadow: 0 0 0 6px rgba(117, 202, 255, 0.16);
+.eyebrow span {
+  width: 40px;
+  height: 1px;
+  background: currentColor;
+}
+.login-intro h1 {
+  margin: 22px 0 18px;
+  font-size: clamp(45px, 4.8vw, 98px);
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: .055em;
+  white-space: nowrap;
+  --foil: linear-gradient(177deg, #ba781e 4%, #f6c666 15%, #fff8cf 30%, #ffdb88 43%,
+    #d89636 52%, #f5be54 59%, #fff1ac 76%, #c88c34 91%, #f9ca73);
+}
+.gilded {
+  width: fit-content;
+  color: var(--gold);
+}
+@supports (background-clip: text) or (-webkit-background-clip: text) {
+  .login-intro h1 {
+    -webkit-text-stroke: .5px #fff1b796;
+    filter: drop-shadow(0 1px 0 #75401b) drop-shadow(0 4px 8px #0004);
+  }
+  .gilded {
+    /* Only the reflection moves. The brushed texture and gold base stay in the glyphs. */
+    background-image:
+      linear-gradient(112deg, transparent 39%, #ffcc4766 43%, #fff1a3a1 46%, #fffef4 48.5%,
+        #fffce9 49.6%, #ffe49763 51.5%, #fffadaac 53.5%, transparent 56%),
+      repeating-linear-gradient(-45deg, #fff5c816, transparent 1px, #6f3c140d 2px, transparent 3px),
+      var(--foil);
+    background-size: 250% 100%, 100% 100%, 100% 100%;
+    background-repeat: no-repeat;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: gild 6s linear -1s infinite;
+  }
+}
+@keyframes gild {
+  from { background-position: 100% 0, 0 0, 0 0; }
+  to { background-position: 0 0, 0 0, 0 0; }
+}
+.intro-copy {
+  margin: 0;
+  font-size: clamp(15px, 1.15vw, 20px);
+  line-height: 1.8;
+  letter-spacing: .05em;
+  color: #e2ded5;
+}
+.automation-flow {
+  display: flex;
+  align-items: center;
+  margin: clamp(36px, 3.4vw, 66px) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: clamp(14px, 1.05vw, 18px);
+  --foil: linear-gradient(#ffefbb, #eac376 60%, #ffe4ac);
+}
+.automation-flow li {
+  display: flex;
+  align-items: center;
+  gap: .65em;
+  white-space: nowrap;
+}
+.automation-flow svg {
+  width: 1.85em;
+  height: 1.85em;
+  fill: none;
+  stroke: var(--gold);
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.automation-flow li + li::before {
+  content: '';
+  width: clamp(24px, 3vw, 64px);
+  height: 1px;
+  margin: 0 .65em 0 1.3em;
+  background: linear-gradient(90deg, #eec78342, #eec783aa, #eec78342);
 }
 .login-card {
-  width: min(100%, 450px);
-  flex: 0 0 auto;
-  border: 1px solid rgba(255, 255, 255, 0.7);
+  --foil: linear-gradient(174deg, #ffdf93 8%, #fff1c3 33%, #e3aa4d 55%, #ffe5a2 75%, #c7964c);
+  --field-bg: #111214;
+  --field-text: #fff5de;
+  color-scheme: dark;
+  width: min(100%, clamp(392px, 30vw, 456px));
+  flex: none;
   border-radius: 18px;
-  background: rgba(255, 255, 255, 0.94);
-  box-shadow: 0 28px 80px rgba(2, 12, 24, 0.38);
-  animation: enter-right 600ms 100ms ease-out both;
+  border: 1px solid transparent;
+  background:
+    linear-gradient(135deg, #302a20, #1b1b1b 38%, #161719 70%, #232019) padding-box,
+    linear-gradient(112deg, transparent 41%, #fff1be 49%, #ffe09a80 53%, transparent 59%) 100% 0 / 250% 100% no-repeat border-box,
+    linear-gradient(140deg, #dbb46b, #655030 40%, #55472e 62%, #c6954e) border-box;
+  animation: rim 6s linear -1s infinite;
+  box-shadow: 0 26px 72px #0008, inset 0 1px 14px #ffdd9006;
+}
+@keyframes rim {
+  from { background-position: 0 0, 100% 0, 0 0; }
+  to { background-position: 0 0, 0 0, 0 0; }
 }
 .login-card :deep(.el-card__body) {
-  padding: 44px 42px 34px;
+  padding: clamp(30px, 3vw, 48px) clamp(32px, 2.8vw, 44px) 30px;
 }
-.login-header {
-  text-align: center;
-  margin-bottom: 34px;
-}
-.logo-wrapper {
+.brand {
   display: flex;
+  align-items: center;
   justify-content: center;
-  margin-bottom: 12px;
+  gap: 16px;
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: .08em;
 }
 .logo-img {
-  width: auto;
-  height: 58px;
+  height: 50px;
+  aspect-ratio: 69 / 76;
+  background: linear-gradient(135deg, #e6ac51 12%, #ffefba 42%, #d49c41 70%, #ffdf9b);
+  mask: url('@/assets/vue.svg') center / contain no-repeat;
 }
-.login-header h2 {
-  margin: 10px 0 10px;
-  color: #17283a;
-  font-size: 26px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
+.brand-name {
+  padding-left: 16px;
+  border-left: 1px solid #a1804c;
+  white-space: nowrap;
 }
-.login-header p {
-  color: #7e8b98;
-  font-size: 14px;
-  margin: 0;
+.login-card h2 {
+  margin: 34px 0 22px;
+  font-size: 24px;
+  line-height: 1.4;
+  letter-spacing: .06em;
 }
 .login-card :deep(.el-form-item) {
-  margin-bottom: 20px;
+  margin-bottom: 18px;
+}
+.login-card :deep(.el-input) {
+  --el-input-bg-color: var(--field-bg);
+  --el-input-text-color: var(--field-text);
+  --el-input-placeholder-color: #ada99f;
+  --el-input-icon-color: #cbb185;
+  --el-input-border-color: #736142;
+  --el-input-hover-border-color: #ba995b;
+  --el-input-focus-border-color: var(--gold);
 }
 .login-card :deep(.el-input__wrapper) {
-  min-height: 42px;
+  min-height: 48px;
   border-radius: 8px;
-  box-shadow: 0 0 0 1px #dce5ed inset;
 }
 .login-card :deep(.el-input__wrapper.is-focus) {
-  box-shadow: 0 0 0 1px #258ad0 inset, 0 0 0 3px rgba(37, 138, 208, 0.12);
+  box-shadow: 0 0 0 1px var(--gold) inset, 0 0 0 3px #ebb95322;
+}
+.login-card :deep(.el-input__inner) {
+  caret-color: var(--gold);
+}
+.login-card :deep(.el-input__inner:-webkit-autofill),
+.login-card :deep(.el-input__inner:autofill) {
+  -webkit-text-fill-color: var(--field-text);
+  box-shadow: 0 0 0 1000px var(--field-bg) inset;
+}
+.login-card :deep(.el-input__password:hover) {
+  color: var(--gold);
 }
 .login-card :deep(.el-button--primary) {
-  height: 44px;
+  width: 100%;
+  height: 48px;
+  margin-top: 6px;
   border-radius: 8px;
-  border: 0;
-  background: linear-gradient(100deg, #147ac2, #38a5e8);
-  box-shadow: 0 10px 20px rgba(20, 122, 194, 0.22);
-  font-size: 15px;
-  font-weight: 600;
+  border: 1px solid #f0c984;
+  background-image:
+    linear-gradient(112deg, transparent 39%, #ffe49875 44%, #fff5cfde 48%, #fff9df 49%,
+      #ffedac6b 51%, #fff4c891 53%, transparent 58%),
+    repeating-linear-gradient(-45deg, #fff6c516, transparent 1px, #8e56140a 2px, transparent 3px),
+    linear-gradient(112deg, #cc9138, #ebbb67 23%, #ffdf94 48%, #e7b764 78%, #d59c42);
+  background-size: 250% 100%, 100% 100%, 100% 100%;
+  background-repeat: no-repeat;
+  animation: gild 6s linear -.55s infinite;
+  color: #281b09;
+  box-shadow: inset 0 1px 0 #fff3be80, 0 5px 20px #dfac481f;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: .15em;
+}
+.login-card :deep(.el-button--primary.is-loading) {
+  animation-play-state: paused;
 }
 .login-card :deep(.el-button--primary:hover) {
-  background: linear-gradient(100deg, #0f6eae, #2898dc);
+  filter: brightness(1.08);
+}
+.login-card :deep(.el-button--primary:focus-visible) {
+  outline: 2px solid var(--gold);
+  outline-offset: 3px;
 }
 .login-footer {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  margin-top: 30px;
   text-align: center;
-  margin-top: 28px;
   font-size: 12px;
-  color: #a2adba;
+  color: #b7ad9e;
 }
 .login-release {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   gap: 4px 12px;
-  color: #7f8d9b;
 }
 .login-version {
-  letter-spacing: 0.04em;
+  letter-spacing: .04em;
 }
-@keyframes enter-left {
-  from {
-    opacity: 0;
-    transform: translateX(-18px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-@keyframes enter-right {
-  from {
-    opacity: 0;
-    transform: translateX(18px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-@media (max-width: 880px) {
+@media (min-width: 961px) and (max-width: 1150px) {
   .login-container {
-    justify-content: center;
-    padding: 28px;
+    padding-inline: 5vw;
   }
-  .login-intro {
+  .automation-flow li + li::before {
+    width: 22px;
+    margin: 0 .15em 0 .8em;
+  }
+}
+@media (max-width: 960px) {
+  .login-container {
+    flex-direction: column;
+    justify-content: center;
+    padding: 32px 20px max(40px, 8vh);
+    gap: 30px;
+  }
+  .login-container::after {
+    right: 0;
+  }
+  .login-container::before {
+    background: linear-gradient(#101318e0, #1714109c, #0a0c0ff2);
+  }
+  .eyebrow,
+  .intro-copy {
     display: none;
   }
+  .login-intro h1 {
+    font-size: clamp(28px, 9.8vw, 48px);
+    margin: 0 auto;
+  }
+  .automation-flow {
+    margin: 12px auto 0;
+    justify-content: center;
+    font-size: 13px;
+  }
+  .automation-flow svg {
+    display: none;
+  }
+  .automation-flow li + li::before {
+    width: 16px;
+    background: #eec783aa;
+    margin: 0 .2em 0 .85em;
+  }
 }
-@media (max-width: 520px) {
+@media (max-width: 520px), (max-height: 680px) {
   .login-container {
-    padding: 18px;
+    padding-block: 20px max(26px, 6vh);
+    gap: 22px;
   }
   .login-card :deep(.el-card__body) {
-    padding: 36px 26px 28px;
+    padding: 28px 24px 24px;
   }
-  .login-header h2 {
-    font-size: 22px;
+  .brand {
+    gap: 10px;
+    font-size: clamp(15px, 4.8vw, 18px);
+    letter-spacing: .04em;
+  }
+  .brand-name {
+    padding-left: 10px;
+  }
+  .logo-img {
+    height: 42px;
+  }
+  .login-card h2 {
+    font-size: 21px;
+    margin: 24px 0 16px;
+  }
+  .login-footer {
+    margin-top: 22px;
+  }
+}
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .login-card,
+  .login-card :deep(.el-button--primary) {
+    animation: none;
+  }
+  .gilded {
+    animation: none;
+    background-position: 48% 0, 0 0, 0 0;
+  }
+}
+@media (forced-colors: active) {
+  .login-card {
+    border-color: CanvasText;
+  }
+  .logo-img {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .login-container .gilded {
+    color: CanvasText;
+    background: none;
+    filter: none;
+    -webkit-text-stroke: 0;
+    animation: none;
   }
 }
 </style>
