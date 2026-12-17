@@ -195,60 +195,55 @@ test('Skill preparation reuses the current connection without an IP or TCP query
   await assert.rejects(f.run(other), /应用概览授权/)
 })
 
-test('Midscene owns search and selection, only the selected device identity is read before connecting', async () => {
-  const id = '192.0.2.2'
-  const image = await sharp({ create: { width: 120, height: 100, channels: 3, background: 'white' } }).jpeg().toBuffer()
-  const fixedScreen = { evidence: async () => image, screenshotBase64: async () => image.toString('base64') }
-  const search = '左侧导航栏的「搜索传感器」按钮'
-  const single = [{ id: '测试机', authorized: true }]
-  const many = [{ id: '192.0.2.1', authorized: true }, { id, authorized: true }]
-  const ok = { complete: true, devices: single, selectedId: '测试机', canConnect: true }
-  const exact = { ...ok, devices: many, selectedId: id }
-  for (const [ip, seen, reason] of [
-    ['', ok], [id, exact],
-    ['', exact, /多台/],
-    ['', { ...ok, devices: [] }, /未发现/],
-    ['', { ...ok, complete: false }, /加载完整/],
-    ['', { ...ok, canConnect: false }, /可连接状态/],
-    ['', { ...ok, devices: [{ id: '测试机', authorized: false }] }, /授权目标/],
-    ['', { ...ok, selectedId: '另一台' }, /授权目标/],
-    [id, { ...exact, selectedId: '192.0.2.1' }, /授权目标/],
-    [id, { ...exact, devices: [many[1], many[1]] }, /授权目标/],
-    [id, ok, /授权目标/],
-  ]) {
+test('Skill mode uses a single aiAct then the original aiAssert, including task 114 and IP reuse', async () => {
+  for (const ip of ['', '192.0.2.101']) {
+    const item = skillFixture(ip)
+    const taps = ['左侧导航栏顶部的「搜索传感器」按钮（放大镜图标）',
+      '传感器列表中唯一的设备卡片，IP 192.0.2.101，以太网 · 正常可连接',
+      '已选设备区域「设备配置」下的蓝色「连接传感器」按钮']
+    let connected = false
     const calls = []
-    const f = simulate(skillFixture(ip), {
-      async aiQuery(prompt) {
-        assert.doesNotMatch(prompt, /红圈|坐标|点击位置/)
-        calls.push('identity')
-        return seen
-      },
+    const f = simulate(item, {
+      async aiQuery() { assert.fail('no second model decision before the click or after the assertion') },
       async aiAct() {
-        for (const description of [search, '刷新', '设备卡片 ' + (ip || '测试机') + ' 未连接', '连接传感器']) {
-          await f.device.guardAction('Tap', { locate: { description, center: [69, 219] } })
+        if (connected) return
+        for (const description of taps) {
+          await f.device.guardAction('Tap', { locate: { description } })
           calls.push(description)
         }
+        connected = true
       },
-    })
-    Object.assign(f.device, fixedScreen)
-    const r = await f.run()
-    assert.deepEqual(calls, [search, '刷新', '设备卡片 ' + (ip || '测试机') + ' 未连接', 'identity', ...(reason ? [] : ['连接传感器'])])
-    if (!reason) assert.ok(r.passed, r.actual)
-    else {
-      assert.equal(r.outcome, 'uncertain')
-      assert.match(r.actual, reason)
-      assert.equal(f.events.length, 1)
-    }
+      async aiAssert(text) { calls.push(text); return { pass: true } },
+      async aiInput() { calls.push('input') },
+    }, { readPeers: () => assert.fail('TCP checks are for legacy tasks only') })
+    assert.ok((await f.run()).passed)
+    assert.deepEqual(calls.slice(0, 5), [...taps, item.preconditions, 'input'])
+    calls.length = 0
+    assert.ok((await f.run()).passed)
+    assert.deepEqual(calls.slice(0, 2), [item.preconditions, 'input'])
   }
-  const reuse = simulate(skillFixture(id), { aiQuery: async () => ({ connectedIp: '192.0.2.1' }) })
-  assert.match((await reuse.run()).actual, /目标 IP/)
-  const repeat = simulate(skillFixture(), { aiQuery: async () => ok, async aiAct() {
-    for (let i = 0; i < 2; i++) await repeat.device.guardAction('Tap', { locate: { prompt: '连接传感器' } })
-  } })
-  Object.assign(repeat.device, fixedScreen)
-  assert.match((await repeat.run()).actual, /重复连接/)
-  repeat.device.screenshotBase64 = async () => (await sharp(image).negate().toBuffer()).toString('base64')
-  assert.match((await repeat.run()).actual, /界面已变化/)
+})
+
+test('Skill mode preserves explicit target, single connection and manual stop boundaries', async () => {
+  for (const [targets, reason] of [
+    [['传感器卡片 192.0.2.3'], /授权的传感器 IP/],
+    [['连接传感器', '连接传感器'], /重复连接/],
+    [['开启激光'], /禁止此操作/],
+  ]) {
+    const f = simulate(skillFixture('192.0.2.2'), { async aiAct() {
+      for (const prompt of targets) await f.device.guardAction('Tap', { locate: { prompt } })
+    } })
+    const result = await f.run()
+    assert.equal(result.outcome, 'uncertain')
+    assert.match(result.actual, reason)
+    assert.equal(f.events.length, 1)
+  }
+  const stopped = simulate(skillFixture(), { async aiAct() {
+    await stopped.device.guardAction('Tap', { locate: { prompt: '连接传感器' } })
+    assert.fail('stop received before dispatch')
+  } }, { waitForControl: async () => stopped.controller.abort() })
+  await assert.rejects(stopped.run(), { name: 'AbortError' })
+  assert.equal(stopped.device.guardAction, undefined)
 })
 
 test('real ComputerAgent and Midscene Test connect via Skill without a TCP probe and block business steps on a failed assertion', async () => {
@@ -261,10 +256,7 @@ test('real ComputerAgent and Midscene Test connect via Skill without a TCP probe
   })
   const tap = prompt => '<planning>tap</planning><log>tap</log><action-type>Tap</action-type>' +
     '<action-param-json>' + JSON.stringify({ locate: { prompt, point: [250, 250] } }) + '</action-param-json>'
-  const identity = '<data-json>' + JSON.stringify({
-    complete: true, devices: [{ id: '测试台', authorized: true }], selectedId: '测试台', canConnect: true,
-  }) + '</data-json>'
-  const replies = [tap('左侧导航栏的「搜索传感器」按钮'), tap('测试台'), tap('连接传感器'), identity, '<planning>done</planning><complete success="true">ok</complete>',
+  const replies = [tap('左侧导航栏的「搜索传感器」按钮'), tap('测试台'), tap('连接传感器'), '<planning>done</planning><complete success="true">ok</complete>',
     '<observation>未连接</observation><data-json>{"result":false}</data-json>']
   const queries = []
   const options = platformModelOptions({ name: 'offline', family: 'qwen4' }, async body => {
@@ -278,6 +270,8 @@ test('real ComputerAgent and Midscene Test connect via Skill without a TCP probe
       new AbortController().signal, { device })
     assert.equal(result.outcome, 'blocked', result.actual)
     assert.equal(commands.filter(c => c === 'tap').length, 3)
+    assert.equal(queries.length, 5)
+    assert.ok(queries.every(q => !q.includes('selectedId') && !q.includes('canConnect')))
     assert.ok(queries.every(q => q.includes('概览注入验证') && q.includes('编辑模块注入验证')))
     assert.equal(replies.length, 0)
   } finally { await agent.destroy() }

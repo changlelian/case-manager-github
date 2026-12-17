@@ -1,29 +1,27 @@
 import { isIPv4 } from 'node:net'
 import { effectFor, permitted } from './step-guard.mjs'
-import { skillConnection } from './skill-connection.mjs'
 
 // Permissions come from the frozen task, never from a prompt or the active screen.
 // Midscene decides how to reach a goal. This boundary only admits device actions.
-export function nativeActions(item, readPeers, env) {
+export function nativeActions(item, readPeers, device) {
   const { document, android } = item.native
   const config = item.policy.preparation
   const sensor = config?.sensor
-  let sensorIndex = -1, connection
+  const bySkill = sensor?.mode === 'skill'
+  let sensorIndex = -1
   if (sensor) {
     const grants = item.skills.filter(s => s.kind === 'overview').map(s => s.rules)
       .filter(r => r?.prepare_sensor || r?.reuse_sensor_ip)
-    const bySkill = sensor.mode === 'skill'
     const before = document.lifecycle.beforeEach
     sensorIndex = before.findIndex((s, i) => s.node === 'aiAct' &&
       (!sensor.ip || s.input.prompt.includes(sensor.ip)) &&
       before[i + 1]?.node === 'aiAssert' && before[i + 1].input.prompt === sensor.condition)
     const approved = grants.length && grants.every(r => (r.prepare_sensor === true) === bySkill &&
       (r.reuse_sensor_ip || '') === (sensor.ip || ''))
-    const supported = bySkill ? env?.device : !sensor.mode && sensor.ip && readPeers
+    const supported = bySkill ? device : !sensor.mode && sensor.ip && readPeers
     if (android || !approved || !supported || sensorIndex < 0 || (sensor.ip && !isIPv4(sensor.ip))) {
       throw new Error('传感器准备缺少匹配的 Windows 目标、应用概览授权或前置断言。')
     }
-    if (bySkill) connection = skillConnection(env, sensor)
   }
   let count = 0, selected = false, connected = false
 
@@ -63,26 +61,28 @@ export function nativeActions(item, readPeers, env) {
       }
       if (type !== 'Tap') return
       if (!target.trim()) throw new Error('准备操作缺少明确目标。')
-      // A device row can include a status like “未连接” next to its IP.
-      const connect = /(?<!未|已)连接|\bconnect\b/i.test(target)
+      // Device cards also display connection status, e.g. “以太网 · 正常可连接”.
+      const connect = /(?<!未|已|可|待)连接|\bconnect\b/i.test(target)
       if (preIndex !== sensorIndex) {
         if (connect) throw new Error('当前准备目标未授权连接设备。')
         return
       }
-      if (connection) return connection.before(target, connect, signal)
-      if (connected) throw new Error('本次已发起连接，请等待结果，不重复操作。')
       const addresses = target.match(/(?:\d{1,3}\.){3}\d{1,3}/g) ?? []
-      if (addresses.some(ip => ip !== sensor.ip)) throw new Error('操作目标与授权的传感器 IP 不一致。')
+      if (sensor.ip && addresses.some(ip => ip !== sensor.ip)) throw new Error('操作目标与授权的传感器 IP 不一致。')
+      if (connected && (connect || !bySkill)) throw new Error('本次已发起连接，禁止重复连接。')
+      // In Skill mode the same aiAct owns selection and connection. Its paired
+      // aiAssert verifies the result. Never start a nested model call on a tap.
+      if (bySkill) {
+        if (connect) connected = true
+        return
+      }
       if (connect && !selected && !addresses.length) throw new Error('无法确认已选择目标传感器 ' + sensor.ip)
       await checkPeer(signal, false)
       if (connect) connected = true
       else selected = addresses.includes(sensor.ip)
     },
     async after(step) {
-      if (sensor && step.preIndex === sensorIndex + 1) {
-        if (connection) await connection.after(step.signal)
-        else await checkPeer(step.signal, true)
-      }
+      if (sensor && !bySkill && step.preIndex === sensorIndex + 1) await checkPeer(step.signal, true)
     },
   }
 }
