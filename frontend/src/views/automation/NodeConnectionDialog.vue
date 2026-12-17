@@ -2,8 +2,9 @@
   <el-dialog
     v-model="visible"
     class="node-connection"
-    :title="heartbeat ? '复制心跳指令' : '复制执行器指令'"
+    title="接入执行节点"
     :width="android ? 'min(480px, 94vw)' : 'min(440px, 94vw)'"
+    append-to-body
     align-center
     :close-on-click-modal="false"
     :close-on-press-escape="!busy"
@@ -20,17 +21,32 @@
         </span>
       </div>
       <p v-if="!node.is_enabled" class="warning" role="alert">节点已停用，请先启用节点。</p>
-      <p v-else role="status" class="command-notice">
-        <template v-if="copiedShell">已复制，请在测试主机的 {{ copiedShell.terminal }} 中粘贴运行。</template>
-        <template v-else>命令仅可使用一次，10 分钟内有效，请勿转发。</template>
+      <p v-else-if="node.platform === 'windows' && !node.windows_launch" class="warning">
+        请先编辑节点，选择项目并填写软件启动路径。当前仅可使用心跳命令。
       </p>
+      <section v-else class="download-area">
+        <p v-if="android">在连接手机的电脑上运行。手机需开启 USB 调试，并允许电脑调试。</p>
+        <p v-else-if="heartbeat">此节点仅上报心跳。测试 Android 应用时，请将测试平台设为 Android。</p>
+        <p v-else>在测试电脑双击运行，自动绑定此节点并读取启动配置。</p>
+        <div class="download-actions">
+          <el-button v-for="host in hosts" :key="host" :icon="Download" type="primary"
+            :loading="downloading === host" :disabled="busy" @click="download(host)">
+            下载 {{ host === 'linux' ? 'Linux' : 'Windows' }} 版
+          </el-button>
+        </div>
+        <el-progress v-if="downloading" :percentage="progress" :stroke-width="5" />
+        <p v-if="hosts.includes('linux')">Linux 版请先解压 .tar 文件，再运行其中的程序。</p>
+        <p class="download-note">适用于 x64。请在 30 分钟内首次启动，文件仅供本节点使用，请勿转发。</p>
+        <p v-if="localPlatform" class="warning">其他电脑使用时，请先通过平台的局域网地址打开本页再下载。</p>
+      </section>
 
-      <div class="command-bar">
+      <div v-if="!downloadOnly" class="command-bar">
         <el-button link class="more-toggle" :aria-expanded="expanded" @click="toggleDetails">
-          {{ expanded ? '收起选项' : '更多选项' }}
+          {{ expanded ? '收起手动接入' : '手动接入与凭证' }}
           <el-icon class="el-icon--right"><ArrowUp v-if="expanded" /><ArrowDown v-else /></el-icon>
         </el-button>
-        <div class="command-actions">
+        <p v-if="expanded && android && !node.android_serial" class="warning">手动接入需先在节点设置中填写 ADB 序列号。下载版可自动识别。</p>
+        <div v-else-if="expanded" class="command-actions">
           <el-button v-for="option in options" :key="option.shell" type="primary"
             :plain="option.shell === 'bash' && android" :data-shell="option.shell"
             :icon="copied === option.shell ? Check : CopyDocument"
@@ -42,6 +58,7 @@
       </div>
 
       <section v-if="expanded" class="connection-help" aria-label="更多选项">
+        <p role="status">{{ copiedShell ? '命令已复制，请在测试主机运行。' : '手动命令仅限使用一次，10 分钟内有效。' }}</p>
         <div class="connection-address">
           <span>{{ heartbeat ? '心跳地址' : '平台地址' }}</span>
           <code>{{ address }}</code>
@@ -68,7 +85,7 @@
         </div>
         <p v-if="credential" class="warning" role="status">长期凭证仅本次可见。如需手动部署，请在关闭前复制保存。</p>
 
-        <details>
+        <details v-if="!android || node.android_serial">
           <summary>{{ heartbeat ? '心跳说明' : '首次安装与启动' }}</summary>
           <p v-if="heartbeat">在 {{ options[0].terminal }} 中运行命令。节点每 30 秒发送一次心跳，不执行测试任务。</p>
           <ol v-else>
@@ -87,9 +104,9 @@
 
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ArrowDown, ArrowUp, Check, CopyDocument, Hide, View } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowUp, Check, CopyDocument, Download, Hide, View } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { createExecutionNodeTicket } from '@/api/executionNodes'
+import { createExecutionNodeTicket, downloadNodeRunner } from '@/api/executionNodes'
 import { nodeCommand } from './nodeCommand'
 import { commandOptions, isHeartbeatCommand, nodeVersion } from './nodeConnection'
 
@@ -98,6 +115,7 @@ const props = defineProps({
   status: { type: Object, required: true },
   credential: { type: String, default: '' },
   rotating: Boolean,
+  downloadOnly: Boolean,
 })
 defineEmits(['closed', 'rotate'])
 
@@ -107,7 +125,33 @@ const copying = ref('')
 const copied = ref('')
 const expanded = ref(false)
 const reveal = ref(false)
-const busy = computed(() => props.rotating || !!copying.value)
+const downloading = ref('')
+const progress = ref(0)
+const busy = computed(() => props.rotating || !!copying.value || !!downloading.value)
+const hosts = computed(() => props.node.platform === 'android' ? ['windows', 'linux'] : [props.node.platform])
+
+async function download(host) {
+  if (busy.value) return
+  const id = props.node.id
+  downloading.value = host
+  progress.value = 0
+  try {
+    const file = await downloadNodeRunner(id, host, event => {
+      if (event.total) progress.value = Math.round(event.loaded * 100 / event.total)
+    })
+    if (!file.size || file.type !== 'application/octet-stream') throw new Error()
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(file)
+    link.download = 'case-runner-' + id + (host === 'linux' ? '.tar' : '.exe')
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000)
+  } catch (error) {
+    const body = await error.response?.data?.text?.().catch(() => '')
+    let detail
+    try { detail = JSON.parse(body) } catch { /* Network or non-JSON response */ }
+    ElMessage.error(detail?.detail || (Array.isArray(detail) && detail[0]) || '执行器下载失败，请检查平台连接和部署版本。')
+  } finally { downloading.value = '' }
+}
 const android = computed(() => props.node.platform === 'android')
 const heartbeat = computed(() => isHeartbeatCommand(props.node))
 const options = computed(() => commandOptions(props.node))
@@ -206,6 +250,10 @@ onBeforeUnmount(() => clearTimeout(copiedTimer))
 .node-summary strong { color: var(--el-text-color-primary); font-size: 15px; }
 .node-version { margin-left: auto; color: var(--el-text-color-regular); }
 .connection-body p { margin: 6px 0 0; }
+.download-area { margin-top: 15px; border-top: 1px solid var(--el-border-color-lighter); padding-top: 8px; }
+.download-actions { display: flex; gap: 10px; margin: 16px 0 10px; flex-wrap: wrap; }
+.download-actions .el-button { margin: 0; flex: 1; }
+.download-note { font-size: 12px; color: var(--el-text-color-secondary); }
 .command-bar { margin-top: 20px; justify-content: space-between; }
 .command-actions { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 .command-actions .el-button, .credential-row .el-button { margin: 0; }

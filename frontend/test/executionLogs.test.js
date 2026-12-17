@@ -1,6 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { groupExecutionLogs, isLogIssue, logLocation, matchingLogCases, selectLogGroup, taskLogKey } from '../src/views/automation/executionLogs.js'
+import { groupExecutionLogs, interruptionReason, isLogIssue, logLocation, matchingLogCases, selectLogGroup, taskLogKey } from '../src/views/automation/executionLogs.js'
+
+test('interruption details preserve the network code and provide a fallback for older nodes', () => {
+  const message = '任务 #28 · 平台视觉模型请求连接失败（UND_ERR_SOCKET），已重试 1 次。'
+  assert.equal(interruptionReason({ status: 'interrupted', message }), message)
+  assert.equal(interruptionReason({ status: 'interrupted', events: [{ step: '执行中断', actual: message }] }), message)
+  assert.match(interruptionReason({ status: 'interrupted', message: 'fetch failed' }), /旧版/)
+  assert.match(interruptionReason({ status: 'interrupted' }), /未回传/)
+  assert.equal(interruptionReason({ status: 'completed', message }), '')
+})
 
 const cases = [9977, 9976, 9975].map(id => ({ id, module: '新建 JOB', title: '同名用例' }))
 const events = [

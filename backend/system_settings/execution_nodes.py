@@ -4,7 +4,7 @@ import secrets
 from datetime import timedelta
 
 from django.conf import settings
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Exists, OuterRef, Q
 from django.http import HttpResponse
 from django.utils import timezone
@@ -19,6 +19,7 @@ from accounts.permissions import IsPasswordChangeDone
 
 from .automation_scope import BatchDeleteInput, TaskConflict, accessible_projects
 from .models import AutomationTask, ExecutionNode, ExecutionNodeAccess
+from .runner_packages import package_source, platform_origin, stream_package
 from .views import IsSystemAdmin
 
 
@@ -26,6 +27,8 @@ HEARTBEAT_INTERVAL = 30
 ONLINE_WINDOW = timedelta(seconds=HEARTBEAT_INTERVAL * 3)
 TICKET_LIFETIME = timedelta(minutes=10)
 SESSION_IDLE_TIMEOUT = timedelta(hours=1)
+DESKTOP_IDLE_TIMEOUT = timedelta(days=90)
+ENROLLMENT_TIMEOUT = timedelta(minutes=30)
 UNFINISHED = (AutomationTask.Status.QUEUED, AutomationTask.Status.RUNNING, AutomationTask.Status.CANCELLING)
 
 
@@ -131,12 +134,12 @@ class ExecutionNodeSerializer(serializers.ModelSerializer):
         else:
             attrs.update(windows_project=None, windows_launch=None)
         if platform == ExecutionNode.Platform.ANDROID:
-            for field, label in [('android_project', '所属项目'), ('android_serial', 'ADB 序列号'),
+            for field, label in [('android_project', '所属项目'),
                                  ('android_package', '应用包名')]:
                 if not attrs.get(field, getattr(node, field, None)):
                     raise serializers.ValidationError({field: f'请配置{label}。'})
             serial = attrs.get('android_serial', node.android_serial if node else None)
-            if ExecutionNode.objects.filter(android_serial=serial).exclude(pk=node.pk if node else None).exists():
+            if serial and ExecutionNode.objects.filter(android_serial=serial).exclude(pk=node.pk if node else None).exists():
                 raise serializers.ValidationError({'android_serial': '该 Android 实例已绑定其他节点。'})
         else:
             attrs.update(android_project=None, android_serial=None, android_package='')
@@ -200,6 +203,18 @@ class ExecutionNodeViewSet(mixins.ListModelMixin, mixins.UpdateModelMixin, views
         nodes.delete()
         return Response({'deleted': len(ids)})
 
+    @action(detail=True, methods=['post'], url_path='download')
+    def download(self, request, pk=None):
+        node = self.get_object()
+        host = request.data.get('host')
+        source = package_source(node, host)
+        origin = platform_origin(request)
+        now = timezone.now()
+        ExecutionNodeAccess.objects.filter(expires_at__lte=now).delete()
+        ticket, digest = issue_credential('init_')
+        node.command_access.create(token_hash=digest, expires_at=now + ENROLLMENT_TIMEOUT)
+        return stream_package(source, node, origin, host, ticket)
+
     @action(detail=True, methods=['post'], url_path='start-ticket')
     @transaction.atomic
     def start_ticket(self, request, pk=None):
@@ -251,11 +266,13 @@ class ExecutionNodeConnectView(APIView):
     def post(self, request):
         ticket = bearer_token(request)
         now = timezone.now()
-        session, digest = issue_credential('exec_')
+        desktop = ticket.startswith(b'init_')
+        session, digest = issue_credential('desk_' if desktop else 'exec_')
+        timeout = DESKTOP_IDLE_TIMEOUT if desktop else SESSION_IDLE_TIMEOUT
         # One conditional update consumes the ticket. Concurrent attempts cannot both succeed.
-        if not ticket.startswith(b'join_') or not ExecutionNodeAccess.objects.filter(
+        if not ticket.startswith((b'join_', b'init_')) or not ExecutionNodeAccess.objects.filter(
             token_hash=hash_credential(ticket), expires_at__gt=now, node__is_enabled=True,
-        ).update(token_hash=digest, expires_at=now + SESSION_IDLE_TIMEOUT):
+        ).update(token_hash=digest, expires_at=now + timeout):
             return Response({'detail': '接入码无效、已使用或已过期，请重新复制启动命令。'},
                             status=status.HTTP_401_UNAUTHORIZED)
         return HttpResponse(session, content_type='text/plain', headers={'Cache-Control': 'no-store'})
@@ -264,7 +281,7 @@ class ExecutionNodeConnectView(APIView):
 class ExecutionNodeAuthentication(BaseAuthentication):
     def authenticate(self, request):
         token = bearer_token(request)
-        if token.startswith(b'exec_'):
+        if token.startswith((b'exec_', b'desk_')):
             access = ExecutionNodeAccess.objects.select_related('node').filter(
                 token_hash=hash_credential(token), expires_at__gt=timezone.now(), node__is_enabled=True,
             ).first()
@@ -285,6 +302,43 @@ class ExecutionNodeAuthentication(BaseAuthentication):
 class HeartbeatSerializer(serializers.Serializer):
     hostname = serializers.CharField(max_length=128, required=False, allow_blank=True)
     agent_version = serializers.CharField(max_length=50, required=False, allow_blank=True)
+
+
+class DeviceBindingInput(serializers.Serializer):
+    serial = serializers.RegexField(r'^[A-Za-z0-9][A-Za-z0-9._:-]*$', max_length=128)
+
+
+class DesktopSettingsView(APIView):
+    authentication_classes = [ExecutionNodeAuthentication]
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        node = request.auth
+        if not bearer_token(request).startswith(b'desk_'):
+            raise AuthenticationFailed('请使用桌面执行器接入。')
+        return Response({'id': node.pk, 'name': node.name, 'platform': node.platform,
+                         'project': node.windows_project_id or node.android_project_id,
+                         'windows_launch': node.windows_launch, 'android_target': node.android_target},
+                        headers={'Cache-Control': 'no-store'})
+
+    def post(self, request):
+        node = request.auth
+        if not bearer_token(request).startswith(b'desk_') or not node.android_target:
+            raise AuthenticationFailed('请使用 Android 桌面执行器接入。')
+        serializer = DeviceBindingInput(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serial = serializer.validated_data['serial']
+        try:
+            with transaction.atomic():
+                changed = ExecutionNode.objects.filter(
+                    pk=node.pk, platform='android', android_serial__isnull=True, is_enabled=True,
+                    updated_at=node.updated_at, command_access__pk=request.user.access_id,
+                ).update(android_serial=serial, updated_at=timezone.now())
+        except IntegrityError:
+            raise TaskConflict('该设备已绑定其他节点，请在平台检查序列号。')
+        if not changed:
+            raise TaskConflict('节点已变化，请重新连接。')
+        return Response({'serial': serial})
 
 
 class ExecutionNodeHeartbeatView(APIView):
@@ -318,5 +372,6 @@ class ExecutionNodeHeartbeatView(APIView):
         if not updated:
             raise AuthenticationFailed('执行节点凭证无效或节点已停用。')
         if request.user.access_id:
-            node.command_access.filter(pk=request.user.access_id).update(expires_at=last_seen_at + SESSION_IDLE_TIMEOUT)
+            timeout = DESKTOP_IDLE_TIMEOUT if bearer_token(request).startswith(b'desk_') else SESSION_IDLE_TIMEOUT
+            node.command_access.filter(pk=request.user.access_id).update(expires_at=last_seen_at + timeout)
         return Response({'id': node.pk, 'last_seen_at': last_seen_at, 'interval_seconds': HEARTBEAT_INTERVAL})

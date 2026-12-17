@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { gzipSync, gunzipSync } from 'node:zlib'
+import { createServer } from 'node:http'
 import sharp from 'sharp'
 import { buildClaim, parseRunnerConfig, platformApi, runTask } from './run.mjs'
 import { executeDesktopCase } from './executors.mjs'
@@ -70,7 +71,7 @@ function sample(id) {
 
 // Exercise the real claim-to-report loop and YAML parser with no network or device.
 async function run({ strategy = 'restart', android, outcome, closeFailure, verifyFailure, cancelled, manual,
-  modelError, preparationTimeout, single, alwaysFail, blockedFirst, stopRetry } = {}) {
+  modelError, preparationTimeout, single, alwaysFail, blockedFirst, stopRetry, intercept } = {}) {
   const log = []
   const events = [], reports = []
   const image = await sharp({ create: { width: 60, height: 40, channels: 3, background: 'white' } }).jpeg().toBuffer()
@@ -129,6 +130,8 @@ async function run({ strategy = 'restart', android, outcome, closeFailure, verif
       } }
     },
     async request(config, path, data) {
+      const response = await intercept?.(path, data)
+      if (response) return response
       if (path.endsWith('/vision/')) throw new Error(preparationTimeout ? '单次请求超时' : '模型离线')
       if (path.includes('/report/')) {
         log.push('report' + path.split('/').at(-2))
@@ -147,6 +150,151 @@ async function run({ strategy = 'restart', android, outcome, closeFailure, verif
   })
   return { log, finish, events, reports }
 }
+
+const disconnected = () => new TypeError('fetch failed', {
+  cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }),
+})
+
+test('lost poll, event and finish replies retry only delivery, preserving the event sequence', async () => {
+  const lost = new Map()
+  const { events, log, finish } = await run({ single: true, outcome: 'passed', intercept(path, data) {
+    if (!['poll', 'finish'].includes(data.operation) && !data.event?.is_result) return
+    if (!lost.has(data.operation)) {
+      lost.set(data.operation, JSON.stringify(data))
+      throw disconnected()
+    }
+    assert.equal(JSON.stringify(data), lost.get(data.operation))
+  } })
+  assert.equal(lost.size, 3)
+  assert.equal(finish.message, '')
+  assert.equal(log.filter(s => s === 'case1').length, 1)
+  assert.equal(events.filter(e => e.is_result).length, 1)
+  assert.ok(events.some(e => e.step === '通信恢复' && e.actual.includes('UND_ERR_SOCKET')))
+})
+
+test('control loss is bounded and reports the failing channel without starting the app', async () => {
+  let polls = 0
+  const { log, finish } = await run({ intercept(path, data) {
+    if (data.operation === 'poll') { polls++; throw disconnected() }
+  } })
+  assert.equal(polls, 3)
+  assert.ok(!log.includes('start'))
+  assert.match(finish.message, /任务状态.*UND_ERR_SOCKET.*重试 2 次/)
+})
+
+test('manual stop during reconnection prevents resending the screenshot', async () => {
+  let calls = 0
+  const { log, finish } = await run({ single: true, modelError: true, strategy: 'retry', intercept(path, data) {
+    if (path.endsWith('/vision/')) { calls++; throw disconnected() }
+    if (calls && data.operation === 'poll') return { status: 'cancelling' }
+  } })
+  assert.equal(calls, 1)
+  assert.match(finish.message, /手动停止/)
+  assert.ok(!log.includes('close'))
+})
+
+test('vision retries respect a per-case stop and do not mask authorization errors', async () => {
+  for (const manual of [false, true]) {
+    let calls = 0
+    const { events, finish } = await run({ single: true, modelError: true, intercept(path, data) {
+      if (path.endsWith('/vision/')) {
+        calls++
+        if (manual) throw disconnected()
+        throw Object.assign(new Error('HTTP 403'), { status: 403 })
+      }
+      if (calls && data.operation === 'poll') return { status: 'running', stop_case_id: 1 }
+    } })
+    assert.equal(calls, 1)
+    if (manual) assert.equal(events.find(e => e.is_result).outcome, 'stopped')
+    else assert.equal(finish.message, 'HTTP 403')
+  }
+})
+
+test('a dropped HTTP vision response retries the same large frame and never replays the case', async t => {
+  const frames = [], events = []
+  let cases = 0, finish
+  const server = createServer(async (req, res) => {
+    const chunks = []
+    for await (const part of req) chunks.push(part)
+    const body = JSON.parse(Buffer.concat(chunks))
+    if (req.url.endsWith('/vision/')) {
+      frames.push(body)
+      if (frames.length === 1) return req.socket.destroy()
+      return res.end(JSON.stringify({ choices: [{ message: { content: 'OK' } }] }))
+    }
+    if (body.operation === 'event') events.push(body.event)
+    if (body.operation === 'finish') finish = body
+    res.end(JSON.stringify({ status: finish ? 'completed' : 'running' }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const config = { engine: 'midscene-desktop', windowsLaunch: { path: 'fake.exe' },
+    api: platformApi('http://127.0.0.1:' + server.address().port), nodeToken: 'offline' }
+  await runTask(config, { id: 7, cases: [sample(1)], lease: 'fake-lease', failure_strategy: 'retry',
+    vision_model: { name: 'offline', family: 'qwen3' } }, {
+    startWindowsApp: async () => null,
+    createDesktop: async (_, options) => ({
+      async verify() {}, async close() {}, async screenshot() {},
+      async execute() {
+        cases++
+        const client = options.createOpenAIClient(null, { timeout: 8000 })
+        const result = await client.chat.completions.create({ messages: [{ image: 'A'.repeat(3500000) }] })
+        return { passed: result.choices[0].message.content === 'OK' }
+      },
+    }),
+  })
+  assert.equal(frames.length, 2)
+  assert.deepEqual(frames[1], frames[0])
+  assert.equal(cases, 1)
+  assert.equal(finish.message, '')
+  assert.deepEqual(events.filter(e => e.is_result).map(e => e.outcome), ['passed'])
+  assert.ok(events.some(e => e.step === '通信恢复' && /视觉模型.*重试 1 次/.test(e.actual)))
+})
+
+test('Midscene recovers after two transport errors during assertion without a second tap', { timeout: 30000 }, async () => {
+  const { ComputerAgent } = await import('@midscene/computer')
+  const { WindowDevice } = await import('./window-device.mjs')
+  const image = (await sharp({ create: { width: 400, height: 300, channels: 3, background: 'white' } })
+    .jpeg().toBuffer()).toString('base64')
+  let taps = 0, models = 0, afterTap = 0, finish
+  const events = []
+  const device = new WindowDevice({}, {
+    async request(command) {
+      if (command.op === 'tap') taps++
+      return { width: 400, height: 300, image }
+    },
+    close() {},
+  })
+  const task = { id: 42, cases: [sample(1)], failure_strategy: 'retry', vision_model: { name: 'offline', family: 'qwen3' } }
+  await runTask({ engine: 'midscene-desktop', windowsLaunch: { path: 'fake.exe' } }, task, {
+    startWindowsApp: async () => null,
+    createDesktop: async (_, options) => {
+      const agent = new ComputerAgent(device, { generateReport: false, ...options })
+      return {
+        async verify() {}, async close() { await agent.destroy() }, async screenshot() {},
+        execute(item, record, signal, onPreparation, retry, waitForControl) {
+          return executeDesktopCase(agent, '离线窗口', item, record, signal, { device, onPreparation, retry, waitForControl })
+        },
+      }
+    },
+    async request(_, path, data) {
+      if (path.endsWith('/vision/')) {
+        if (taps && ++afterTap <= 2) throw disconnected()
+        const content = ++models === 2 ? '{"bbox_2d":[20,200,100,460]}'
+          : '<observation>正常</observation><data-json>{"result":true}</data-json>'
+        return { choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content } }] }
+      }
+      if (data.event) events.push(data.event)
+      if (data.operation === 'finish') finish = data
+      return { status: 'running' }
+    },
+  })
+  assert.equal(taps, 1)
+  assert.equal(afterTap, 3)
+  assert.equal(finish.message, '')
+  assert.deepEqual(events.filter(e => e.is_result).map(e => e.outcome), ['passed'])
+  assert.ok(events.some(e => e.step === '通信恢复' && /UND_ERR_SOCKET.*重试 2 次/.test(e.actual)))
+})
 
 test('native retry on the last case restarts, rebinds Skill and runs beforeEach and step one again', async () => {
   for (const android of [false, true]) {

@@ -1,0 +1,150 @@
+import io
+import os
+from unittest.mock import patch
+import json
+import tarfile
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from projects.models import Project
+from .models import ExecutionNodeAccess
+
+
+class PortableRunnerTests(TestCase):
+    base = '/api/automation/'
+
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, AUTOMATION_PUBLIC_URL=''))
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.files = Path(tmp.name)
+        self.enterContext(self.settings(AUTOMATION_RUNNER_DIST=self.files))
+        for host in ('linux', 'windows'):
+            (self.files / f'{host}-x64.bin').write_bytes(b'test-payload')
+        user = get_user_model().objects.create_user(username='manager1', role='manager')
+        user.must_change_password = False
+        user.save(update_fields=['must_change_password'])
+        self.admin = APIClient()
+        self.admin.force_authenticate(user)
+        self.worker = APIClient()
+        self.project = Project.objects.create(name='App', owner=user)
+        self.data = dict(name='Android USB', location='workstation', platform='android',
+                         environments=['hardware'], android_project=self.project.id,
+                         android_package='org.demo.app', android_serial=None)
+
+    def register(self, data=None):
+        res = self.admin.post(self.base + 'execution-nodes/', data or self.data, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        self.path = f"{self.base}execution-nodes/{res.data['id']}/"
+        return res.data
+
+    def download(self, host='windows', client=None):
+        return (client or self.admin).post(self.path + 'download/', {'host': host},
+                                           format='json', HTTP_ORIGIN='http://testserver:5173')
+
+    def unpack(self, host='windows'):
+        response = self.download(host)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('no-store', response['Cache-Control'])
+        content = b''.join(response.streaming_content)
+        self.assertEqual(int(response['Content-Length']), len(content))
+        if host == 'linux':
+            with tarfile.open(fileobj=io.BytesIO(content)) as archive:
+                entry, = archive.getmembers()
+                self.assertEqual(entry.mode, 0o755)
+                content = archive.extractfile(entry).read()
+        self.assertTrue(content.startswith(b'test-payload'))
+        self.assertEqual(content[-8:], b'CMNODE01')
+        self.assertEqual(int.from_bytes(content[-12:-8], 'little'), len(content)-24)
+        return json.loads(content[12:-12])
+
+    def connect(self, ticket):
+        return APIClient().post(self.base+'worker/connect/', HTTP_AUTHORIZATION='Bearer '+ticket)
+
+    def bind(self):
+        config = self.unpack()
+        token = self.connect(config['ticket']).content.decode()
+        self.worker.credentials(HTTP_AUTHORIZATION='Bearer '+token)
+        return config
+
+    def test_android_packages_are_private_single_use_and_revocable(self):
+        node = self.register()
+        for host in ('linux', 'windows'):
+            data = self.unpack(host)
+            self.assertEqual(data['origin'], 'http://testserver:5173')
+            self.assertEqual(data['id'], node['id'])
+            self.assertNotIn(node['credential'], str(data))
+            res = self.connect(data['ticket'])
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(self.connect(data['ticket']).status_code, 401)
+            self.worker.credentials(HTTP_AUTHORIZATION='Bearer '+res.content.decode())
+            self.assertEqual(self.worker.get(self.base+'worker/desktop/').data['name'], 'Android USB')
+        self.admin.post(self.path+'rotate-credential/')
+        self.assertEqual(self.worker.get(self.base+'worker/desktop/').status_code, 401)
+
+    def test_pairing_cannot_replace_a_serial_or_use_another_nodes_device(self):
+        self.register(dict(self.data, name='other', android_serial='s1'))
+        self.register()
+        self.bind()
+        path = self.base+'worker/desktop/'
+        self.assertEqual(self.worker.post(path, {'serial': 's1'}).status_code, 409)
+        self.assertEqual(self.worker.post(path, {'serial': 's2'}).status_code, 200)
+        self.assertEqual(self.worker.post(path, {'serial': 's3'}).status_code, 409)
+        self.assertEqual(self.worker.get(path).data['android_target']['serial'], 's2')
+        self.assertEqual(self.worker.post(self.base+'heartbeat/', dict(
+            agent_version='automation-runner/1.32.0/midscene-android',
+            target=dict(serial='s2', project=self.project.id, package='org.demo.app')), format='json').status_code, 200)
+
+    def test_platform_origin_works_behind_proxy_and_rejects_unknown_hosts(self):
+        self.register()
+        with self.settings(ALLOWED_HOSTS=['testserver'], FRONTEND_URL='http://example.test:5173'):
+            def request(origin):
+                return self.admin.post(self.path + 'download/', {'host': 'windows'}, format='json', HTTP_ORIGIN=origin)
+
+            self.assertEqual(request('http://other.test').status_code, 400)
+            self.assertEqual(request('https://testserver:invalid').status_code, 400)
+            response = request('http://example.test:5173')
+            self.assertEqual(json.loads(b''.join(response.streaming_content)[12:-12])['origin'], 'http://example.test:5173')
+            with patch.dict(os.environ, AUTOMATION_PUBLIC_URL='https://platform.test:443/'):
+                self.assertEqual(self.unpack()['origin'], 'https://platform.test')
+
+    def test_linux_heartbeat_node_only_downloads_linux(self):
+        self.register(dict(name='Linux', location='server', platform='linux', environments=['simulator']))
+        self.assertEqual(self.download('windows').status_code, 400)
+        data = self.unpack('linux')
+        self.assertEqual(data['platform'], 'linux')
+        token = self.connect(data['ticket']).content.decode()
+        self.worker.credentials(HTTP_AUTHORIZATION='Bearer '+token)
+        self.assertEqual(self.worker.post(self.base+'heartbeat/', dict(
+            agent_version='automation-runner/1.32.0/heartbeat'), format='json').status_code, 200)
+
+    def test_rejected_downloads_never_create_access(self):
+        self.register()
+        self.assertEqual(self.download('other').status_code, 400)
+        self.assertEqual(self.download(client=self.worker).status_code, 401)
+        member = get_user_model().objects.create_user(username='member1', role='member')
+        member.must_change_password = False
+        self.worker.force_authenticate(member)
+        self.assertEqual(self.download(client=self.worker).status_code, 403)
+        (self.files/'linux-x64.bin').unlink()
+        self.assertEqual(self.download('linux').status_code, 503)
+        self.admin.patch(self.path, {'is_enabled': False}, format='json')
+        self.assertEqual(self.download().status_code, 400)
+        self.assertFalse(ExecutionNodeAccess.objects.exists())
+
+    def test_windows_package_tracks_node_launch_and_rejects_wrong_host(self):
+        node = self.register(dict(name='Desktop', location='workstation', platform='windows',
+                                  environments=['hardware'], windows_project=self.project.id,
+                                  windows_launch={'path': r'D:\Demo\App.exe'}))
+        self.assertEqual(self.download('linux').status_code, 400)
+        config = self.bind()
+        self.assertEqual(config['platform'], 'windows')
+        details = self.worker.get(self.base+'worker/desktop/').data
+        self.assertEqual(details['windows_launch'], node['windows_launch'])
+        self.assertEqual(details['project'], self.project.id)
+        self.admin.patch(self.path, {'is_enabled': False}, format='json')
+        self.assertEqual(self.worker.get(self.base+'worker/desktop/').status_code, 401)

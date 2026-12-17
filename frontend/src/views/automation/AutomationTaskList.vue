@@ -46,7 +46,13 @@
         <template #default="{ row }">{{ row.result_count }} / {{ row.case_count }}</template>
       </el-table-column>
       <el-table-column label="状态" width="104" align="center">
-        <template #default="{ row }"><AutomationStatus :status="row.status" :started="!!row.started_at" /></template>
+        <template #default="{ row }">
+          <el-tooltip v-if="row.status === 'interrupted'" :content="interruptionReason(row)" placement="top" :show-after="200"
+            :popper-style="{ maxWidth: '400px', overflowWrap: 'anywhere' }">
+            <span tabindex="0"><AutomationStatus :status="row.status" :started="!!row.started_at" /></span>
+          </el-tooltip>
+          <AutomationStatus v-else :status="row.status" :started="!!row.started_at" />
+        </template>
       </el-table-column>
       <el-table-column label="开始时间" width="166">
         <template #default="{ row }">{{ formatTime(row.started_at) }}</template>
@@ -84,6 +90,7 @@ import { getAutomationNodes, getAutomationTasks } from '@/api/automationTasks'
 import { getProjects } from '@/api/projects'
 import AutomationTaskForm from './AutomationTaskForm.vue'
 import AutomationStatus, { statuses } from './AutomationStatus.vue'
+import { interruptionReason } from './executionLogs'
 import AutomationLogDrawer from './AutomationLogDrawer.vue'
 import { canDelete, errorText, useTaskActions } from './useTaskActions'
 

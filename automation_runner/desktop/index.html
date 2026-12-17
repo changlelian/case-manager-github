@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'">
+<title>测试执行器</title>
+<link rel="stylesheet" href="style.css">
+<script src="view.js" defer></script>
+</head>
+<body>
+  <header><img src="icon.png" width="28" height="28" alt=""><strong id="name">测试执行器</strong><span id="version"></span></header>
+  <main>
+    <section aria-live="polite">
+      <h1 id="status">正在启动</h1>
+      <div id="message">正在读取节点信息</div>
+      <div id="devices" hidden></div>
+      <div id="setup" hidden>
+        <p>安装前请阅读 <button class="link" id="license">Android SDK 许可条款</button>。工具从 Google 下载。</p>
+        <button class="primary" id="install">同意条款并安装 ADB</button>
+      </div>
+    </section>
+    <dl><dt>管理平台</dt><dd id="origin"></dd><dt>测试平台</dt><dd id="platform"></dd>
+      <dt>测试目标</dt><dd id="target">等待检测</dd></dl>
+    <details><summary>运行日志</summary><pre id="log"></pre></details>
+    <label id="auto" hidden><input type="checkbox" id="login"> 登录 Windows 后自动启动</label>
+  </main>
+  <footer>
+    <button class="link" id="quit">退出程序</button>
+    <button id="stop">停止运行</button><button class="primary" id="restart">重新连接</button>
+  </footer>
+</body></html>

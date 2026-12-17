@@ -217,6 +217,16 @@ let chartInstance = null
 const releaseNotes = [
   {
     date: '2026-12-17',
+    version: 'v4.1.0',
+    title: '执行器下载与断线恢复',
+    items: [
+      '在「执行节点」下载 Windows 或 Linux 版执行器，首次启动自动接入对应节点。测试 Android 应用时可自动识别已授权的设备。',
+      '短暂断线后自动重试通信。视觉模型请求恢复后继续当前步骤，不重复点击或提交。',
+      '将鼠标悬停在「已中断」上可查看原因。执行日志会显示中断详情，任务日志会记录通信恢复情况。',
+    ],
+  },
+  {
+    date: '2026-12-17',
     version: 'v4.0.0',
     title: 'AI 自动化与测试报告',
     items: [
@@ -354,8 +364,9 @@ const releaseNotes = [
 
 const activeReleaseHistory = ref([])
 const latestReleaseDate = computed(() => releaseNotes[0]?.date || '')
-const latestReleaseNotes = computed(() => releaseNotes.filter((note) => note.date === latestReleaseDate.value))
-const historicalReleaseNotes = computed(() => releaseNotes.filter((note) => note.date !== latestReleaseDate.value))
+const isLatestRelease = note => note.date === latestReleaseDate.value && note.version === releaseNotes[0].version
+const latestReleaseNotes = computed(() => releaseNotes.filter(isLatestRelease))
+const historicalReleaseNotes = computed(() => releaseNotes.filter(note => !isLatestRelease(note)))
 const projectOptions = computed(() => toDashboardProjectOptions(projects.value))
 const currentDate = computed(() => new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric',

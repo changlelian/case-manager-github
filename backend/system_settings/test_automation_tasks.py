@@ -990,6 +990,22 @@ class AutomationTaskTests(DjangoTestCase):
         finish = self.worker.post(update, dict(control, operation='finish'), format='json')
         self.assertEqual(finish.data['status'], 'cancelled')
 
+    def test_interrupted_finish_replay_does_not_change_diagnostics_or_restart_task(self):
+        task_id = self.create()
+        claim = self.claim(self.worker).data
+        reason = '平台视觉模型请求连接失败（UND_ERR_SOCKET），已重试 1 次。'
+        first = self.send_update(claim, 'finish', message=reason)
+        self.assertEqual(first.data['status'], 'interrupted')
+        original = AutomationTask.objects.get(pk=task_id)
+        duplicate = self.send_update(claim, 'finish', message='重复提交')
+        self.assertEqual(duplicate.status_code, 200)
+        self.assertEqual(duplicate.data['status'], 'interrupted')
+        task = AutomationTask.objects.get(pk=task_id)
+        self.assertEqual(task.message, reason)
+        self.assertEqual(task.finished_at, original.finished_at)
+        self.assertEqual(self.send_update(claim, 'poll').status_code, 409)
+        self.assertEqual(self.send_update(claim, 'finish', client=self.other_worker).status_code, 404)
+
     def test_expired_lease_is_not_automatically_reclaimed(self):
         id = self.create()
         claim = self.claim(self.worker).data

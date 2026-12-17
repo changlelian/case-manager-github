@@ -122,6 +122,8 @@ export async function runNativeCase(agent, targetName, item, record, signal, opt
     actions = nativeActions(item, readPeers)
     if (!device) return
     device.guardAction = async (type, args) => {
+      // Do not act on a model response while the stop/lease check is reconnecting.
+      await options.waitForControl?.()
       assertActive()
       try { await actions.before(current, type, args) } catch (err) { stopped = err; throw err }
       assertActive()

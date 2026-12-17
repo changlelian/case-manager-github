@@ -115,10 +115,10 @@ export async function createAndroid(target, open = connect, modelOptions = {}) {
       await checkApp()
       return { agent, device, targetName: target.package }
     },
-    async execute(testCase, record, signal, onPreparation, retry) {
+    async execute(testCase, record, signal, onPreparation, retry, waitForControl) {
       await checkApp()
       return executeDesktopCase(agent, target.package, testCase, record, signal, {
-        checkAndroidApp: checkApp, capture: () => this.screenshot(), device, onPreparation, retry,
+        checkAndroidApp: checkApp, capture: () => this.screenshot(), device, onPreparation, retry, waitForControl,
       })
     },
     close: () => agent.destroy(),

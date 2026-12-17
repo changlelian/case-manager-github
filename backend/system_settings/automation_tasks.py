@@ -731,7 +731,8 @@ class WorkerUpdateView(WorkerView):
         task = get_object_or_404(tasks.defer('cases') if data['operation'] == 'poll' else tasks)
         operation = data['operation']
         if not renewed:
-            if operation == 'finish' and task.status in (AutomationTask.Status.COMPLETED, AutomationTask.Status.CANCELLED):
+            # A dropped finish response can be replayed only by the same node and lease.
+            if operation == 'finish' and task.status in FINISHED:
                 return Response({'status': task.status})
             raise TaskConflict('任务已结束或执行权限已超时。')
 

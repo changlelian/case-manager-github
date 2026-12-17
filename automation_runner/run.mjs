@@ -9,6 +9,7 @@ import { restartWithMidscene } from './midscene-restart.mjs'
 import { joinAttempts } from './report.mjs'
 import { explorationSchedule } from './exploration.mjs'
 import { platformModelOptions } from './platform-model.mjs'
+import { retryPlatform } from './platform-retry.mjs'
 import { startWindowsApp, validateWindowsLaunch } from './windows.mjs'
 
 const { version } = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'))
@@ -61,7 +62,7 @@ async function request(config, path, body, { timeoutMs = 10000, signal, reportLe
   const response = await fetch(new URL(path, config.api), {
     method: body === undefined ? 'GET' : 'POST', redirect: 'error',
     signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
-    headers: { Authorization: `Bearer ${token}`, ...(reportLease
+    headers: { Authorization: `Bearer ${config.nodeToken ?? token}`, ...(reportLease
       ? { 'Content-Type': 'application/gzip', 'X-Task-Lease': reportLease }
       : { 'Content-Type': 'application/json' }) },
     body: reportLease ? body : JSON.stringify(body),
@@ -71,12 +72,12 @@ async function request(config, path, body, { timeoutMs = 10000, signal, reportLe
     if (path.endsWith('/vision/')) {
       const data = await response.json().catch(() => null)
       if ([400, 413].includes(response.status) && typeof data?.detail === 'string') {
-        throw new Error(data.detail.slice(0, 200))
+        throw Object.assign(new Error(data.detail.slice(0, 200)), { status: response.status })
       }
       if ([404, 409].includes(response.status)) {
         throw Object.assign(new Error('用例已停止或模型调用权限已过期。'), { status: response.status })
       }
-      throw new Error(`平台视觉模型请求失败（HTTP ${response.status}）`)
+      throw Object.assign(new Error(`平台视觉模型请求失败（HTTP ${response.status}）`), { status: response.status })
     }
     const mismatch = response.status === 400 && config.engine === 'midscene-desktop' &&
       ['heartbeat/', 'worker/claim/'].includes(path)
@@ -96,13 +97,24 @@ export async function runTask(config, task, services = {}) {
   let executor
   let app
   let sequence = 0
-  let controlBusy = false
+  let polling
   let activeCase
   let explorationSignal
   let preparationSignal
   const stop = new AbortController()
   const signal = AbortSignal.any([stop.signal, exit.signal])
-  const update = (operation, data = {}) => send(config, `worker/tasks/${task.id}/`, { lease: task.lease, operation, ...data })
+  const recoveries = []
+  const onRecovered = message => recoveries.push(message)
+  const taskLabel = `任务 #${task.id} · `
+  const labels = { poll: '查询任务状态', start_case: '登记当前用例', event: '回传执行日志', finish: '回传结束状态' }
+  const update = (operation, data = {}) => {
+    const body = { lease: task.lease, operation, ...data }
+    // Finish must still reach the server after a manual stop.
+    const control = operation === 'finish' ? undefined : signal
+    return retryPlatform(taskLabel + labels[operation],
+      () => send(config, `worker/tasks/${task.id}/`, body, { signal: control }),
+      { signal: control, onRecovered })
+  }
   const applyControl = result => {
     if (result.status === 'cancelling') stop.abort(new Error('已手动停止任务'))
     signal.throwIfAborted()
@@ -110,23 +122,35 @@ export async function runTask(config, task, services = {}) {
       activeCase.controller.abort(new Error('已手动停止当前用例'))
     }
   }
-  const checkControl = async () => applyControl(await update('poll'))
+  // A foreground check and the timer share the same poll and reconnect budget.
+  const checkControl = () => polling ??= update('poll').then(applyControl)
+    .catch(error => { stop.abort(error); throw error })
+    .finally(() => { polling = undefined })
   const timer = setInterval(async () => {
-    if (controlBusy || signal.aborted) return
-    controlBusy = true
-    try { await checkControl() } catch (error) { stop.abort(error) } finally { controlBusy = false }
+    if (!polling && !signal.aborted) await checkControl().catch(() => {})
   }, 1500)
-  const event = async (data, caseId = null) => {
+  const sendEvent = async (data, caseId = null) => {
     signal.throwIfAborted()
     const payload = { ...data, sequence: ++sequence, case_id: caseId, step: Array.from(data.step).slice(0, 120).join(''),
       actual: String(data.actual ?? '').slice(0, 12000), expected: String(data.expected ?? '').slice(0, 12000),
       outcome: data.outcome ?? 'passed', screenshot: data.screenshot?.length <= 500_000 ? data.screenshot.toString('base64') : '' }
-    const result = await update('event', { event: payload }).catch(async error => {
-      if (error.status && error.status < 500) throw error
-      return update('event', { event: payload })
+    const result = await update('event', { event: payload }).catch(error => {
+      // An operation may already have happened. Do not retry the case if
+      // the platform could not acknowledge its evidence.
+      stop.abort(error)
+      throw error
     })
     applyControl(result)
     return result
+  }
+  // Serialize recovery notes with step events so an acknowledgement lost in transit
+  // can be retried with the same sequence and never count as another case result.
+  const flushRecoveries = async () => {
+    if (recoveries.length) await sendEvent({ step: '通信恢复', actual: recoveries.splice(0).join('\n') })
+  }
+  const event = async (data, caseId) => {
+    await flushRecoveries()
+    return sendEvent(data, caseId)
   }
   let lastFrame
   const screenshot = async () => {
@@ -141,10 +165,7 @@ export async function runTask(config, task, services = {}) {
       if (!data) return
       const upload = () => send(config, `worker/tasks/${task.id}/report/${caseId}/`, data,
         { timeoutMs: 30000, reportLease: task.lease, signal: exit.signal })
-      await upload().catch(error => {
-        if (error.status && error.status < 500) throw error
-        return upload()
-      })
+      await retryPlatform(taskLabel + '回传测试报告', upload, { retries: 1, signal: exit.signal, onRecovered })
     } catch (error) {
       console.warn(`任务 #${task.id} 用例 #${caseId} 原生报告未回传，保留执行日志：`, error.message)
     }
@@ -167,16 +188,21 @@ export async function runTask(config, task, services = {}) {
     let modelOptions
     if (config.engine !== 'simulator') {
       modelOptions = platformModelOptions(task.vision_model, async (completion, modelSignal, timeoutMs) => {
-        // The SDK may retry a transient transport error. Each attempt must
-        // reach the proxy, and a recovered attempt must clear the old error.
+        // The SDK can retry a model call. Never resend a rejected request or
+        // let an earlier network error override a successful SDK retry.
+        if (modelFailure?.status >= 400 && modelFailure.status < 500 && modelFailure.status !== 408) throw modelFailure
+        const previous = modelFailure
         modelFailure = undefined
         preparationModelTimeout = false
         const executionSignal = preparationSignal ?? explorationSignal ?? activeCase?.signal ?? signal
         executionSignal.throwIfAborted()
-        const requestSignal = modelSignal ? AbortSignal.any([executionSignal, modelSignal]) : executionSignal
+        const requestSignal = AbortSignal.any([executionSignal, modelSignal ?? AbortSignal.timeout(timeoutMs)])
         try {
-          return await send(config, `worker/tasks/${task.id}/vision/`, { lease: task.lease, completion },
-            { timeoutMs, signal: requestSignal })
+          if (previous || polling) await checkControl()
+          const body = { lease: task.lease, completion }
+          return await retryPlatform(taskLabel + '平台视觉模型请求',
+            () => send(config, `worker/tasks/${task.id}/vision/`, body, { timeoutMs, signal: requestSignal }),
+            { signal: requestSignal, retries: 1, beforeRetry: checkControl, onRecovered, previous })
         } catch (error) {
           if (error.status === 409) await checkControl()
           executionSignal.throwIfAborted()
@@ -264,6 +290,7 @@ export async function runTask(config, task, services = {}) {
     for (const [index, testCase] of cases.entries()) {
       signal.throwIfAborted()
       preparationModelTimeout = false
+      modelFailure = undefined
       const controller = new AbortController()
       const caseSignal = AbortSignal.any([signal, controller.signal])
       activeCase = { id: testCase.id, controller, signal: caseSignal }
@@ -292,7 +319,7 @@ export async function runTask(config, task, services = {}) {
           caseSignal.throwIfAborted()
           await event({ ...data, screenshot: data.screenshot ?? await screenshot() }, testCase.id)
           caseSignal.throwIfAborted()
-        }, caseSignal, value => { preparationSignal = value }, retry)
+        }, caseSignal, value => { preparationSignal = value }, retry, () => polling)
         caseSignal.throwIfAborted()
         result = { ...checked, outcome: checked.outcome ?? (checked.passed ? 'passed' : 'failed') }
       } catch (error) {
@@ -365,7 +392,12 @@ export async function runTask(config, task, services = {}) {
     }
   } catch (error) {
     const timedOutStep = error instanceof StepTimeoutError
-    message = String(timedOutStep ? error.message : modelFailure?.message || error?.message || '节点执行已中断').slice(0, 500)
+    const cause = signal.reason ?? (timedOutStep ? error : modelFailure ?? error)
+    message = String(cause?.message || '节点执行已中断').slice(0, 500)
+    if (cause?.transportCode) {
+      requiresReview = true
+      console.error(message)
+    }
     if (!signal.aborted) {
       const image = executor ? await screenshot() : undefined
       const step = timedOutStep ? `第 ${error.number} 步执行超时` : '执行中断'
@@ -383,6 +415,7 @@ export async function runTask(config, task, services = {}) {
       await event({ step: '关闭 Windows 软件', outcome: 'error', actual: error.message }).catch(() => {})
     }
     clearInterval(timer)
+    if (!signal.aborted) await flushRecoveries().catch(error => console.warn('回传通信记录失败：', error.message))
     const result = await update('finish', { message: message.slice(0, 500), requires_review: requiresReview })
       .catch(error => console.error('回传结束状态失败：', error.message))
     if (result) console.log(`任务 #${task.id} ${result.status}`)
@@ -408,30 +441,41 @@ export function buildClaim(config) {
   return claim
 }
 
-async function main() {
-  process.on('SIGINT', () => exit.abort())
-  process.on('SIGTERM', () => exit.abort())
-  const config = await loadConfig()
+export function stopRunner() { exit.abort() }
+
+export async function runWorker(config, { report = () => {}, sync } = {}) {
+  let online = false
+  let working = false
+  let refreshing = false
   const android = config.engine === 'midscene-android'
+  const sendHeartbeat = body => retryPlatform('节点心跳',
+    () => request(config, 'heartbeat/', body, { signal: exit.signal }), { signal: exit.signal })
   const heartbeat = async () => {
+    if (sync && !working) await sync(config)
     let target
     if (android) {
       const { checkAndroidTarget } = await import('./android.mjs')
-      target = await request(config, 'heartbeat/')
+      target = await sendHeartbeat()
       await checkAndroidTarget(target)
     }
-    await request(config, 'heartbeat/', { hostname: hostname(), agent_version: `automation-runner/${runnerVersion}/${config.engine}`, target,
+    await sendHeartbeat({ hostname: hostname(), agent_version: `automation-runner/${runnerVersion}/${config.engine}`, target,
       windows_launch: config.windowsLaunch, project: config.project })
     config.target = target
+    online = true
+    if (!working) report({ state: 'online', message: config.engine === 'heartbeat' ? '仅心跳，不领取测试任务' : '等待平台下发任务' })
   }
   const refresh = async (initial = false) => {
+    if (refreshing || exit.signal.aborted) return
+    refreshing = true
     try { await heartbeat() }
     catch (error) {
-      if (initial && (!android || [401, 403].includes(error.status))) throw error
+      online = false
+      if (initial && (sync || !android || [401, 403].includes(error.status))) throw error
+      report({ state: 'error', message: error.message })
       config.target = undefined
       console.error('心跳失败：', error.message)
       if ([401, 403].includes(error.status) || (!android && error.status === 400)) exit.abort()
-    }
+    } finally { refreshing = false }
   }
   await refresh(true)
   const timer = setInterval(refresh, 30000)
@@ -439,17 +483,26 @@ async function main() {
   if (config.windowsLaunch) console.log(`软件启动路径  ${config.windowsLaunch.path}`)
   try {
     while (!exit.signal.aborted) {
-      if (android && !config.target) {
+      if (!online || refreshing || config.engine === 'heartbeat' || (android && !config.target)) {
         await sleep(3000, undefined, { signal: exit.signal }).catch(() => {})
         continue
       }
       const claim = buildClaim(config)
       const task = await request(config, 'worker/claim/', claim).catch(error => {
         if ([401, 403].includes(error.status)) throw error
+        report({ state: 'error', message: '领单失败，' + error.message })
         console.error('领单失败：', error.message)
         return null
       })
-      if (task) await runTask({ ...config, target: claim.target }, task)
+      if (task) {
+        working = true
+        report({ state: 'working', message: '任务 #' + task.id + ' · ' + task.version_name + ' · ' + task.cases.length + ' 条用例' })
+        try { await runTask({ ...config, target: claim.target }, task) }
+        finally {
+          working = false
+          if (sync) await refresh()
+        }
+      }
       await sleep(3000, undefined, { signal: exit.signal }).catch(error => {
         if (!exit.signal.aborted) throw error
       })
@@ -457,6 +510,12 @@ async function main() {
   } finally {
     clearInterval(timer)
   }
+}
+
+async function main() {
+  process.on('SIGINT', stopRunner)
+  process.on('SIGTERM', stopRunner)
+  await runWorker(await loadConfig())
 }
 
 if (import.meta.main ?? (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url)) main().catch(error => {

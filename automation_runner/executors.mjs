@@ -375,9 +375,9 @@ export async function createDesktop(config, modelOptions = {}) {
       device.signal = signal
       return { agent, device, targetName, readPeers: async (active = signal) => sensorPeers(await device.processId(), active) }
     },
-    async execute(testCase, record, signal, onPreparation, retry) {
+    async execute(testCase, record, signal, onPreparation, retry, waitForControl) {
       return executeDesktopCase(agent, targetName, testCase, record, signal, {
-        ...this.nativeSession(signal), capture: () => device.evidence(), onPreparation, retry,
+        ...this.nativeSession(signal), capture: () => device.evidence(), onPreparation, retry, waitForControl,
         checkWindow: () => device.checkWindow(),
       })
     },

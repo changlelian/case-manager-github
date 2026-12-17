@@ -5,7 +5,7 @@ from .application_skills import ApplicationSkillViewSet
 from .automation_plans import AutomationPlanViewSet
 from .automation_reports import WorkerReportView
 from .automation_tasks import AutomationTaskViewSet, WorkerClaimView, WorkerUpdateView, WorkerVisionView
-from .execution_nodes import ExecutionNodeConnectView, ExecutionNodeHeartbeatView, ExecutionNodeViewSet
+from .execution_nodes import DesktopSettingsView, ExecutionNodeConnectView, ExecutionNodeHeartbeatView, ExecutionNodeViewSet
 
 
 router = SimpleRouter()
@@ -15,6 +15,7 @@ router.register('tasks', AutomationTaskViewSet, basename='automation-task')
 router.register('plans', AutomationPlanViewSet, basename='automation-plan')
 
 urlpatterns = [
+    path('worker/desktop/', DesktopSettingsView.as_view(), name='worker-desktop'),
     path('worker/connect/', ExecutionNodeConnectView.as_view(), name='execution-node-connect'),
     path('heartbeat/', ExecutionNodeHeartbeatView.as_view(), name='execution-node-heartbeat'),
     path('worker/claim/', WorkerClaimView.as_view(), name='automation-worker-claim'),

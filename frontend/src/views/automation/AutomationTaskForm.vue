@@ -40,7 +40,7 @@
                     {{ node.android_package || node.windows_launch?.path || (node.agent_version?.endsWith('/simulator') ? '端口模拟器' : '手动启动') }}
                   </div>
                 </template>
-                <div v-else-if="isAndroid">服务器通过 ADB 自动启动 {{ selectedNode.android_package }}。</div>
+                <div v-else-if="isAndroid">执行器通过 ADB 自动启动 {{ selectedNode.android_package }}。</div>
                 <div v-else-if="selectedNode.windows_launch">
                   <b>软件启动路径</b><br>{{ selectedNode.windows_launch.path }}
                 </div>
@@ -61,11 +61,13 @@
           </h3>
           <div class="node-actions">
             <el-button link type="primary" :icon="Refresh" :loading="refreshingNodes" @click="$emit('refresh-nodes')">刷新节点</el-button>
-            <el-button v-if="!parallel && !isAndroid" link type="primary" :icon="Download" :disabled="!form.project"
-              @click="openConfig(selectedNode)">下载执行器配置</el-button>
-            <el-dropdown v-else-if="!isAndroid" trigger="click" :disabled="!form.project || saving" @command="openConfig">
+            <el-button v-if="canManageNodes && !parallel && (selectedNode?.windows_launch || isAndroid)"
+              link type="primary" :icon="Download" @click="connectionNode = selectedNode">下载执行器</el-button>
+            <el-button v-if="!parallel && selectedNode && !isAndroid" link :disabled="!form.project"
+              @click="openConfig(selectedNode)">手动配置</el-button>
+            <el-dropdown v-else-if="parallel && !isAndroid" trigger="click" :disabled="!form.project || saving" @command="openConfig">
               <el-button link type="primary" :icon="Download" :disabled="!form.project">
-                下载执行器配置<el-icon class="el-icon--right"><ArrowDown /></el-icon>
+                下载手动配置<el-icon class="el-icon--right"><ArrowDown /></el-icon>
               </el-button>
               <template #dropdown>
                 <el-dropdown-menu>
@@ -94,7 +96,7 @@
         </p>
         <p v-for="node in unavailableNodes" :key="node.id" class="notice warning" role="alert">
           {{ node.name }} · {{ node.unavailable_reason || '节点不可用' }}。
-          <template v-if="canConfigure(node)">请下载配置并在测试主机启动执行器，再刷新节点。</template>
+          <template v-if="canConfigure(node)">请在测试主机启动专属执行器，再刷新节点。</template>
         </p>
         <el-alert v-if="runnerWarnings.length" type="warning" :closable="false" show-icon
           :title="runnerWarnings.join('')" description="请在空闲时按 Ctrl+C 停止旧执行器，升级后重新复制启动命令运行并刷新节点。" />
@@ -194,6 +196,9 @@
       </el-table>
     </section>
 
+    <NodeConnectionDialog v-if="connectionNode" :node="connectionNode"
+      :status="connectionNode.online ? { type: 'success', label: '在线' } : { type: 'info', label: '待连接' }"
+      @closed="connectionNode = null" :download-only="true" />
     <el-dialog v-model="configOpen" title="执行器配置" width="min(510px, 95vw)" append-to-body>
       <el-form label-position="top" @submit.prevent>
         <el-form-item label="执行方式">
@@ -246,6 +251,7 @@ import { ElMessage } from 'element-plus'
 import { canAccessRoute, executionNodeAccess } from '@/router/permissions'
 import { verificationLabels } from './skillRules'
 import { failureStrategies } from './planUi'
+import NodeConnectionDialog from './NodeConnectionDialog.vue'
 import { buildRunnerConfig } from './nodeCommand'
 import MidsceneYaml from './MidsceneYaml.vue'
 import { defaultGoal, explorationError, explorationRows, explorationSpecs } from './moduleExploration'
@@ -280,7 +286,7 @@ const versions = computed(() => (props.projects.find(project => project.id === f
 const matchingNodes = computed(() => props.nodes.filter(node =>
   (node.platform !== 'android' || node.android_project === form.project) &&
   (!node.windows_launch || node.windows_project === form.project)))
-const canConfigure = node => node?.windows_launch && node.is_enabled
+const canConfigure = node => (node?.windows_launch || node?.platform === 'android') && node.is_enabled
 const availableNode = computed(() => matchingNodes.value.find(node => node.selectable))
 const defaultNode = computed(() => availableNode.value ?? matchingNodes.value.find(canConfigure))
 const selectedNodes = computed(() => matchingNodes.value.filter(node => form.nodes.includes(node.id)))
@@ -334,6 +340,7 @@ const needsDevice = computed(() => form.device || deviceRequired.value ||
   preview.value?.issues.some(issue => issue.includes('测试设备')))
 const selectedNodeAvailable = computed(() => form.nodes.length && form.nodes.length === selectedNodes.value.length
   && selectedNodes.value.every(node => node.selectable))
+const connectionNode = ref(null)
 const canManageNodes = canAccessRoute(executionNodeAccess, localStorage.getItem('user_role'))
 const canSubmit = computed(() => form.name.trim() && form.project && form.version && selectedNodeAvailable.value && form.cases.length
   && !visionModel.value?.error && !specError.value
@@ -503,7 +510,7 @@ function data() {
 }
 
 function nodeLabel(node) {
-  if (canConfigure(node) && !node.selectable) return `${node.name}（${node.unavailable_reason}，可下载配置）`
+  if (canConfigure(node) && !node.selectable) return `${node.name}（${node.unavailable_reason}）`
   if (node.platform === 'android') return `${node.name}（Android${node.unavailable_reason ? ' · ' + node.unavailable_reason : ''}）`
   if (node.unavailable_reason) return `${node.name}（${node.unavailable_reason}）`
   if (node.agent_version?.endsWith('/midscene-desktop')) return `${node.name}（Midscene 桌面）`

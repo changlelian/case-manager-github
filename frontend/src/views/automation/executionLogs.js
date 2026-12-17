@@ -2,6 +2,13 @@ import { planModuleName } from './planUi.js'
 
 export const taskLogKey = 'task'
 
+export function interruptionReason(report) {
+  if (report?.status !== 'interrupted') return ''
+  const reason = report.message?.trim() || report.events?.findLast(event => event.step === '执行中断')?.actual
+  if (reason === 'fetch failed') return '执行器请求平台失败，旧版日志未记录具体原因。请核对执行器与平台的连接。'
+  return reason || '执行器未回传中断原因，请查看任务日志和节点终端。'
+}
+
 export function logLocation(report) {
   return [report.project_name, report.version_name, report.node_name, report.android_package || report.windows_app]
     .filter(Boolean).join(' · ')

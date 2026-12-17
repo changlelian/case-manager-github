@@ -34,6 +34,9 @@
           <span>{{ reportLocation }}</span>
           <el-tag v-if="report.vision_model?.name" size="small" type="info" effect="plain">{{ report.vision_model.name }}</el-tag>
         </div>
+        <p v-if="interrupted" class="task-message interruption" role="status">
+          <strong>中断原因</strong> {{ interrupted }}
+        </p>
       </div>
     </template>
 
@@ -82,7 +85,7 @@
             <span>探索发现待人工复核，不计入用例结果</span>
           </div>
           <div v-else-if="showingTask">
-            <p v-if="report.message" class="task-message">{{ report.message }}</p>
+            <p v-if="report.message && !interrupted" class="task-message">{{ report.message }}</p>
           </div>
           <div v-else class="case-meta">
             <span class="case-state" :class="selected.status">{{ caseStatusLabels[selected.status] }}</span>
@@ -112,6 +115,7 @@
               <template #default="{ row }">
                 <span v-if="showingExploration" :class="row.outcome">{{ row.step === '跳过探索' ? '已跳过' : explorationLabels[row.outcome] }}</span>
                 <span v-else-if="row.outcome === 'stopped'">已停止</span>
+                <span v-else-if="row.step === '通信恢复'" class="passed">已恢复</span>
                 <span v-else-if="preparationEventLabel(row)" :class="row.outcome">{{ preparationEventLabel(row) }}</span>
                 <span v-else-if="row.outcome === 'passed' && row.actual?.startsWith('复用元素 · ')" class="passed">已复用</span>
                 <span v-else :class="row.outcome">{{ row.outcome === 'passed' && !row.expected && /^步骤 \d+/.test(row.step)
@@ -140,7 +144,7 @@ import { getAutomationEvidence, getAutomationTask, retryAutomationTask, stopAuto
 import AutomationStatus from './AutomationStatus.vue'
 import AutomationCaseTree from './AutomationCaseTree.vue'
 import {
-  caseStatusLabels, groupExecutionLogs, isLogIssue, logLocation, matchingLogCases,
+  caseStatusLabels, groupExecutionLogs, interruptionReason, isLogIssue, logLocation, matchingLogCases,
   preparationEventLabel, selectLogGroup, taskLogKey,
 } from './executionLogs'
 import SkillRuleIssues from './SkillRuleIssues.vue'
@@ -165,6 +169,7 @@ const query = ref('')
 const onlyIssues = ref(false)
 const caseTree = ref(null)
 const reportLocation = computed(() => logLocation(report.value))
+const interrupted = computed(() => interruptionReason(report.value))
 const evidenceOpen = ref(false)
 const evidenceUrl = ref('')
 let reportRequest = 0
@@ -366,6 +371,8 @@ h2 { font-size: 17px; }
 .case-meta { margin-bottom: 14px; gap: 6px 16px; }
 .case-state { display: inline-flex; align-items: center; gap: 4px; }
 .task-message { margin: 0 0 14px; white-space: pre-wrap; }
+.interruption { margin: 8px 0 0; max-height: 15vh; overflow: auto; }
+.interruption strong { color: var(--el-color-danger-dark-2); margin-right: 6px; }
 .running { color: var(--el-color-primary-dark-2); }
 .passed { color: var(--el-color-success-dark-2); }
 .failed, .error { color: var(--el-color-danger-dark-2); }

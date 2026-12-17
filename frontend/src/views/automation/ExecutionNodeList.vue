@@ -55,7 +55,7 @@
         <el-table-column label="操作" width="130" align="left" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" :icon="Edit" title="编辑" aria-label="编辑" @click="openEditor(row)" />
-            <el-button link type="primary" :icon="Link" title="接入信息与启动命令" aria-label="接入信息"
+            <el-button link type="primary" :icon="Download" title="下载执行器与接入信息" aria-label="下载执行器与接入信息"
               :disabled="rotating" @click="showConnection(row)" />
             <el-button
               link
@@ -100,6 +100,7 @@
             </el-select>
           </el-form-item>
         </div>
+        <p v-if="form.platform === 'linux'" class="node-hint">Linux 主机仅上报心跳。使用 Linux 测试手机时，请选择 Android，保存后下载 Linux 版。</p>
         <template v-if="form.platform === 'windows'">
           <el-form-item label="软件启动路径" prop="windows_path">
             <el-input v-model.trim="form.windows_path" clearable maxlength="514" placeholder="例如 D:\应用目录\客户端.exe" />
@@ -133,8 +134,8 @@
               <el-option v-for="project in projects" :key="project.id" :label="project.name" :value="project.id" />
             </el-select>
           </el-form-item>
-          <el-form-item label="ADB 序列号" prop="android_serial" required>
-            <el-input v-model.trim="form.android_serial" maxlength="128" placeholder="填写 adb devices 中的序列号，例如 emulator-5554" />
+          <el-form-item label="ADB 序列号" prop="android_serial">
+            <el-input v-model.trim="form.android_serial" maxlength="128" placeholder="可留空，首次运行执行器时自动识别" />
           </el-form-item>
           <el-form-item label="应用包名" prop="android_package" required>
             <el-input v-model.trim="form.android_package" maxlength="255" placeholder="例如 com.example.app" />
@@ -178,7 +179,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { Delete, Edit, Link, Plus, Refresh, RefreshRight, Search } from '@element-plus/icons-vue'
+import { Delete, Download, Edit, Plus, Refresh, RefreshRight, Search } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { batchDeleteNodes, createExecutionNode, getExecutionNodes, rotateExecutionNodeCredential, updateExecutionNode } from '@/api/executionNodes'
 import BatchSelectionColumn from './BatchSelectionColumn.vue'
@@ -217,7 +218,7 @@ const rules = {
   windows_project: [{ required: true, message: '请选择所属项目', trigger: 'change' }],
   windows_wait: [{ type: 'integer', required: true, message: '请输入 0 至 300 秒', trigger: 'blur' }],
   android_project: [{ required: true, message: '请选择所属项目', trigger: 'change' }],
-  android_serial: [{ required: true, pattern: /^[A-Za-z0-9][A-Za-z0-9._:-]*$/, message: '请输入有效的 ADB 序列号', trigger: 'blur' }],
+  android_serial: [{ pattern: /^[A-Za-z0-9][A-Za-z0-9._:-]*$/, message: '请输入有效的 ADB 序列号', trigger: 'blur' }],
   android_package: [{ required: true, pattern: /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/, message: '请输入有效的 Android 包名', trigger: 'blur' }],
   environments: [{ type: 'array', required: true, message: '请选择支持的环境', trigger: 'change' }],
 }
@@ -352,13 +353,14 @@ async function saveNode() {
       path: windows_path, arguments: windows_args.split(/\r?\n/).map(arg => arg.trim()).filter(Boolean),
       wait_seconds: windows_wait, close_after: windows_close_after,
     } : null
+    if (form.platform === 'android' && !payload.android_serial) payload.android_serial = null
     if (form.platform !== 'android') Object.assign(payload, { android_project: null, android_package: '', android_serial: null })
     const response = editingId.value
       ? await updateExecutionNode(editingId.value, payload)
       : await createExecutionNode(payload)
     editorVisible.value = false
     acceptNode(response)
-    ElMessage.success(autoStart ? '已保存。启动配置变更后，请重新下载配置并重启桌面执行器。' : '已保存执行节点')
+    ElMessage.success(autoStart ? '已保存。更换程序路径或启动参数后，请重新下载执行器。' : '已保存执行节点')
   } catch (error) {
     ElMessage.error(errorText(error, '保存执行节点失败'))
   } finally {
