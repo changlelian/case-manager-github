@@ -161,9 +161,7 @@ const routes = [
       },
       {
         path: 'automation/elements',
-        name: 'AutomationElementList',
-        component: () => import('../views/automation/AutomationElementList.vue'),
-        meta: { roles: ['admin', 'manager', 'tester'] }
+        redirect: { name: 'AutomationPlanList' }
       },
       {
         path: 'automation/plans',

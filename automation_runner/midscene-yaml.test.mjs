@@ -3,7 +3,6 @@ import { createHash } from 'node:crypto'
 import test from 'node:test'
 import sharp from 'sharp'
 import { executeDesktopCase } from './executors.mjs'
-import { ElementFlow } from './element-flow.mjs'
 
 const image = await sharp({ create: { width: 100, height: 60, channels: 3, background: 'white' } }).jpeg().toBuffer()
 const tasks = [
@@ -13,7 +12,7 @@ const tasks = [
   { name: '步骤 3 · 根据页面提示选择栏目', flow: [{ aiAct: '根据页面提示选择栏目' }, { aiAssert: '栏目已选' }] },
 ]
 const digest = text => createHash('sha256').update(text).digest('hex')
-function sample({ alter, ready = true, failAt, noAck, android = false, reuse = false } = {}) {
+function sample({ alter, ready = true, failAt, noAck, android = false } = {}) {
   const doc = { [android ? 'android' : 'computer']: {}, tasks: structuredClone(tasks) }
   alter?.(doc)
   const script = JSON.stringify(doc)
@@ -50,14 +49,13 @@ function sample({ alter, ready = true, failAt, noAck, android = false, reuse = f
   }
   const run = () => executeDesktopCase(agent, '实例', item, e => events.push(e), new AbortController().signal, {
     device, capture: async () => image, [android ? 'checkAndroidApp' : 'checkWindow']: async () => {},
-    flow: reuse ? new ElementFlow(item, {}) : undefined,
   })
   return { run, item, calls, events }
 }
 
 test('desktop and Android dispatch YAML in order with checks before and between steps', async () => {
   for (const android of [false, true]) {
-    const f = sample({ android, reuse: !android })
+    const f = sample({ android })
     const result = await f.run()
     assert.equal(result.outcome, 'passed', result.actual)
     assert.deepEqual(f.calls, ['skill', '前置检查', 'Tap/设置', 'Tap/参数', '核对/表单可见',

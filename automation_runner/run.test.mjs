@@ -61,7 +61,7 @@ async function run({ strategy = 'restart', android, outcome, closeFailure, verif
       async close() { log.push('release' + current) },
       async screenshot() { return Buffer.from('offline') },
       async takeReport(result) { return result && Buffer.from('report') },
-      async execute(item, record, signal, flow, onPreparation) {
+      async execute(item, record, signal, onPreparation) {
         log.push('case' + item.id)
         if (preparationTimeout && item.id === 1) {
           onPreparation(signal)

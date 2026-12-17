@@ -2,7 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { caption } from './control-locator.mjs'
 import { inspectPoint, UnsafeTap } from './guarded-tap.mjs'
 import { matchesPeer } from './sensor-setup.mjs'
-import { pointUnchanged } from './element-flow.mjs'
+import { pointUnchanged } from './step-evidence.mjs'
 
 // One narrow opt-in. The model cannot choose a name, text, button or sequence.
 // Only a separate, affirmative case clause can authorize this fixture.

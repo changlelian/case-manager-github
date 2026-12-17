@@ -4,7 +4,7 @@ import { caption } from './control-locator.mjs'
 import { checkList } from './list-goal.mjs'
 import { matchesPeer } from './sensor-setup.mjs'
 import { inspect } from './assertions.mjs'
-import { pointUnchanged } from './element-flow.mjs'
+import { pointUnchanged } from './step-evidence.mjs'
 import { dropdownState, pickerArrow } from './dropdown-state.mjs'
 import { IncompleteList, validItems, verifyListPage } from './list-evidence.mjs'
 

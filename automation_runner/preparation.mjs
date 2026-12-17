@@ -58,7 +58,7 @@ function validate(testCase) {
   return { remaining: targets?.slice(), limit, seconds }
 }
 
-// Preparation has its own budget and evidence. No aiAct, element replay,
+// Preparation has its own budget and evidence. No aiAct,
 // assertion frames or official step numbers are shared with the case.
 export async function preparePreconditions(env, testCase, steps, record, state = {}) {
   const { agent, check, capture, onPreparation } = env

@@ -267,7 +267,6 @@ const routeNameMap = {
   'NotificationSettings': '通知设置',
   'ExternalKeyList': 'API Key 管理',
   'ApplicationSkillList': skillLabels.application.title,
-  'AutomationElementList': '元素库',
   'AutomationPlanList': '执行计划',
   'AutomationTaskList': '自动执行',
   'AutomationReportList': '测试报告',

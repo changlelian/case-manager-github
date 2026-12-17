@@ -316,8 +316,6 @@ const runnerWarnings = computed(() => selectedNodes.value.flatMap(node => {
   if (minor < 13 && match[2].startsWith('midscene-')) issues.push('同模块用例会重复加载 Skill')
   if (minor < 21 && match[2].startsWith('midscene-')) issues.push('不支持新版前置条件逐步规划')
   if (minor < 22 && match[2].startsWith('midscene-')) issues.push('未启用步骤动作拦截和失败恢复权限检查')
-  if (minor < 11 && match[2].startsWith('midscene-')) issues.push('不支持元素学习和复用')
-  if (minor === 11 && match[2].startsWith('midscene-')) issues.push('仅在整条用例通过后学习元素，升级后可按步骤学习')
   if (minor < 9 && match[2].startsWith('midscene-')) issues.push('最终验证只检查最后画面，无法区分证据不足与断言失败')
   if (minor < 7 && match[2].startsWith('midscene-')) issues.push('不支持平台单步超时设置')
   if (match[2] === 'midscene-desktop' && minor < 5) issues.push('仍会移动系统鼠标')

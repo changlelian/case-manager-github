@@ -5,7 +5,8 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { WindowDevice } from './window-device.mjs'
-import { caption, replayControl, learnControl } from './control-locator.mjs'
+import { waitForUi } from './ui-wait.mjs'
+import { caption } from './control-locator.mjs'
 import { readButtonStates } from './button-state.mjs'
 import { verifyEvidence } from './assertions.mjs'
 
@@ -96,19 +97,14 @@ public class Fixture : System.Windows.Forms.Form {
     assert.equal(await device.activateControl(target, { kind: 'tap' }, signal), false)
     const open = fresh.find(r => caption(r) === '新增工件库')
     assert.equal(await device.activateControl(open, { kind: 'tap' }, signal), true)
-    const after = await waitForEdit(true)
+    await waitForEdit(true)
     await checkButton('“确定”可用')
-    const edit = after.find(r => caption(r) === '工件库名称')
-    assert.ok(edit, JSON.stringify(after))
-    const action = { kind: 'tap', name: '新增工件库' }
-    const locator = learnControl(action, { before, target, after })
-    assert.ok(locator?.state?.label)
-    const current = await device.controls(signal)
-    assert.equal(await device.activateControl(current.find(r => caption(r) === '新增工件库'), action, signal), true)
-    await waitForEdit(false)
-    assert.equal(await replayControl(action, locator, device, signal), true)
     const input = { kind: 'input', name: '工件库名称', value: '示例123' }
-    assert.equal(await replayControl(input, { control: locator.state }, device, signal), true)
+    const current = await device.controls(signal)
+    const field = current.find(r => caption(r) === input.name)
+    assert.ok(field, JSON.stringify(current))
+    assert.equal(await device.activateControl(field, input, signal), true)
+    assert.ok(await waitForUi(signal, () => device.controlValue(field, input.value, signal)))
     await assert.rejects(device.pointer('tap', { x: 10, y: 10 }), /截图/)
   } finally {
     await device.destroy()

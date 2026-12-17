@@ -171,13 +171,10 @@ export class WindowDevice {
     ].map(action => ({
       ...action,
       call: async (...args) => {
-        const accepted = await this.guardAction?.(action.name, args[0], { replay: args[1]?.replay })
-        // Only formal test steps install the observer. Preparation and exploration stay isolated.
-        const finish = await this.observeAction?.(action.name, args[0])
+        const accepted = await this.guardAction?.(action.name, args[0])
         args[1]?.signal?.throwIfAborted()
         const result = await action.call(...args)
         accepted?.()
-        await finish?.()
         return result
       },
     }))

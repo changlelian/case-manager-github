@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import sharp from 'sharp'
 import { inspect } from './assertions.mjs'
-import { pointUnchanged } from './element-flow.mjs'
+import { pointUnchanged } from './step-evidence.mjs'
 
 export class UnsafeTap extends Error {}
 export class StalePoint extends UnsafeTap {}

@@ -3,7 +3,6 @@ import { hostname } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createDesktop, createSimulator, StepTimeoutError } from './executors.mjs'
-import { ElementFlow } from './element-flow.mjs'
 import { taskCases } from './skill-context.mjs'
 import { nativeFormat, readNativeCase } from './midscene-test.mjs'
 import { explorationSchedule } from './exploration.mjs'
@@ -216,13 +215,7 @@ export async function runTask(config, task, services = {}) {
       const controller = new AbortController()
       const caseSignal = AbortSignal.any([signal, controller.signal])
       activeCase = { id: testCase.id, controller, signal: caseSignal }
-      const flow = !testCase.native && config.engine !== 'simulator' && config.elementReuse !== false
-        ? new ElementFlow(testCase, config) : null
-      const started = await update('start_case', { case_id: testCase.id, element_keys: flow?.keys.slice(0, 48),
-        extra_element_keys: flow?.keys.length > 48 ? flow.keys.slice(48) : undefined,
-        page_app: flow?.app, element_mode: flow ? 'actions' : undefined })
-      applyControl(started)
-      if (flow && started.elements) flow.load(started.elements, started.element_reporting ?? 'case', started.element_mode, started.page_catalog)
+      applyControl(await update('start_case', { case_id: testCase.id }))
       let result
       try {
         caseSignal.throwIfAborted()
@@ -230,8 +223,7 @@ export async function runTask(config, task, services = {}) {
           caseSignal.throwIfAborted()
           await event({ ...data, screenshot: data.screenshot ?? await screenshot() }, testCase.id)
           caseSignal.throwIfAborted()
-        }, caseSignal, started.elements ? flow : null,
-          value => { preparationSignal = value })
+        }, caseSignal, value => { preparationSignal = value })
         caseSignal.throwIfAborted()
         result = { ...checked, outcome: checked.outcome ?? (checked.passed ? 'passed' : 'failed') }
       } catch (error) {
@@ -244,8 +236,7 @@ export async function runTask(config, task, services = {}) {
       }
       const image = caseSignal.aborted ? undefined : result.screenshot ?? await screenshot()
       const { unsettled, ...verdict } = result
-      const receipt = await event({ ...verdict, step: '用例结果', is_result: true, screenshot: image,
-        ...flow?.finalFeedback(result.outcome === 'passed') }, testCase.id)
+      const receipt = await event({ ...verdict, step: '用例结果', is_result: true, screenshot: image }, testCase.id)
       // The server may have recorded a manual stop during the final screenshot.
       const outcome = receipt.case_outcome ?? result.outcome
       await saveReport(testCase.id, outcome === 'stopped' ? { outcome, actual: '已手动停止当前用例' } : result,
@@ -305,7 +296,7 @@ export async function runTask(config, task, services = {}) {
       await record({ step: '开始探索', expected: group.spec.goal, actual: group.spec.module + ' · 计划 ' + group.spec.rounds + ' 轮' })
       explorationSignal = AbortSignal.any([signal, AbortSignal.timeout(180000)])
       try {
-        const count = await executor.explore(testCase, group.spec, record, explorationSignal, checkControl, flow?.library)
+        const count = await executor.explore(testCase, group.spec, record, explorationSignal, checkControl)
         await record({ step: '探索结束', actual: '已完成 ' + count + ' 轮探索，发现仅供人工复核。' })
       } catch (error) {
         signal.throwIfAborted()

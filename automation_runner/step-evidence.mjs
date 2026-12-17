@@ -1,5 +1,50 @@
 import { waitForUi } from './ui-wait.mjs'
 import sharp from 'sharp'
+import { createHash } from 'node:crypto'
+
+const hash = input => createHash('sha256').update(input).digest('hex')
+const pixels = data => sharp(Buffer.from(data.split(',').at(-1), 'base64'))
+// Compare two live frames locally just before sending a gesture.
+async function layout(data) {
+  const gray = await pixels(data).resize(33, 16, { fit: 'fill' }).greyscale().raw().toBuffer()
+  const bits = Buffer.alloc(64)
+  for (let i = 0; i < 512; i++) {
+    const p = i + Math.floor(i / 32)
+    if (gray[p] > gray[p + 1] + 3) bits[i >> 3] |= 1 << (i % 8)
+  }
+  return bits.toString('hex')
+}
+
+function similar(first, second) {
+  if (!/^[a-f0-9]{128}$/.test(first) || !/^[a-f0-9]{128}$/.test(second)) return false
+  let diff = BigInt('0x' + first) ^ BigInt('0x' + second)
+  for (let n = 0; diff; n++) {
+    if (n >= 10) return false
+    diff &= diff - 1n
+  }
+  return true
+}
+
+// Compare local pixels as well as the overall layout.
+async function patch(data, x, y, width, height, scroll = false) {
+  // Wheel targets are often blank space next to the text. Include several
+  // neighbouring rows and the list edges.
+  const dx = scroll ? Math.max(110, Math.round(width * 0.16)) : 72
+  const dy = scroll ? Math.max(55, Math.round(height * 0.1)) : 32
+  const left = Math.max(0, x - dx), top = Math.max(0, y - dy)
+  const crop = await pixels(data).extract({ left, top, width: Math.min(dx * 2 + 1, width - left),
+    height: Math.min(dy * 2 + 1, height - top) }).removeAlpha().raw().toBuffer()
+  if (!crop.some((v, i) => Math.abs(v - crop[i % 3]) > 40)) return
+  return hash(crop)
+}
+
+export async function pointUnchanged(before, after, x, y, scroll = false) {
+  const { width, height } = await pixels(before).metadata()
+  const latest = await pixels(after).metadata()
+  if (width !== latest.width || height !== latest.height || !similar(await layout(before), await layout(after))) return false
+  const local = await patch(before, x, y, width, height, scroll)
+  return Boolean(local) && local === await patch(after, x, y, width, height, scroll)
+}
 
 // Accessibility events can precede painting by several frames. Compare small
 // local samples, but keep the original JPEG for both the verdict and the log.

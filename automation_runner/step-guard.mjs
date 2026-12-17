@@ -103,7 +103,7 @@ export class StepGuard {
     return '已按指定顺序点击'
   }
 
-  async before(type, param = {}, { native, replay } = {}) {
+  async before(type, param = {}) {
     const { signal, check, device } = this.env
     signal.throwIfAborted()
     if (this.stop) throw this.stop
@@ -125,13 +125,8 @@ export class StepGuard {
       if (!center && !['KeyboardPress', 'Swipe', 'Scroll', 'AndroidBackButton', 'AndroidKeyboardDismiss'].includes(type)) {
         throw new GuardStop('缺少明确的操作目标。')
       }
-      // Only ElementFlow supplies this out-of-band value after checking
-      // current UIA identity or both local patch and screen layout.
-      const matched = replay && replay.name === param.locate?.description &&
-        (!next || next === replay.name) && (type === 'Tap' && replay.kind === 'tap' ||
-          type === 'Input' && replay.kind === 'input' && param.value === replay.value)
-      if (!matched) await check?.()
-      const row = native ?? (center && device.controls && atPoint(await device.controls(signal), center))
+      await check?.()
+      const row = center && device.controls && atPoint(await device.controls(signal), center)
       const label = caption(row)
       if (row && ['Input', 'ClearInput', 'KeyboardPress'].includes(type) && row.role !== 'Edit') {
         throw new GuardStop('输入目标与实际控件类型不符，未操作。')
@@ -151,7 +146,7 @@ export class StepGuard {
       const claim = { type, target, next, key: param.keyName, value: param.value, mode: param.mode,
         direction: param.direction, from: param.from?.center, to: param.to?.center }
       let effectName = effect?.[0]
-      if (!direct && !(matched && !effect && (!label || clean(label) === clean(replay.name)))) {
+      if (!direct) {
         const decision = await this.review(claim, center)
         const actual = effectFor(type, decision.target, param)
         if (actual && (!permitted(this.step, actual, type) || this.effects.has(actual[0]))) {

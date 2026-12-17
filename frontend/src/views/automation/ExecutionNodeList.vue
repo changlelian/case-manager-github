@@ -233,7 +233,7 @@ const filteredNodes = computed(() => {
 })
 const batch = useBatchDelete(filteredNodes, {
   label: '执行节点',
-  warning: '节点凭证将失效，关联的页面和元素库记录将永久删除。历史执行记录和测试报告会保留。',
+  warning: '节点凭证将失效，关联的旧版页面和控件记录将永久删除。历史执行记录和测试报告会保留。',
   disabledReason: row => row.has_unfinished_tasks ? '请先完成或取消节点上的任务' : '',
   remove: batchDeleteNodes,
   reload: removed => {

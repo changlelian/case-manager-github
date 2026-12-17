@@ -60,7 +60,6 @@ const menu = [
   {
     path: '/automation', title: 'AI自动化', icon: 'skill', children: [
       { path: '/automation/application-skills', ...skillLabels.application, icon: 'dict' },
-      { path: '/automation/elements', title: '元素库', icon: 'component', help: '可复用的元素按步骤学习，后续断言失败不影响已保存的定位。下一条用例开始时读取启用状态，界面变化时由 AI 重新定位。' },
       { path: '/automation/plans', title: '执行计划', icon: 'execution-plan', help: '从项目执行库版本选择自动化用例，解析并审核后形成执行计划；审核通过的计划可以创建执行任务。' },
       { path: '/automation/tasks', title: '自动执行', icon: 'auto-execution', help: '创建或从执行计划启动自动化任务，选择执行节点运行用例，查看执行进度与日志。' },
       { path: '/automation/reports', title: '测试报告', icon: 'test-report', help: '每次执行单独记录，可按用例查看 Midscene.js 报告。旧记录使用已保存的日志和截图回放。' },

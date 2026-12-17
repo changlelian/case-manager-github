@@ -19,8 +19,6 @@ from ai_assistant.vision import VisionError, current_vision_model, midscene_defa
 from projects.models import ProjectTestDevice
 
 from .automation_plans import approved_cases
-from .automation_elements import ElementResult, element_candidates, record_elements
-from .page_library import PageMap, page_catalog, record_page_event
 from .automation_reports import case_report, report_index, report_list
 from .automation_scope import (
     EXECUTION_LIBRARY, MAX_CASES, AutomationScopeInput, BatchDeleteInput, CanRunAutomation, TaskConflict,
@@ -683,10 +681,7 @@ class WorkerVisionView(WorkerView):
 
 
 class WorkerEventInput(serializers.Serializer):
-    page_map = PageMap(required=False)
     exploration = serializers.IntegerField(min_value=1, max_value=50, required=False)
-    elements = ElementResult(many=True, max_length=96, required=False)
-    element_step = serializers.IntegerField(min_value=1, max_value=12, required=False)
     sequence = serializers.IntegerField(min_value=1, max_value=2_147_483_647)
     case_id = serializers.IntegerField(min_value=1, allow_null=True, default=None)
     step = serializers.CharField(max_length=120)
@@ -711,10 +706,6 @@ class WorkerEventInput(serializers.Serializer):
 
 class WorkerUpdateInput(serializers.Serializer):
     requires_review = serializers.BooleanField(default=False)
-    page_app = serializers.RegexField(r'^[a-f0-9]{64}$', required=False)
-    element_mode = serializers.ChoiceField(choices=['actions'], required=False)
-    extra_element_keys = serializers.ListField(child=serializers.RegexField(r'^[a-f0-9]{64}$'), max_length=528, required=False)
-    element_keys = serializers.ListField(child=serializers.RegexField(r'^[a-f0-9]{64}$'), max_length=48, required=False)
     lease = serializers.CharField(max_length=48)
     operation = serializers.ChoiceField(choices=['poll', 'start_case', 'event', 'finish'])
     case_id = serializers.IntegerField(min_value=1, required=False)
@@ -750,14 +741,6 @@ class WorkerUpdateView(WorkerView):
                 raise TaskConflict('上一条用例尚未结束或该用例已有结果。')
             task.current_case_id = case_id
             task.save(update_fields=['current_case_id'])
-            if data.get('element_keys') or data.get('element_mode') == 'actions':
-                keys = data.get('element_keys', []) + data.get('extra_element_keys', [])
-                extra['elements'] = element_candidates(task, case, keys)
-                extra['element_reporting'] = 'step'
-                if data.get('element_mode') == 'actions':
-                    extra['element_mode'] = 'actions'
-                    if data.get('page_app'):
-                        extra['page_catalog'] = page_catalog(task, case, data['page_app'])
         elif operation == 'event':
             self.record_event(task, data.get('event'))
             if data['event']['is_result'] and (task.explorations or task.failure_strategy != FailureStrategy.CONTINUE):
@@ -799,8 +782,8 @@ class WorkerUpdateView(WorkerView):
             return
         if index := event.get('exploration'):
             if (index > len(task.explorations) or case_id or task.current_case_id or event['is_result']
-                    or event.get('elements') or event.get('rule_issues') or event['outcome'] in ('failed', 'stopped', 'blocked')):
-                raise ValidationError({'exploration': '探索记录必须与正式用例、用例结果及元素学习分开。'})
+                    or event.get('rule_issues') or event['outcome'] in ('failed', 'stopped', 'blocked')):
+                raise ValidationError({'exploration': '探索记录必须与正式用例和用例结果分开。'})
             module = task.explorations[index - 1]['module']
             ids = [c['id'] for c in task.cases if c['module'] == module]
             results = task.events.filter(is_result=True, case_id__in=ids)
@@ -825,15 +808,6 @@ class WorkerUpdateView(WorkerView):
             if not case or event['outcome'] not in ('error', 'failed', 'blocked', 'uncertain'):
                 raise ValidationError({'rule_issues': '规则问题只能关联未通过的用例步骤。'})
             event['rule_issues'] = resolve_issues(case, event['rule_issues'])
-        elements = event.pop('elements', [])
-        step_number = event.pop('element_step', None)
-        page_map = event.pop('page_map', None)
-        if page_map and not task.stop_case_requested:
-            record_page_event(task, case, event, step_number, page_map)
-        if elements and not task.stop_case_requested:
-            if not case_id or case_id != task.current_case_id:
-                raise ValidationError({'elements': '只能回传当前执行用例的元素。'})
-            record_elements(task, case, elements, event, step_number)
         task.events.create(**event, has_screenshot=bool(event['screenshot']))
         if event['is_result'] and task.current_case_id:
             task.current_case_id = None

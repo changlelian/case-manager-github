@@ -18,7 +18,7 @@ from projects.models import Project, Version
 from testcases.models import TestCase
 
 from .execution_nodes import issue_credential
-from .models import AutomationElement
+from .models import AutomationElement, AutomationPage
 from .models import ApplicationSkill, AutomationCaseReport, AutomationEvent, AutomationPlan, AutomationTask, ExecutionNode
 
 
@@ -376,302 +376,24 @@ class AutomationTaskTests(DjangoTestCase):
         self.target['engine'] = 'midscene-desktop'
         return self.claim(self.worker).data
 
-    def test_elements_follow_verified_steps_not_the_final_verdict(self):
-        self.case.steps = '点击“工件库管理”\n点击“新增工件库”'
-        self.case.save(update_fields=['steps'])
-        locator = dict(width=400, height=300, u=100000, v=250000,
-                       patch='c' * 64, layout='d' * 128, after='e' * 128)
-        entries = [dict(key=key * 64, name=name, kind='tap', source='learn', locator=locator)
-                   for key, name in [('a', '工件库管理'), ('b', '新增工件库')]]
-        image = base64.b64encode(b'\xff\xd8\xffjpeg\xff\xd9').decode()
-
-        def start():
-            claim = self.rule_task()
-            response = self.send_update(claim, 'start_case', case_id=self.case.pk,
-                                        element_keys=[row['key'] for row in entries])
-            self.assertEqual(response.status_code, 200, response.data)
-            self.assertEqual(response.data['element_reporting'], 'step')
-            return claim, response.data['elements']
-
-        def step(n, **updates):
-            payload = dict(sequence=n, case_id=self.case.pk, element_step=n, elements=[entries[n - 1]],
-                           step=f"步骤 {n} · {self.case.steps.splitlines()[n - 1]}", outcome='passed', screenshot=image)
-            return dict(payload, **updates)
-
-        def finish(claim, verdict):
-            result = dict(sequence=3, case_id=self.case.pk, step='用例结果', is_result=True, outcome=verdict)
-            self.assertEqual(self.send_update(claim, 'event', event=result).status_code, 200)
-            self.assertEqual(self.send_update(claim, 'finish').status_code, 200)
-
-        claim, candidates = start()
-        self.assertEqual(candidates, [])
-        for wrong in [step(1, element_step=2), step(1, element_step=3), step(1, step='步骤 1 · 其它操作')]:
-            self.assertEqual(self.send_update(claim, 'event', event=wrong).status_code, 400)
-        self.assertFalse(AutomationElement.objects.exists())
-        for n in (1, 2):
-            response = self.send_update(claim, 'event', event=step(n))
-            self.assertEqual(response.status_code, 200, response.data)
-            self.assertEqual(AutomationElement.objects.count(), n)
-        rows = self.client.get('/api/automation/elements/').data['results']
-        self.assertCountEqual([(r['learned_case_id'], r['learned_step']) for r in rows],
-                              [(self.case.pk, 1), (self.case.pk, 2)])
-        finish(claim, 'uncertain')
-
-        claim, candidates = start()
-        self.assertEqual(len(candidates), 2)
-        first, second = AutomationElement.objects.order_by('key')
-        reuse = dict(entries[0], source='reuse', id=first.pk)
-        invalid = dict(entries[1], source='invalid', id=second.pk)
-        for _ in range(2):
-            self.assertEqual(self.send_update(claim, 'event', event=step(1, elements=[reuse])).status_code, 200)
-        self.assertEqual(self.send_update(claim, 'event', event=step(2, elements=[invalid])).status_code, 400)
-        error = step(2, outcome='error', elements=[invalid])
-        self.assertEqual(self.send_update(claim, 'event', event=error).status_code, 200)
-        finish(claim, 'error')
-        first.refresh_from_db()
-        second.refresh_from_db()
-        self.assertEqual((first.locator, first.reuses, first.successes), (locator, 1, 1))
-        self.assertEqual((second.locator, second.reuses, second.successes), ({}, 1, 0))
-
-        claim, _ = start()
-        replacement = dict(entries[1], source='miss', id=second.pk)
-        self.assertEqual(self.send_update(claim, 'event', event=step(2, elements=[replacement])).status_code, 200)
-        self.assertEqual(self.send_update(claim, 'finish', message='中断').status_code, 200)
-        second.refresh_from_db()
-        self.assertEqual((second.locator, second.misses, second.learned_step), (locator, 1, 2))
-
-        AutomationElement.objects.all().delete()
-        claim, _ = start()
-        self.assertEqual(self.send_update(claim, 'event', event=step(1, screenshot='')).status_code, 200)
-        self.assertEqual(self.send_update(claim, 'event', event=step(2, outcome='failed')).status_code, 200)
-        finish(claim, 'failed')
-        self.assertFalse(AutomationElement.objects.exists())
-
-    def test_action_inventory_and_uia_locators_are_scoped_verified_and_private(self):
-        self.case.steps = '按测试数据操作并确定'
-        self.case.save(update_fields=['steps'])
+    def test_retired_element_library_ignores_legacy_worker_fields_and_keeps_logs(self):
+        scope = dict(project=self.project, version=self.version, node=self.node, module=self.case.module)
+        archived = AutomationElement.objects.create(**scope, name='旧控件', key='a' * 64, kind='tap')
+        self.assertEqual(self.client.get('/api/automation/elements/').status_code, 404)
+        self.assertEqual(self.client.get('/api/automation/elements/pages/').status_code, 404)
         claim = self.rule_task()
-        start = self.send_update(claim, 'start_case', case_id=self.case.pk, element_keys=[], element_mode='actions')
-        self.assertEqual(start.data['elements'], [])
-        self.assertEqual(start.data['element_mode'], 'actions')
-        control = dict(role='Button', label='a' * 64, parent='b' * 64)
-        edit = dict(role='Edit', id='c' * 64)
-        visual = dict(width=400, height=300, u=100000, v=250000, patch='c' * 64, layout='d' * 128, after='e' * 128)
-        rows = [
-            dict(key='1' * 64, name='新增工件库', kind='tap', source='learn',
-                 locator=dict(control=control, state=edit, position=1, **visual)),
-            dict(key='2' * 64, name='操作员', kind='input', source='learn', locator=dict(control=edit, position=2)),
-            dict(key='3' * 64, name='确定', kind='tap', source='observe',
-                 locator=dict(control=control, observe=True, position=3)),
-            dict(key='4' * 64, name='按键', kind='key', source='observe', locator=dict(observe=True, position=4)),
-            dict(key='5' * 64, name='滚动', kind='scroll', source='observe', locator=dict(observe=True, position=5)),
-        ]
-        event = dict(sequence=1, case_id=self.case.pk, step=f'步骤 1 · {self.case.steps}', outcome='passed',
-                     element_step=1, elements=rows, screenshot=base64.b64encode(b'\xff\xd8\xffjpeg\xff\xd9').decode())
-        for invalid in [dict(control=control), dict(control=control, state=edit, value='private'),
-                        dict(control=dict(control, name='raw text'), state=edit),
-                        dict(control=dict(role='Button', label='not hashed'), state=edit),
-                        dict(control=control, state=edit, width=400), dict(observe=True, position=1)]:
-            response = self.send_update(claim, 'event', event=dict(event, elements=[dict(rows[0], locator=invalid)]))
-            self.assertEqual(response.status_code, 400, response.data)
-        for n, changes in [(1, {'screenshot': ''}), (2, {'outcome': 'failed'})]:
-            self.assertEqual(self.send_update(claim, 'event', event=dict(event, sequence=n, **changes)).status_code, 200)
-        self.assertFalse(AutomationElement.objects.exists())
-        for _ in range(2):
-            response = self.send_update(claim, 'event', event=dict(event, sequence=3))
-            self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(AutomationElement.objects.count(), 5)
-        returned = self.client.get('/api/automation/elements/').data['results']
-        listed = sorted(returned, key=lambda item: item['action_number'])
-        self.assertEqual([r['method'] for r in listed], ['uia_image', 'uia', 'uia', 'none', 'none'])
-        self.assertEqual([r['ready'] for r in listed], [True, True, False, False, False])
-        self.assertEqual(listed[3]['kind_name'], '按键')
-        self.assertNotIn(control['label'], str(listed))
-        candidates = self.send_update(claim, 'start_case', case_id=self.case.pk, element_keys=[rows[0]['key']],
-                                      element_mode='actions').data['elements']
-        self.assertEqual(candidates[0]['locator'], rows[0]['locator'])
-        observed = AutomationElement.objects.get(key=rows[2]['key'])
-        observed.enabled = False
-        observed.save(update_fields=['enabled'])
-        changed = dict(rows[2], name='另一操作')
-        self.assertEqual(self.send_update(claim, 'event', event=dict(event, sequence=4, elements=[changed])).status_code, 200)
-        observed.refresh_from_db()
-        self.assertEqual(observed.name, '确定')
-
-    def test_page_control_learning_scoping_reuse_and_invalidation(self):
-        from .models import AutomationPage
-        from .page_library import control_key
-        claim = self.rule_task()
-        app = 'a' * 64
-        def start():
-            response = self.send_update(claim, 'start_case', case_id=self.case.pk, element_mode='actions',
-                                        page_app=app, element_keys=[])
-            self.assertEqual(response.status_code, 200, response.data)
-            return response.data['page_catalog']
-        self.assertEqual(start(), [])
-        selector = dict(role='Edit', label='b' * 64)
-        field = dict(name='端口', control=selector, operations=['tap', 'input'], position=2, proof={'kind': 'input'})
-        root = dict(key='c' * 64, name='主界面', entries=[], status='verified', controls=[])
-        form = dict(key='d' * 64, name='端口设置', entries=[dict(parent=root['key'], via='打开设置')],
-                    status='verified', controls=[field, dict(control=dict(role='Button', label='e' * 64),
-                                                           name='取消', operations=[])])
-        page_map = dict(app=app, nodes=[root, form])
-        event = dict(sequence=1, case_id=self.case.pk, element_step=1, step='步骤 1 · ' + self.case.steps,
-                     page_map=page_map, outcome='passed', screenshot=base64.b64encode(b'\xff\xd8\xffjpeg\xff\xd9').decode())
-        def send(**changes):
-            return self.send_update(claim, 'event', event=dict(event, **changes))
-        self.assertEqual(send(element_step=2).status_code, 400)
-        self.assertEqual(send(outcome='failed').status_code, 200)
-        self.assertEqual(send(sequence=2, screenshot='').status_code, 200)
+        start = self.send_update(claim, 'start_case', case_id=self.case.pk, element_keys=[archived.key],
+                                 element_mode='actions', page_app='b' * 64)
+        self.assertEqual(start.status_code, 200, start.data)
+        self.assertFalse({'elements', 'element_reporting', 'element_mode', 'page_catalog'} & start.data.keys())
+        event = dict(sequence=1, case_id=self.case.pk, step='步骤 1', outcome='passed', actual='操作完成',
+                     element_step=1, elements=[{'key': archived.key, 'source': 'reuse'}],
+                     page_map={'app': 'b' * 64, 'nodes': []})
+        result = self.send_update(claim, 'event', event=event)
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertEqual(AutomationEvent.objects.get(task_id=claim['id']).actual, '操作完成')
+        self.assertEqual(list(AutomationElement.objects.values_list('pk', 'reuses')), [(archived.pk, 0)])
         self.assertFalse(AutomationPage.objects.exists())
-        for _ in range(2):
-            saved = send(sequence=3)
-            self.assertEqual(saved.status_code, 200, saved.data)
-        self.assertEqual(AutomationPage.objects.count(), 2)
-        self.assertEqual(AutomationElement.objects.count(), 2)
-        row = AutomationElement.objects.get(key=control_key(form['key'], selector))
-        self.assertEqual(row.operations, ['tap', 'input'])
-        self.assertEqual(row.page.parent.name, '主界面')
-        catalog = start()
-        self.assertEqual(len(catalog), 2)
-        self.assertEqual([e['locator']['control'] for e in catalog if e['locator']], [selector])
-        self.assertEqual(next(e['locator'] for e in catalog if e['name'] == '取消'), {})
-        url = '/api/automation/elements/'
-        pages = self.client.get(url + 'pages/').data['pages']
-        self.assertEqual([p['count'] for p in pages], [0, 2])
-        self.assertEqual(pages[1]['entrances'], [dict(parent=pages[0]['id'], via='打开设置')])
-        self.assertEqual(self.client.get(url, dict(screen='legacy')).data['count'], 0)
-        result = self.client.get(url, dict(screen=row.page_id)).data
-        self.assertEqual(result['count'], 2)
-        self.assertNotIn(selector['label'], str(result))
-        self.assertEqual(sum(r['ready'] for r in result['results']), 1)
-        attempt = dict(name='端口', control=selector, operations=['input'], position=1, outcome='reuse', id=row.pk)
-        form['controls'] = [attempt]
-        form['entries'].append(dict(parent=root['key'], via='快捷入口'))
-        for _ in range(2):
-            self.assertEqual(send(sequence=4).status_code, 200)
-        row.refresh_from_db()
-        self.assertEqual((row.reuses, row.successes, len(row.page.entrances)), (1, 1, 2))
-        attempt['outcome'] = 'invalid'
-        self.assertEqual(send(sequence=5).status_code, 400)
-        self.assertEqual(send(sequence=5, outcome='error').status_code, 200)
-        row.refresh_from_db()
-        self.assertEqual(row.status, 'invalid')
-        self.assertEqual(row.page.status, 'invalid')
-        self.assertFalse(any(e['locator'] for e in start()))
-        self.project.members.remove(self.tester)
-        self.assertEqual(self.client.get(url + 'pages/').data['pages'], [])
-
-    def test_page_exploration_can_discover_but_cannot_grant_replay(self):
-        self.payload['explorations'] = [dict(module='端口', goal='查看端口', rounds=1)]
-        self.target.update(module_exploration=True)
-        claim = self.claim_vision(version='1.19')
-        passed = dict(sequence=1, case_id=self.case.pk, step='用例结果', outcome='passed', is_result=True)
-        self.assertEqual(self.send_update(claim, 'event', event=passed).status_code, 200)
-        control = dict(name='端口', control=dict(role='Edit', id='a' * 64), operations=['input'],
-                       proof=dict(kind='input'), position=1)
-        node = dict(name='主界面', key='b' * 64, entries=[], status='verified', controls=[control])
-        event = dict(sequence=2, step='观察界面', exploration=1, outcome='passed',
-                     screenshot=base64.b64encode(b'\xff\xd8\xffjpeg\xff\xd9').decode(),
-                     page_map=dict(app='d' * 64, nodes=[node]))
-        self.assertEqual(self.send_update(claim, 'event', event=event).status_code, 400)
-        control.pop('proof')
-        control['operations'] = []
-        response = self.send_update(claim, 'event', event=event)
-        self.assertEqual(response.status_code, 200, response.data)
-        item = AutomationElement.objects.get()
-        self.assertEqual((item.status, item.page.status, item.locator['observe']), ('new', 'new', True))
-
-    def test_page_catalog_guards_duplicate_selectors_skills_and_disabled_entries(self):
-        from .page_library import page_catalog, save_pages
-        task = AutomationTask.objects.get(pk=self.create())
-        case = task.cases[0]
-        app = 'a' * 64
-        row = dict(name='端口', control=dict(role='Edit', id='e' * 64), operations=['input'], position=1,
-                   proof=dict(kind='input'), conflict=True)
-        screen = dict(key='f' * 64, name='网络设置', entries=[], status='verified', controls=[row])
-        def save():
-            save_pages(task, case['module'], dict(app=app, nodes=[screen]), case, 1)
-        def catalog():
-            return page_catalog(task, case, app)[0]
-        save()
-        item = AutomationElement.objects.get()
-        self.assertEqual(item.status, 'conflict')
-        self.assertFalse(catalog()['locator'])
-        row['conflict'] = False
-        save()
-        self.assertEqual(catalog()['locator']['control'], row['control'])
-        self.assertFalse(page_catalog(task, dict(case, policy={'revision': 'changed'}), app)[0]['locator'])
-        self.assertEqual(page_catalog(task, case, 'b' * 64), [])
-        item.enabled = False
-        item.save(update_fields=['enabled'])
-        save()
-        self.assertFalse(catalog()['locator'])
-        row['id'] = item.pk
-        item.delete()
-        save()
-        self.assertFalse(AutomationElement.objects.exists())
-
-    def test_legacy_element_learning_scoping_stats_and_control(self):
-        key = 'a' * 64
-        locator = dict(width=400, height=300, u=100000, v=250000,
-                       patch='c' * 64, layout='d' * 128, after='e' * 128)
-        url = '/api/automation/elements/'
-        entry = dict(key=key, name='工件库管理', kind='tap', source='learn', locator=locator)
-        def start():
-            claim = self.rule_task()
-            payload = dict(case_id=self.case.pk, element_keys=[key])
-            self.assertEqual(self.send_update(claim, 'start_case', self.other_worker, **payload).status_code, 404)
-            result = self.send_update(claim, 'start_case', **payload)
-            self.assertEqual(result.status_code, 200, result.data)
-            return claim, result.data['elements']
-
-        def finish(claim, report, outcome):
-            event = dict(sequence=1, case_id=self.case.pk, is_result=True, step='结果', outcome=outcome,
-                         elements=[report])
-            for _ in range(2):  # A retried worker event cannot inflate usage.
-                result = self.send_update(claim, 'event', event=event)
-                self.assertEqual(result.status_code, 200, result.data)
-            self.assertEqual(self.send_update(claim, 'finish').status_code, 200)
-
-        claim, candidates = start()
-        self.assertEqual(candidates, [])
-        finish(claim, entry, 'failed')
-        self.assertFalse(AutomationElement.objects.exists())
-        claim, _ = start()
-        finish(claim, entry, 'passed')
-        item = AutomationElement.objects.get()
-        detail = f'{url}{item.pk}/'
-        self.assertEqual(item.locator, locator)
-        self.assertEqual(item.module, self.case.module)
-        claim, candidates = start()
-        self.assertEqual(candidates, [dict(id=item.pk, key=key, locator=locator, enabled=True)])
-        reuse = dict(entry, id=item.pk, source='reuse')
-        reuse.pop('locator')
-        finish(claim, reuse, 'passed')
-        claim, _ = start()
-        finish(claim, reuse, 'uncertain')
-        rows = self.client.get(url, {'project': self.project.pk, 'search': '工件库'}).data['results']
-        self.assertEqual(len(rows), 1)
-        self.assertNotIn('locator', rows[0])
-        self.assertEqual((rows[0]['reuses'], rows[0]['successes'], rows[0]['ready']), (1, 1, True))
-        claim, _ = start()
-        finish(claim, dict(entry, id=item.pk, source='miss'), 'passed')
-        item.refresh_from_db()
-        self.assertEqual((item.misses, item.locator), (1, locator))
-        self.assertEqual(self.client.patch(detail, {'locator': {}}, format='json').status_code, 400)
-        self.assertEqual(self.client.patch(detail, {'enabled': False}, format='json').status_code, 200)
-        claim, candidates = start()
-        self.assertFalse(candidates[0]['enabled'])
-        finish(claim, reuse, 'passed')
-        item.refresh_from_db()
-        self.assertEqual(item.reuses, 1)
-        self.project.members.remove(self.tester)
-        self.assertEqual(self.client.get(url).data['count'], 0)
-        self.assertEqual(self.client.delete(detail).status_code, 404)
-        self.client.force_authenticate(self.admin)
-        self.assertEqual(self.client.delete(detail).status_code, 204)
-        self.assertFalse(AutomationElement.objects.exists())
 
     def test_case_report_is_bound_to_run_node_lease_and_project(self):
         claim = self.rule_task()

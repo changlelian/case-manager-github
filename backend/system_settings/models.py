@@ -232,6 +232,8 @@ class AutomationEvent(models.Model):
 
 
 class AutomationPage(models.Model):
+# Retain the two legacy tables and their foreign keys for existing installations.
+# Execution no longer reads or updates the stored pages and locators.
     STATES = [('new', '新发现'), ('pending', '待验证'), ('verified', '已验证'),
               ('conflict', '存在冲突'), ('invalid', '已失效')]
     project = models.ForeignKey('projects.Project', on_delete=models.CASCADE)

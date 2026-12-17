@@ -5,7 +5,7 @@ import sharp from 'sharp'
 import { executeDesktopCase } from './executors.mjs'
 import { listGoal, comparisonRule, listFact } from './list-goal.mjs'
 import { joinPages } from './list-preparation.mjs'
-import { pointUnchanged } from './element-flow.mjs'
+import { pointUnchanged } from './step-evidence.mjs'
 import { sensorRequirement } from './sensor-setup.mjs'
 import { libraryFixture } from './preparation-fixture.mjs'
 

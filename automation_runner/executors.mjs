@@ -4,7 +4,6 @@ import { checkSensor } from './sensor-setup.mjs'
 import { checkSkillRules } from './skill-checks.mjs'
 import { applySkillContext } from './skill-context.mjs'
 import { caseReporter } from './report.mjs'
-import { ElementMismatch } from './element-flow.mjs'
 import { verifyEvidence } from './assertions.mjs'
 import { readButtonStates } from './button-state.mjs'
 import { exploreModule } from './exploration.mjs'
@@ -81,7 +80,7 @@ export class StepTimeoutError extends Error {
   }
 }
 
-async function runStep(env, testCase, step, expected, number, seconds, flow) {
+async function runStep(env, testCase, step, expected, number, seconds) {
   const { signal, device, agent } = env
   const deadline = seconds == null ? null : new AbortController()
   const abortSignal = deadline ? AbortSignal.any([signal, deadline.signal]) : signal
@@ -92,12 +91,12 @@ async function runStep(env, testCase, step, expected, number, seconds, flow) {
   if (nodes) guard.route = nodes.every(n => n.aiTap) ? nodes.map(n => n.aiTap) : undefined
   if (device) device.guardAction = guard.before.bind(guard)
   try {
-    const perform = async (instruction, cursor = 0) => {
+    const perform = async () => {
       abortSignal.throwIfAborted()
-      if (typed) return runYamlActions(nodes, guard, cursor)
-      if (nodes) instruction = nodes[0].aiAct
+      if (typed) return runYamlActions(nodes, guard)
+      const instruction = nodes ? nodes[0].aiAct : step
       // For literal paths, request one located tap at a time. The model never
-      // gets to plan a follow-up after the final target. Skip a replayed prefix.
+      // gets to plan a follow-up after the final target.
       if (guard.route && device?.guardsActions && agent.callActionInActionSpace) {
         return guard.runRoute()
       }
@@ -107,7 +106,7 @@ async function runStep(env, testCase, step, expected, number, seconds, flow) {
       const prompt = `前置条件：${conditions}\n测试数据：${testCase.test_data}\n当前操作：${instruction}`
       return agent.aiAct(prompt, { abortSignal })
     }
-    const action = flow ? await flow.run(number - 1, step, device, agent, abortSignal, perform, nodes) : await perform(step)
+    const action = await perform()
     abortSignal.throwIfAborted()
     if (guard.stop) throw guard.stop
     if (nodes?.[0].aiAct && !guard.history.length &&
@@ -149,7 +148,7 @@ export async function executeDesktopCase(agent, targetName, testCase, record, si
 }
 
 async function runDesktopCase(agent, targetName, testCase, record, signal, session,
-  { checkAndroidApp, checkWindow, capture, readPeers, stepTimeoutSeconds, flow, device, onPreparation } = {}) {
+  { checkAndroidApp, checkWindow, capture, readPeers, stepTimeoutSeconds, device, onPreparation } = {}) {
   if (stepTimeoutSeconds != null &&
       (!Number.isInteger(stepTimeoutSeconds) || stepTimeoutSeconds < 1 || stepTimeoutSeconds > 3600)) {
     throw new Error('自动化单步超时需为 1 到 3600 秒的整数。')
@@ -265,16 +264,16 @@ async function runDesktopCase(agent, targetName, testCase, record, signal, sessi
       session.step = number
       signal.throwIfAborted()
       try {
-        action = await runStep(env, testCase, step, expected, number, stepTimeoutSeconds, flow)
+        action = await runStep(env, testCase, step, expected, number, stepTimeoutSeconds)
       } catch (error) {
         signal.throwIfAborted()
         const paused = error instanceof GuardStop
-        if (capture || error instanceof ElementMismatch) {
+        if (capture) {
           let screenshot
-          try { screenshot = await capture?.() } catch { signal.throwIfAborted() }
+          try { screenshot = await capture() } catch { signal.throwIfAborted() }
           const failure = { outcome: paused ? 'uncertain' : 'error', expected, screenshot,
             actual: paused ? '操作已暂停。' + error.message : error.message }
-          await record({ step: label, ...failure, ...flow?.stepFeedback(number, false) })
+          await record({ step: label, ...failure })
           if (paused) return { ...failure, passed: false, unsettled: true, actual: '第 ' + number + ' 步 · ' + failure.actual }
         }
         throw error
@@ -288,14 +287,10 @@ async function runDesktopCase(agent, targetName, testCase, record, signal, sessi
       if (!settled.stable) {
         const failure = { outcome: 'uncertain', actual: '等待界面稳定超时（5 秒），未使用变化中的截图断言。',
           expected: perStep ? testCase.assertions[index] : testCase.expected, screenshot: image }
-        await record({ step: label, ...failure, ...flow?.stepFeedback(number, false) })
+        await record({ step: label, ...failure })
         return { ...failure, passed: false, actual: '第 ' + number + ' 步 · ' + failure.actual }
       }
       if (settled.timedOut) waitNote = '等待界面切换超时（5 秒），使用最后的稳定画面核对。'
-      if (flow?.controlHits?.length && image) {
-        await agent.recordToReport('复用元素 · 控件属性 · ' + flow.controlHits.join('、'),
-          { screenshotBase64: 'data:image/jpeg;base64,' + image.toString('base64') })
-      }
     }
     const expected = perStep ? testCase.assertions[index] : testCase.expected
     const frame = { number, action: skipped ? '复用连接，未执行本步点击' : step, image, time: Date.now(),
@@ -315,14 +310,12 @@ async function runDesktopCase(agent, targetName, testCase, record, signal, sessi
         }
       }
       if (waitNote) result.actual = waitNote + result.actual
-      const noted = skipped || action?.startsWith?.('复用元素') || action?.startsWith?.('元素未匹配') || action?.includes('拦截额外操作')
-      await record({ step: label, ...result, actual: noted ? action + ' ' + result.actual : result.actual,
-        ...flow?.stepFeedback(number, result.passed) })
+      const noted = skipped || action?.includes('拦截额外操作')
+      await record({ step: label, ...result, actual: noted ? action + ' ' + result.actual : result.actual })
       if (!result.passed) return { ...result, actual: `第 ${number} 步 · ${result.actual}` }
     } else {
       frames.push(frame)
-      await record({ step: label, actual: waitNote + (action || '操作已完成'), screenshot: image,
-        ...flow?.stepFeedback(number) })
+      await record({ step: label, actual: waitNote + (action || '操作已完成'), screenshot: image })
     }
     signal.throwIfAborted()
     if (!skipped && setup && number === setup.last) {
@@ -371,18 +364,17 @@ export async function createDesktop(config, modelOptions = {}) {
       }
       // Chromium may expose only the window panes on the first UIA request.
       // Start the provider before the visual preflight so action 1 can learn too.
-      if (config.elementReuse !== false) await device.controls()
       await verifyDesktop(agent, targetName, config.readyCondition, task?.cases?.some(c => c.policy?.sensor_setup))
     },
-    async explore(testCase, spec, record, signal, checkControl, library) {
+    async explore(testCase, spec, record, signal, checkControl) {
       device.signal = signal
-      return exploreModule({ agent, device, checkControl, signal, library, check: () => device.checkWindow(),
+      return exploreModule({ agent, device, checkControl, signal, check: () => device.checkWindow(),
         capture: () => device.evidence() }, testCase, spec, record)
     },
-    async execute(testCase, record, signal, flow, onPreparation) {
+    async execute(testCase, record, signal, onPreparation) {
       device.signal = signal
       return executeDesktopCase(agent, targetName, testCase, record, signal, {
-        capture: () => device.evidence(), device, flow, onPreparation,
+        capture: () => device.evidence(), device, onPreparation,
         checkWindow: () => device.checkWindow(),
         readPeers: async (active = signal) => sensorPeers(await device.processId(), active),
       })

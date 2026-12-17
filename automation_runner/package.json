@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node run.mjs",
     "android": "node run.mjs --android",
-    "test": "node --test run.test.mjs midscene-test.test.mjs midscene-yaml.test.mjs executors.test.mjs button-state.test.mjs step-guard.test.mjs android.test.mjs windows.test.mjs window-device.test.mjs platform-model.test.mjs report.test.mjs element-flow.test.mjs exploration.test.mjs preparation.test.mjs dropdown-state.test.mjs control-locator.test.mjs window-controls.test.mjs page-library.test.mjs"
+    "test": "node --test run.test.mjs midscene-test.test.mjs midscene-yaml.test.mjs executors.test.mjs button-state.test.mjs step-guard.test.mjs android.test.mjs windows.test.mjs window-device.test.mjs platform-model.test.mjs report.test.mjs exploration.test.mjs preparation.test.mjs dropdown-state.test.mjs window-controls.test.mjs"
   },
   "dependencies": {
     "@midscene/android": "1.19.2",

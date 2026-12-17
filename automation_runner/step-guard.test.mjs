@@ -5,7 +5,6 @@ import sharp from 'sharp'
 import { executeDesktopCase } from './executors.mjs'
 import { WindowDevice } from './window-device.mjs'
 import { AppDevice } from './android.mjs'
-import { replayControl } from './control-locator.mjs'
 import { ComputerAgent } from '@midscene/computer'
 import { platformModelOptions } from './platform-model.mjs'
 
@@ -147,16 +146,6 @@ test('Android checks permission before sending to the phone', async () => {
   device.guardAction = async () => { throw new Error('未授权') }
   device.guardApp = async () => { throw new Error('不应调用真实设备') }
   await assert.rejects(device.actionSpace().find(a => a.name === 'Tap').call(tap(10, '提交')), /未授权/)
-})
-
-test('control replay checks the guard before dispatching a cached native action', async () => {
-  const f = fixture([], () => {}, ['预览'])
-  const [row] = await f.device.controls()
-  f.device.guardAction = async () => { throw new Error('未授权') }
-  await assert.rejects(replayControl({ kind: 'tap', name: '预览' },
-    { control: { role: 'Button', label: row.label }, state: { role: 'Edit', id: 'other' } },
-    f.device, signal), /未授权/)
-  assert.deepEqual(f.calls, [])
 })
 
 test('a large custom UI allows only a fresh, grounded target and stops when the target appears', async () => {

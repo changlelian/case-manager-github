@@ -63,11 +63,11 @@ export function readYamlCase(item, android) {
 
 // The same guarded device handles every node. Direct action-space calls are
 // the SDK primitives behind aiTap/aiInput and also take the step abort signal.
-export async function runYamlActions(nodes, guard, cursor = 0) {
+export async function runYamlActions(nodes, guard) {
   const { agent, signal } = guard.env
-  if (cursor !== guard.history.length) throw new GuardStop('YAML 前序操作缺少执行记录。')
+  if (guard.history.length) throw new GuardStop('当前 YAML 步骤已开始执行，禁止重复操作。')
   if (guard.route) return guard.runRoute()
-  for (const node of nodes.slice(cursor)) {
+  for (const node of nodes) {
     signal.throwIfAborted()
     if (node.aiWaitFor) {
       await agent.aiWaitFor(node.aiWaitFor, { abortSignal: signal })
