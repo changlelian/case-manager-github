@@ -27,7 +27,7 @@
         <el-table-column label="测试平台" min-width="105">
           <template #default="{ row }">{{ platforms[row.platform] }}</template>
         </el-table-column>
-        <el-table-column label="执行器版本" width="116">
+        <el-table-column label="节点上报版本" width="126">
           <template #default="{ row }">
             <span class="node-version" :class="{ reported: row.agent_version }" :title="row.agent_version">{{ nodeVersion(row) }}</span>
           </template>

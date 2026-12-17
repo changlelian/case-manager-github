@@ -1,7 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { canAccessRoute, executionNodeAccess } from '../src/router/permissions.js'
-import { commandOptions, isHeartbeatCommand, nodeVersion } from '../src/views/automation/nodeConnection.js'
+import { commandOptions, isHeartbeatCommand, nodeVersion, runnerDownloadLabel } from '../src/views/automation/nodeConnection.js'
+
+test('download buttons show each server bundle version separately from the last heartbeat', () => {
+  assert.equal(nodeVersion({ agent_version: 'automation-runner/1.31.0/midscene-desktop' }), 'v1.31.0')
+  assert.equal(runnerDownloadLabel('windows', '1.35.0'), '下载 Windows v1.35.0')
+  assert.equal(runnerDownloadLabel('linux', '1.34.1'), '下载 Linux v1.34.1')
+  assert.equal(runnerDownloadLabel('windows', null), '下载 Windows 版')
+  assert.equal(runnerDownloadLabel('linux'), '下载 Linux 版')
+})
 
 test('execution node management is available to administrators and test managers only', () => {
   for (const role of ['admin', 'manager', 'tester', 'member', null]) {

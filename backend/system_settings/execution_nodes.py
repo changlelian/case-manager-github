@@ -22,7 +22,7 @@ from accounts.permissions import IsPasswordChangeDone
 
 from .automation_scope import BatchDeleteInput, TaskConflict, accessible_projects
 from .models import AutomationTask, ExecutionNode, ExecutionNodeAccess
-from .runner_packages import package_source, platform_origin, stream_package
+from .runner_packages import package_path, package_source, package_version, platform_origin, stream_package
 from .views import IsSystemAdmin
 
 
@@ -237,17 +237,25 @@ class ExecutionNodeViewSet(mixins.ListModelMixin, mixins.UpdateModelMixin, views
         nodes.delete()
         return Response({'deleted': len(ids)})
 
+    @action(detail=True, methods=['get'], url_path='runner-versions')
+    def runner_versions(self, request, pk=None):
+        node = self.get_object()
+        hosts = ('windows', 'linux') if node.platform == 'android' else (node.platform,)
+        return Response({host: package_version(package_path(host)) for host in hosts},
+                        headers={'Cache-Control': 'no-store'})
+
     @action(detail=True, methods=['post'], url_path='prepare-download')
     def prepare_download(self, request, pk=None):
         node = self.get_object()
         host = request.data.get('host')
-        package_source(node, host)
+        source = package_source(node, host)
+        version = package_version(source)
         code = f'{request.user.pk}.{secrets.token_urlsafe(32)}'
         digest = download_digest(request.user, node.pk, host, platform_origin(request), code)
         now = timezone.now()
         ExecutionNodeAccess.objects.filter(expires_at__lte=now).delete()
         node.command_access.create(token_hash=digest, expires_at=now + timedelta(minutes=1))
-        return Response({'download_code': code}, headers={'Cache-Control': 'private, no-store'})
+        return Response({'download_code': code, 'version': version}, headers={'Cache-Control': 'private, no-store'})
 
     @action(detail=True, methods=['post'], url_path='download',
             authentication_classes=[*api_settings.DEFAULT_AUTHENTICATION_CLASSES, RunnerDownloadAuthentication])

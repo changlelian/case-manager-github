@@ -17,7 +17,7 @@
         <strong>{{ node.name }}</strong>
         <el-tag size="small" :type="status.type">{{ status.label }}</el-tag>
         <span class="node-version" :title="node.agent_version">
-          {{ android ? 'Android' : options[0].host }} · {{ nodeVersion(node) }}
+          {{ android ? 'Android' : options[0].host }} · {{ node.agent_version ? '节点上报 ' : '' }}{{ nodeVersion(node) }}
         </span>
       </div>
       <p v-if="!node.is_enabled" class="warning" role="alert">节点已停用，请先启用节点。</p>
@@ -31,7 +31,7 @@
         <div class="download-actions">
           <el-button v-for="host in hosts" :key="host" :icon="Download" type="primary"
             :loading="downloading === host" :disabled="busy" @click="download(host)">
-            下载 {{ host === 'linux' ? 'Linux' : 'Windows' }} 版
+            {{ runnerDownloadLabel(host, versions[host]) }}
           </el-button>
         </div>
         <p v-if="downloading || downloadHint" role="status">{{ downloading ? '正在准备执行器…' : downloadHint }}</p>
@@ -106,10 +106,10 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, Check, CopyDocument, Download, Hide, View } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { createExecutionNodeTicket, prepareNodeRunner } from '@/api/executionNodes'
+import { createExecutionNodeTicket, getNodeRunnerVersions, prepareNodeRunner } from '@/api/executionNodes'
 import { runnerDownloadError, startRunnerDownload } from './runnerDownload'
 import { nodeCommand } from './nodeCommand'
-import { commandOptions, isHeartbeatCommand, nodeVersion } from './nodeConnection'
+import { commandOptions, isHeartbeatCommand, nodeVersion, runnerDownloadLabel } from './nodeConnection'
 
 const props = defineProps({
   node: { type: Object, required: true },
@@ -130,6 +130,20 @@ const downloading = ref('')
 const downloadHint = ref('')
 const busy = computed(() => props.rotating || !!copying.value || !!downloading.value)
 const hosts = computed(() => props.node.platform === 'android' ? ['windows', 'linux'] : [props.node.platform])
+const versions = ref({})
+let versionRequest = 0
+
+watch([() => props.node.id, () => props.node.platform, () => props.node.is_enabled], async ([id]) => {
+  const request = ++versionRequest
+  versions.value = {}
+  if (!props.node.is_enabled) return
+  try {
+    const result = await getNodeRunnerVersions(id)
+    if (request === versionRequest) versions.value = result
+  } catch {
+    // Keep downloads available with an older server that has no version endpoint.
+  }
+}, { immediate: true })
 
 async function download(host) {
   if (busy.value) return
@@ -137,7 +151,10 @@ async function download(host) {
   downloading.value = host
   downloadHint.value = ''
   try {
-    const { download_code } = await prepareNodeRunner(id, host)
+    const { download_code, version } = await prepareNodeRunner(id, host)
+    if (id !== props.node.id) return
+    versionRequest++
+    if (version !== undefined) versions.value[host] = version
     startRunnerDownload(id, host, download_code, message => {
       downloadHint.value = ''
       ElMessage.error(message)

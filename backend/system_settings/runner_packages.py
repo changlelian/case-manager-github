@@ -2,8 +2,12 @@
 import hashlib
 import json
 import os
+import re
 import struct
 import tarfile
+import zipfile
+import zlib
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -46,11 +50,39 @@ def package_source(node, host):
         raise ValidationError('请先在执行节点中选择项目并填写软件启动路径。')
     if node.platform == 'android' and not (node.android_project_id and node.android_package):
         raise ValidationError('请先设置 Android 项目和应用包名。')
-    root = getattr(settings, 'AUTOMATION_RUNNER_DIST', settings.BASE_DIR.parent / 'automation_runner' / 'dist')
-    path = Path(root) / f'{host}-x64.bin'
+    path = package_path(host)
     if not path.is_file() or not path.stat().st_size:
         raise PackageUnavailable()
     return path
+
+
+def package_path(host):
+    root = getattr(settings, 'AUTOMATION_RUNNER_DIST', settings.BASE_DIR.parent / 'automation_runner' / 'dist')
+    return Path(root) / f'{host}-x64.bin'
+
+
+@lru_cache(maxsize=8)
+def _embedded_version(path, identity):
+    # Deployments may copy only the binary. Read the same package.json used
+    # for heartbeats and invalidate the cache whenever the bundle is replaced.
+    with zipfile.ZipFile(path) as archive:
+        entry = archive.getinfo('runner/package.json')
+        if entry.file_size > 64 * 1024:
+            return None
+        data = json.loads(archive.read(entry))
+        version = data.get('version') if isinstance(data, dict) else None
+        if isinstance(version, str) and re.fullmatch(r'\d+\.\d+\.\d+', version):
+            return version
+    return None
+
+
+def package_version(path):
+    try:
+        stat = path.stat()
+        return _embedded_version(path, (stat.st_ino, stat.st_mtime_ns, stat.st_size))
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile, zlib.error, RuntimeError):
+        # Missing or legacy packages must not fall back to the node's heartbeat.
+        return None
 
 
 def stream_package(source, node, origin, host, ticket):

@@ -9,4 +9,5 @@ export const updateExecutionNode = (id, data) => api.patch(`${path}${id}/`, data
 export const createExecutionNodeTicket = id => api.post(`${path}${id}/start-ticket/`)
 export const rotateExecutionNodeCredential = id => api.post(`${path}${id}/rotate-credential/`)
 
+export const getNodeRunnerVersions = id => api.get(path + id + '/runner-versions/')
 export const prepareNodeRunner = (id, host) => api.post(path + id + '/prepare-download/', { host }, { timeout: 40000 })

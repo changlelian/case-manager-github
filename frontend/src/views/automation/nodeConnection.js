@@ -9,6 +9,11 @@ export function nodeVersion(node) {
   return '未上报'
 }
 
+export function runnerDownloadLabel(host, version) {
+  const name = host === 'linux' ? 'Linux' : 'Windows'
+  return version ? `下载 ${name} v${version}` : `下载 ${name} 版`
+}
+
 export function commandOptions(node) {
   const windows = { host: 'Windows', shell: 'powershell', terminal: 'PowerShell' }
   const linux = { host: 'Linux', shell: 'bash', terminal: 'Bash' }

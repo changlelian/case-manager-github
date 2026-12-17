@@ -3,6 +3,7 @@ import os
 from unittest.mock import patch
 import json
 import tarfile
+import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -158,8 +159,35 @@ class PortableRunnerTests(TestCase):
             with patch.dict(os.environ, AUTOMATION_PUBLIC_URL='https://platform.test:443/'):
                 self.assertEqual(self.unpack()['origin'], 'https://platform.test')
 
+    def test_download_versions_follow_bundles_and_do_not_issue_credentials(self):
+        self.register()
+        url = self.path + 'runner-versions/'
+        self.assertEqual(self.worker.get(url).status_code, 401)
+        (self.files/'linux-x64.bin').unlink()
+        self.assertEqual(self.admin.get(url).data, {'windows': None, 'linux': None})
+
+        def install(host, version):
+            staged = self.files/'test.part'
+            staged.write_bytes(b'MZ' if host == 'windows' else b'\x7fELF')
+            with zipfile.ZipFile(staged, 'a') as archive:
+                archive.writestr('runner/package.json', json.dumps({'version': version}))
+            staged.replace(self.files/f'{host}-x64.bin')
+
+        install('windows', '1.35.0')
+        install('linux', '1.34.1')
+        (self.files/'windows-x64.json').write_text('{"version":"1.31.0"}')
+        response = self.admin.get(url)
+        self.assertEqual(response.data, {'windows': '1.35.0', 'linux': '1.34.1'})
+        self.assertIn('no-store', response['Cache-Control'])
+        self.assertFalse(ExecutionNodeAccess.objects.exists())
+        install('windows', '1.35.1')
+        self.assertEqual(self.admin.get(url).data['windows'], '1.35.1')
+        result = self.admin.post(self.path+'prepare-download/', {'host': 'windows'}, format='json')
+        self.assertEqual(result.data['version'], '1.35.1')
+
     def test_linux_heartbeat_node_only_downloads_linux(self):
         self.register(dict(name='Linux', location='server', platform='linux', environments=['simulator']))
+        self.assertEqual(self.admin.get(self.path+'runner-versions/').data, {'linux': None})
         self.assertEqual(self.download('windows').status_code, 400)
         data = self.unpack('linux')
         self.assertEqual(data['platform'], 'linux')
