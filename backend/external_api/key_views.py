@@ -18,6 +18,9 @@ class IsExternalKeyAdmin(BasePermission):
         ))
 
 
+ADMIN_KEY_PERMISSIONS = [IsAuthenticated, IsPasswordChangeDone, IsExternalKeyAdmin]
+
+
 class IssueKeyInput(serializers.Serializer):
     name = serializers.CharField(max_length=100)
     project_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), allow_empty=False)
@@ -39,7 +42,7 @@ def key_data(key):
 
 
 class AdminKeyView(APIView):
-    permission_classes = [IsAuthenticated, IsPasswordChangeDone, IsExternalKeyAdmin]
+    permission_classes = ADMIN_KEY_PERMISSIONS
     http_method_names = ['get', 'post', 'head', 'options']
 
     def get(self, request):
@@ -58,13 +61,24 @@ class AdminKeyView(APIView):
         return Response({**key_data(key), 'token': token}, status=status.HTTP_201_CREATED)
 
 
+class AdminKeyDetailView(APIView):
+    permission_classes = ADMIN_KEY_PERMISSIONS
+    http_method_names = ['delete', 'options']
+
+    @transaction.atomic
+    def delete(self, request, key_id):
+        key = get_object_or_404(ExternalAPIKey.objects.select_for_update(), pk=key_id)
+        key.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class AdminKeyActionView(APIView):
-    permission_classes = [IsAuthenticated, IsPasswordChangeDone, IsExternalKeyAdmin]
+    permission_classes = ADMIN_KEY_PERMISSIONS
     http_method_names = ['post', 'options']
 
     @transaction.atomic
     def post(self, request, key_id, action):
-        key = get_object_or_404(ExternalAPIKey, pk=key_id)
+        key = get_object_or_404(ExternalAPIKey.objects.select_for_update(), pk=key_id)
         if action == 'deactivate':
             key.is_active = False
             key.save(update_fields=['is_active'])

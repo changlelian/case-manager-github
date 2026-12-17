@@ -1247,6 +1247,31 @@ class AiModelConfigApiTests(TestCase):
             'secret-token',
         )
 
+    def test_automation_step_timeout_is_independent_of_request_timeout(self):
+        model = self.create_model('Vision')
+        url = self.detail_url(model)
+        self.assertEqual(self.admin_client.get(url).data.get('step_timeout_seconds'), 300)
+        for value in (0, 3601, 1.5):
+            response = self.admin_client.patch(url, {'step_timeout_seconds': value}, format='json')
+            self.assertEqual(response.status_code, 400)
+        saved = self.admin_client.patch(url, {'step_timeout_seconds': 480}, format='json')
+        self.assertEqual(saved.status_code, 200)
+        model.refresh_from_db()
+        self.assertEqual((model.step_timeout_seconds, model.timeout_seconds), (480, 30))
+        self.assertEqual(decrypt_api_key(model.api_key_encrypted), 'secret-token')
+
+    def test_midscene_family_supports_automatic_and_explicit_selection(self):
+        model = self.create_model('Vision', model_name='qwen3.8-flash')
+        url = self.detail_url(model)
+        self.assertEqual(self.admin_client.get(url).data['resolved_midscene_family'], 'qwen3')
+        saved = self.admin_client.patch(url, {'model_identifier': 'private-alias', 'midscene_family': 'qwen3-vl'}, format='json')
+        self.assertEqual(saved.data['resolved_midscene_family'], 'qwen3-vl')
+        self.assertEqual(self.admin_client.patch(url, {'midscene_family': 'unknown'}, format='json').status_code, 400)
+        auto = self.admin_client.patch(url, {'midscene_family': ''}, format='json')
+        self.assertEqual(auto.data['resolved_midscene_family'], '')
+        model.refresh_from_db()
+        self.assertEqual(decrypt_api_key(model.api_key_encrypted), 'secret-token')
+
     def test_non_admin_cannot_list_or_create_models(self):
         list_response = self.member_client.get(self.list_url)
         create_response = self.member_client.post(

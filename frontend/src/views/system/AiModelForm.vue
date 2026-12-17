@@ -38,7 +38,15 @@
         />
 
         <el-form-item label="模型标识" prop="model_identifier">
-          <el-input v-model="form.model_identifier" maxlength="200" placeholder="例如：gpt-4.1-mini" />
+          <el-input v-model="form.model_identifier" maxlength="200" placeholder="例如：qwen3.8-flash" />
+        </el-form-item>
+
+        <el-form-item label="Midscene 模型类型" prop="midscene_family">
+          <el-select v-model="form.midscene_family" :empty-values="[null, undefined]" placeholder="自动识别">
+            <el-option label="自动识别" value="" />
+            <el-option v-for="family in families" :key="family" :label="family" :value="family" />
+          </el-select>
+          <div class="field-help">Windows 和 Android 自动化需要支持图像输入的模型。使用自定义模型名时，请选择对应类型。</div>
         </el-form-item>
 
         <el-form-item label="API Key" prop="api_key">
@@ -61,12 +69,17 @@
 
         <div class="form-grid">
           <el-form-item label="请求超时（秒）" prop="timeout_seconds">
-            <el-input-number v-model="form.timeout_seconds" :min="1" :max="120" controls-position="right" />
+            <el-input-number v-model="form.timeout_seconds" :min="1" :max="120" :precision="0" controls-position="right" />
+            <div class="field-help">用于平台普通模型请求及旧版执行器。执行器 1.26 起使用 Midscene 默认请求超时。</div>
           </el-form-item>
-          <el-form-item label="启用状态" prop="is_enabled">
-            <el-switch v-model="form.is_enabled" active-text="启用" inactive-text="禁用" />
+          <el-form-item label="旧版执行器单步超时（秒）" prop="step_timeout_seconds">
+            <el-input-number v-model="form.step_timeout_seconds" :min="1" :max="3600" :precision="0" controls-position="right" />
+            <div class="field-help">仅用于 1.7 至 1.25 版执行器。新版遵循 Midscene Test 默认设置。</div>
           </el-form-item>
         </div>
+        <el-form-item label="启用状态" prop="is_enabled">
+          <el-switch v-model="form.is_enabled" active-text="启用" inactive-text="禁用" />
+        </el-form-item>
 
         <div class="form-actions">
           <el-button @click="goBack">取消</el-button>
@@ -91,13 +104,17 @@ const loading = ref(false)
 const loadError = ref('')
 const apiKeyConfigured = ref(false)
 const originalBaseUrl = ref('')
+const families = ['qwen3', 'qwen3-vl', 'qwen2.5-vl', 'qwen4', 'doubao-vision', 'doubao-seed',
+  'gemini', 'gpt-5', 'gpt-6', 'glm-v', 'kimi', 'kimi3', 'deepseek', 'vlm-ui-tars']
 
 const form = reactive({
   name: '',
   base_url: '',
   model_identifier: '',
+  midscene_family: '',
   api_key: '',
   timeout_seconds: 30,
+  step_timeout_seconds: 300,
   is_enabled: true,
 })
 
@@ -115,6 +132,7 @@ const rules = computed(() => ({
   model_identifier: [{ required: true, message: '请输入模型标识', trigger: 'blur' }],
   api_key: [{ required: isCreateMode.value, message: '新建配置必须输入 API Key', trigger: 'blur' }],
   timeout_seconds: [{ required: true, type: 'number', message: '请输入 1 到 120 秒的超时值', trigger: 'change' }],
+  step_timeout_seconds: [{ required: true, type: 'integer', min: 1, max: 3600, message: '请输入 1 到 3600 秒的整数', trigger: 'change' }],
 }))
 
 const readErrorMessage = (error, fallback) => {
@@ -132,8 +150,10 @@ const resetForm = () => {
   form.name = ''
   form.base_url = ''
   form.model_identifier = ''
+  form.midscene_family = ''
   form.api_key = ''
   form.timeout_seconds = 30
+  form.step_timeout_seconds = 300
   form.is_enabled = true
   apiKeyConfigured.value = false
   originalBaseUrl.value = ''
@@ -150,7 +170,9 @@ const loadModelConfig = async () => {
     form.name = config.name || ''
     form.base_url = config.base_url || ''
     form.model_identifier = config.model_identifier || ''
+    form.midscene_family = config.midscene_family || ''
     form.timeout_seconds = config.timeout_seconds || 30
+    form.step_timeout_seconds = config.step_timeout_seconds ?? 300
     form.is_enabled = Boolean(config.is_enabled)
     apiKeyConfigured.value = Boolean(config.api_key_configured)
     originalBaseUrl.value = form.base_url
@@ -179,7 +201,9 @@ const handleSubmit = async () => {
       name: form.name.trim(),
       base_url: form.base_url.trim(),
       model_identifier: form.model_identifier.trim(),
+      midscene_family: form.midscene_family,
       timeout_seconds: form.timeout_seconds,
+      step_timeout_seconds: form.step_timeout_seconds,
       is_enabled: form.is_enabled,
     }
     if (form.api_key.trim()) payload.api_key = form.api_key.trim()
@@ -251,6 +275,7 @@ watch(() => route.params.id, loadModelConfig)
 }
 
 .field-help {
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 6px;

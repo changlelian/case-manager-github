@@ -22,6 +22,9 @@
             <el-button v-if="canAssign && selectedProjectId && isExecutionLibrary" type="warning" icon="User" @click="goToAssignment">
               任务分配
             </el-button>
+            <el-button v-if="canEdit && selectedProjectId && filters.version && isExecutionLibrary" :icon="VideoPlay" @click="openAutomation">
+              自动执行
+            </el-button>
             <el-button v-if="canEdit" type="primary" icon="Plus" @click="openCreateDialog">
               新建用例
             </el-button>
@@ -72,6 +75,7 @@
                 <el-checkbox v-model="columnSettings.preconditions" value="前置条件" style="display: block">前置条件</el-checkbox>
                 <el-checkbox v-model="columnSettings.steps" value="测试步骤" style="display: block">测试步骤</el-checkbox>
                 <el-checkbox v-model="columnSettings.test_data" value="测试数据" style="display: block">测试数据</el-checkbox>
+                <el-checkbox v-model="columnSettings.test_device" value="测试设备" style="display: block">测试设备</el-checkbox>
                 <el-checkbox v-model="columnSettings.expected" value="预期结果" style="display: block">预期结果</el-checkbox>
                 <el-checkbox v-model="columnSettings.priority" value="优先级" style="display: block">优先级</el-checkbox>
                 <el-checkbox v-model="columnSettings.type" value="测试类型" style="display: block">测试类型</el-checkbox>
@@ -194,6 +198,26 @@
               </template>
               <div class="batch-update-menu">
                 <div class="batch-update-hint">将选中的 {{ selectedIds.length }} 条用例更新为</div>
+                <section class="batch-update-group batch-devices">
+                  <div class="batch-update-group-title">测试设备（可多选）</div>
+                  <div v-if="!batchProject" class="device-hint">请选择同一项目下的用例</div>
+                  <div v-else-if="deviceLoading" class="device-hint">正在加载测试设备…</div>
+                  <div v-else-if="deviceError" class="device-hint">加载测试设备失败，请重新打开批量更新</div>
+                  <template v-else>
+                    <el-checkbox-group v-if="batchDevices.length" v-model="checkedDevices" class="batch-update-options" aria-label="测试设备">
+                      <el-checkbox v-for="device in batchDevices" :key="device.id" :value="device.id" :title="device.name">
+                        {{ device.name }}
+                      </el-checkbox>
+                    </el-checkbox-group>
+                    <div v-else class="device-hint">该项目暂无启用的测试设备</div>
+                    <div class="device-actions">
+                      <span class="device-hint">应用后替换原有设备</span>
+                      <el-button link type="danger" size="small" :disabled="batchUpdating || !hasDevices" @click="clearBatchDevices">清空设备</el-button>
+                      <el-button type="primary" size="small" :disabled="batchUpdating || !checkedDevices.length"
+                        @click="handleBatchUpdate({ test_devices: [...checkedDevices] })">应用设备</el-button>
+                    </div>
+                  </template>
+                </section>
                 <section v-for="group in batchUpdateGroups" :key="group.field" class="batch-update-group">
                   <div class="batch-update-group-title">{{ group.label }}</div>
                   <div class="batch-update-options">
@@ -203,7 +227,7 @@
                       type="button"
                       class="batch-update-option"
                       :disabled="batchUpdating"
-                      @click="handleBatchUpdate(`${group.field}:${option.value}`)"
+                      @click="handleBatchUpdate({ [group.field]: option.value })"
                     >
                       <strong>{{ option.label }}</strong><span v-if="option.hint">{{ option.hint }}</span>
                     </button>
@@ -242,9 +266,14 @@
           </template>
         </el-table-column>
         <el-table-column v-if="columnSettings.test_data" prop="test_data" label="测试数据" min-width="150" show-overflow-tooltip sortable="custom" />
+        <el-table-column v-if="columnSettings.test_device" prop="test_device_name" label="测试设备" min-width="150">
+          <template #default="{ row }">
+            <div class="devices-cell" :title="formatTestDevices(row)">{{ formatTestDevices(row) }}</div>
+          </template>
+        </el-table-column>
         <el-table-column v-if="columnSettings.expected" prop="expected" label="预期结果" min-width="200" sortable="custom">
           <template #default="{ row }">
-            <div class="expected-cell">{{ formatTestCaseText(row.expected) }}</div>
+            <div class="expected-cell" :title="formatTestCaseText(row.expected)">{{ formatTestCaseText(row.expected) }}</div>
           </template>
         </el-table-column>
         <el-table-column v-if="columnSettings.priority" prop="priority" label="优先级" width="100" align="center" sortable="custom">
@@ -453,6 +482,12 @@
         </template>
       </el-dialog>
 
+      <TestCaseImportResult
+        v-if="importResult"
+        :result="importResult"
+        @closed="importResult = null"
+      />
+
       <!-- 测试用例表单弹窗 -->
       <TestCaseForm
         v-model:visible="formDialogVisible"
@@ -472,20 +507,22 @@
 </template>
 
 <script setup>
-import { formatTestCaseText } from '@/composables/formatTestCaseText'
-import { ref, reactive, onMounted, watch, computed, h } from 'vue'
+import { formatTestCaseText, formatTestDevices } from '@/composables/formatTestCaseText'
+import { ref, reactive, onMounted, watch, computed } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Search, Refresh, Delete, InfoFilled, ArrowDown, Upload, Download, User, View, Edit, Setting } from '@element-plus/icons-vue'
+import { Plus, Search, Refresh, Delete, InfoFilled, ArrowDown, Upload, Download, User, View, Edit, Setting, VideoPlay } from '@element-plus/icons-vue'
 import { getTestCases, deleteTestCase, batchDeleteTestCases, batchUpdateTestCases, importTestCases, exportTestCases, copyTestCasesFromVersion, updateTestCase, getModules, getVersionModules } from '@/api/testcases'
 import { getProjects, getVersions } from '@/api/projects'
 import TestCaseForm from './TestCaseForm.vue'
+import TestCaseImportResult from './TestCaseImportResult.vue'
 import { getAdjacentCase, getCasePosition } from './testCaseListNavigation'
 import { getPageSizePreference, setPageSizePreference } from '@/composables/pageSizePreferences'
 import { getProjectVersions } from '@/composables/projectVersionFilters'
 import { buildHistoryVersionParams } from '@/composables/historyImportOptions'
 import { caseTypeOptions } from '@/composables/testCaseTypes'
 import { getCaseTypes } from '@/api/caseTypes'
+import { getTestDevices } from '@/api/testDevices'
 
 const route = useRoute()
 const router = useRouter()
@@ -516,6 +553,7 @@ const defaultColumns = {
   preconditions: true,
   steps: true,
   test_data: true,
+  test_device: true,
   expected: true,
   priority: true,
   type: true,
@@ -657,8 +695,51 @@ const sourceTypeOptions = computed(() => sourceCaseTypes.value.map(type => ({
   label: type.is_enabled ? type.name : `${type.name}（已停用）`, value: type.code
 })))
 const selectedIds = ref([])
+
+function openAutomation() {
+  const cases = testCases.value.filter(item => selectedIds.value.includes(item.id) && item.execution_method === 'automated')
+  if (cases.length > 30) {
+    ElMessage.warning('单次最多选择 30 条自动化用例')
+    return
+  }
+  router.push({ name: 'AutomationTaskList', query: {
+    create: '1', project: selectedProjectId.value, version: filters.version, cases: cases.map(item => item.id),
+  } })
+}
 const batchUpdateVisible = ref(false)
 const batchUpdating = ref(false)
+const batchDevices = ref([])
+const checkedDevices = ref([])
+const deviceLoading = ref(false)
+const deviceError = ref(false)
+const selectedCases = computed(() => {
+  const ids = new Set(selectedIds.value)
+  return testCases.value.filter(row => ids.has(row.id))
+})
+const batchProject = computed(() => {
+  const projects = new Set(selectedCases.value.map(row => row.project))
+  return projects.size === 1 ? selectedCases.value[0].project : null
+})
+const hasDevices = computed(() => selectedCases.value.some(row => row.test_devices?.length || row.test_device))
+
+watch([batchUpdateVisible, batchProject, selectedIds], async ([visible, project], _, onCleanup) => {
+  let stale = false
+  onCleanup(() => { stale = true })
+  checkedDevices.value = []
+  batchDevices.value = []
+  deviceLoading.value = false
+  deviceError.value = false
+  if (!visible || !project) return
+  deviceLoading.value = true
+  try {
+    const devices = await getTestDevices(project)
+    if (!stale) batchDevices.value = devices.filter(device => device.is_enabled)
+  } catch {
+    if (!stale) deviceError.value = true
+  } finally {
+    if (!stale) deviceLoading.value = false
+  }
+})
 
 watch(selectedProjectId, async (projectId) => {
   projectCaseTypes.value = []
@@ -1147,16 +1228,23 @@ const handleBatchDelete = () => {
   })
 }
 
-const handleBatchUpdate = async (command) => {
-  if (batchUpdating.value || !selectedIds.value.length) return
+const clearBatchDevices = async () => {
+  const ids = [...selectedIds.value]
   batchUpdateVisible.value = false
-  const [field, value] = command.split(':')
-  const data = { [field]: value }
+  await ElMessageBox.confirm(`确定清空选中 ${ids.length} 条用例关联的全部测试设备吗？`, '清空测试设备', {
+    type: 'warning', confirmButtonText: '清空设备', cancelButtonText: '取消',
+  }).then(() => handleBatchUpdate({ test_devices: [] }, ids)).catch(() => {})
+}
+
+const handleBatchUpdate = async (data, ids = selectedIds.value) => {
+  if (batchUpdating.value || !ids.length) return
+  batchUpdateVisible.value = false
   batchUpdating.value = true
   try {
-    await batchUpdateTestCases(selectedIds.value, data)
-    ElMessage.success('批量更新成功')
-    fetchTestCases()
+    const { updated } = await batchUpdateTestCases(ids, data)
+    if (updated < ids.length) ElMessage.warning(`已更新 ${updated} 条，其余用例无权限或已不可用`)
+    else ElMessage.success('批量更新成功')
+    await fetchTestCases()
   } catch (error) {
     ElMessage.error(error.response?.data?.error || '批量更新失败')
   } finally {
@@ -1168,17 +1256,7 @@ const triggerImport = () => {
     fileInput.value.click()
 }
 
-const showImportErrors = (errors, imported = 0) => {
-  const lines = errors.map(error => h('div', { style: 'padding: 4px 0' }, error))
-  ElMessageBox.alert(
-    h('div', { style: 'max-height: 55vh; overflow-y: auto' }, [
-      h('p', `已导入 ${imported} 条，以下 ${errors.length} 条存在问题：`),
-      ...lines,
-    ]),
-    '导入结果',
-    { type: imported ? 'warning' : 'error', confirmButtonText: '关闭' }
-  )
-}
+const importResult = ref(null)
 
 const handleImportFile = async (event) => {
     const file = event.target.files[0]
@@ -1205,19 +1283,20 @@ const handleImportFile = async (event) => {
     loading.value = true
     try {
         const res = await importTestCases(formData)
-        if (res.errors && res.errors.length > 0) {
-            showImportErrors(res.errors, res.imported)
+        if (res.errors?.length) {
+            importResult.value = { fileName: file.name, imported: res.imported, errors: res.errors }
         } else {
             ElMessage.success(`导入成功: ${res.imported} 条用例`)
         }
         fetchTestCases()
     } catch (error) {
         console.error(error)
-        const errors = error.response?.data?.errors
-        if (Array.isArray(errors) && errors.length) {
-          showImportErrors(errors, error.response?.data?.imported || 0)
-        } else {
-          ElMessage.error('导入失败: ' + (error.response?.data?.error || error.message))
+        const data = error.response?.data
+        importResult.value = {
+          fileName: file.name,
+          imported: data?.imported ?? 0,
+          errors: Array.isArray(data?.errors) ? data.errors : [],
+          message: data?.error || data?.detail || '未收到导入结果，请检查用例列表。',
         }
     } finally {
         loading.value = false
@@ -1492,6 +1571,23 @@ const navigateDetail = async (direction) => {
   font-size: 12px;
   font-weight: 600;
 }
+.batch-devices .batch-update-options {
+  max-height: 126px;
+  overflow-y: auto;
+}
+.batch-devices .el-checkbox {
+  margin-right: 0;
+  min-width: 0;
+  height: 26px;
+}
+.batch-devices :deep(.el-checkbox__label) {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.device-hint { font-size: 12px; color: var(--el-text-color-secondary); }
+.device-actions { margin-top: 10px; display: flex; align-items: center; }
+.device-actions span { margin-right: auto; }
 .batch-update-options {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1552,23 +1648,14 @@ const navigateDetail = async (direction) => {
   color: #E6A23C;
   font-weight: bold;
 }
-.preconditions-cell {
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 100px;
-  overflow-y: auto;
-  line-height: 1.5;
-}
-.steps-cell {
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 100px;
-  overflow-y: auto;
-  line-height: 1.5;
-}
+.preconditions-cell,
+.steps-cell,
+.devices-cell,
 .expected-cell {
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-height: 100px;
+  overflow-y: auto;
   line-height: 1.5;
 }
 .case-row-action {

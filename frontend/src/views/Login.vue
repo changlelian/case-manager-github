@@ -46,7 +46,10 @@
       </el-form>
       <div class="login-footer">
         <span>研发：焊研二十五部@连常乐</span>
-        <span class="login-version">版本 v{{ appVersion }}</span>
+        <div class="login-release">
+          <span class="login-version">版本 v{{ appVersion }}</span>
+          <span>构建日期 <time :datetime="buildDate">{{ buildDate }}</time></span>
+        </div>
       </div>
     </el-card>
 
@@ -118,6 +121,7 @@ import { User, Lock } from '@element-plus/icons-vue'
 import loginIndustrialWorkshop from '@/assets/login-industrial-workshop.jpg'
 import { version as appVersion } from '../../package.json'
 
+const buildDate = __BUILD_DATE__
 const router = useRouter()
 const loading = ref(false)
 const form = reactive({
@@ -383,8 +387,14 @@ const handleLogout = () => {
   font-size: 12px;
   color: #a2adba;
 }
-.login-version {
+.login-release {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 12px;
   color: #7f8d9b;
+}
+.login-version {
   letter-spacing: 0.04em;
 }
 @keyframes enter-left {

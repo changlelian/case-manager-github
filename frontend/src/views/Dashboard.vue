@@ -489,6 +489,7 @@ const logFieldLabels = {
   preconditions: '前置条件',
   steps: '测试步骤',
   test_data: '测试数据',
+  test_device: '测试设备',
   expected: '预期结果',
   priority: '优先级',
   type: '用例类型',

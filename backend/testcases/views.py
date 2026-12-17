@@ -10,9 +10,9 @@ import pandas as pd
 import io
 from openpyxl.styles import Alignment
 
-from .models import TestCase, TestCaseAttachment, TestCaseLog, TestCaseComment
+from .models import TestCase, TestCaseAttachment, TestCaseLog, TestCaseComment, TestCaseExtraDevice
 from .serializers import TestCaseSerializer, TestCaseListSerializer, TestCaseAttachmentSerializer, TestCaseLogSerializer, TestCaseCommentSerializer
-from projects.models import Project, ProjectCaseType, Version
+from projects.models import Project, ProjectCaseType, ProjectTestDevice, Version
 from utils.case_notifications import send_case_notification, send_grouped_case_notification
 from notifications.models import Notification
 from accounts.permissions import IsPasswordChangeDone
@@ -103,11 +103,12 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         queryset = TestCase.objects.select_related(
             'project', 
             'version', 
+            'test_device',
             'assigned_to', 
             'created_by', 
             'updated_by',
             'deleted_by'
-        ).prefetch_related('project__case_types').order_by('-created_at')
+        ).prefetch_related('project__case_types', 'extra_device_links__device').order_by('-created_at')
         
         # Filter out soft-deleted items by default
         queryset = queryset.filter(is_deleted=False)
@@ -201,6 +202,9 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 continue
 
             old_value = getattr(instance, field)
+            if field == 'test_devices':
+                old_value = instance.test_device_name
+                new_value = '、'.join(device.name for device in new_value)
             
             # Handle ForeignKeys (compare IDs or Objects)
             if isinstance(old_value, models.Model):
@@ -525,20 +529,24 @@ class TestCaseViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'])
     def modules(self, request):
-        """
-        Get unique module names for the current filter (project/version)
-        """
+        """Return unique module names for the selected project, library and version."""
         queryset = self.get_queryset()
         
         # Manually apply project/version filters if present, 
         # as we don't want to rely on the full filter_queryset which might include other fields
         project_id = request.query_params.get('project')
         version_id = request.query_params.get('version')
+        category = request.query_params.get('category')
+        version_name = request.query_params.get('version_name')
         
         if project_id:
             queryset = queryset.filter(project_id=project_id)
         if version_id:
             queryset = queryset.filter(version_id=version_id)
+        if category:
+            queryset = queryset.filter(version__category=category)
+        if version_name:
+            queryset = queryset.filter(version__name=version_name)
             
         modules = queryset.values_list('module', flat=True).distinct().order_by('module')
         # Filter out None if any, though CharField usually is empty string
@@ -981,7 +989,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         if 'module' in selected_import_types and not modules:
             return Response({'error': 'At least one module is required'}, status=status.HTTP_400_BAD_REQUEST)
 
-        source_cases = TestCase.objects.filter(version=source_version, is_deleted=False)
+        source_cases = TestCase.objects.filter(version=source_version, is_deleted=False).prefetch_related('extra_device_links')
 
         if not is_import_all:
             criteria = Q()
@@ -1010,6 +1018,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             )
         )
         to_create = []
+        extra_devices = []
         skipped_count = 0
         for case in source_cases:
             case_key = (case.module, case.test_item, case.title, case.priority, case.type, case.execution_method)
@@ -1017,6 +1026,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 skipped_count += 1
                 continue
             existing_case_keys.add(case_key)
+            extra_devices.append(case.test_device_ids[1:] if case.project_id == target_version.project_id else [])
             to_create.append(TestCase(
                 project=target_version.project,
                 version=target_version,
@@ -1026,6 +1036,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 preconditions=case.preconditions,
                 steps=case.steps,
                 test_data=case.test_data,
+                test_device_id=case.test_device_id if case.project_id == target_version.project_id else None,
                 expected=case.expected,
                 priority=case.priority,
                 type=case.type,
@@ -1046,6 +1057,10 @@ class TestCaseViewSet(viewsets.ModelViewSet):
 
         with transaction.atomic():
             created_cases = TestCase.objects.bulk_create(to_create)
+            TestCaseExtraDevice.objects.bulk_create([
+                TestCaseExtraDevice(test_case=case, device_id=device_id)
+                for case, device_ids in zip(created_cases, extra_devices) for device_id in device_ids
+            ])
             log_entries = [TestCaseLog(
                 test_case=case, operator=request.user, action='Import',
                 content=f'Imported from version {source_version_id}',
@@ -1079,9 +1094,9 @@ class TestCaseViewSet(viewsets.ModelViewSet):
 
         try:
             if file.name.endswith('.csv'):
-                df = pd.read_csv(file)
+                df = pd.read_csv(file, dtype={'测试设备': str})
             elif file.name.endswith('.xlsx'):
-                df = pd.read_excel(file)
+                df = pd.read_excel(file, dtype={'测试设备': str})
             else:
                 return Response({'error': 'Unsupported file format. Use CSV or Excel.'}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
@@ -1207,6 +1222,28 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 'errors': method_errors,
                 'imported': 0,
             }, status=status.HTTP_400_BAD_REQUEST)
+
+        resolved_devices = {}
+        if '测试设备' in df.columns:
+            enabled_devices = dict(ProjectTestDevice.objects.filter(
+                project=project, is_enabled=True,
+            ).values_list('name', 'id'))
+            device_errors = []
+            for index, value in df.loc[list(resolved_types), '测试设备'].fillna('').items():
+                text = str(value).strip()
+                names = text.splitlines() if '\n' in text else [text] if text in enabled_devices else text.split('、')
+                resolved_devices[index] = []
+                for name in dict.fromkeys(part.strip() for part in names if part.strip()):
+                    if name not in enabled_devices:
+                        device_errors.append(f'第 {index + 2} 行：测试设备“{name}”在目标项目中不存在或已停用')
+                    else:
+                        resolved_devices[index].append(enabled_devices[name])
+            if device_errors:
+                return Response({
+                    'error': '导入失败：存在无效测试设备',
+                    'errors': device_errors,
+                    'imported': 0,
+                }, status=status.HTTP_400_BAD_REQUEST)
                  
         for index, row in df.iterrows():
             try:
@@ -1225,7 +1262,8 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 # Force status to PENDING as per requirement "状态全部变为 PEND"
                 c_status = 'pending'
                 
-                instance = TestCase.objects.create(
+                device_ids = resolved_devices.get(index, [])
+                instance = TestCase(
                     project=project,
                     version=version,
                     module=row.get('模块名称', ''),
@@ -1235,6 +1273,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                     preconditions=row.get('前置条件', ''),
                     steps=row.get('测试步骤', ''),
                     test_data=row.get('测试数据', ''),
+                    test_device_id=device_ids[0] if device_ids else None,
                     expected=row.get('预期结果', ''),
                     type=c_type,
                     execution_method=resolved_methods[index],
@@ -1243,13 +1282,16 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                     updated_by=request.user
                 )
                 
-                # Log creation
-                TestCaseLog.objects.create(
-                    test_case=instance,
-                    operator=request.user,
-                    action='Import',
-                    content='Imported via file'
-                )
+                with transaction.atomic():
+                    instance.save()
+                    if len(device_ids) > 1:
+                        instance.replace_extra_devices(device_ids[1:])
+                    TestCaseLog.objects.create(
+                        test_case=instance,
+                        operator=request.user,
+                        action='Import',
+                        content='Imported via file'
+                    )
                 
                 success_count += 1
                 imported_cases.append(instance)
@@ -1305,6 +1347,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 '前置条件': tc.preconditions,
                 '测试步骤': tc.steps,
                 '测试数据': tc.test_data,
+                '测试设备': '\n'.join(device.name for device in tc.test_devices),
                 '预期结果': tc.expected,
                 '用例类型': type_names.get((tc.project_id, tc.type), tc.type),
                 '执行方式': tc.get_execution_method_display(),
@@ -1396,8 +1439,15 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         # Allow updating only specific fields
         allowed_fields = {'priority', 'type', 'status', 'module', 'execution_method'}
         update_data = {k: v for k, v in data.items() if k in allowed_fields}
-        
-        if not update_data:
+        replace_devices = 'test_devices' in data
+        if replace_devices:
+            try:
+                device_ids = TestCaseSerializer().fields['test_devices'].run_validation(data['test_devices'])
+            except ValidationError:
+                return Response({'error': '请提交有效的测试设备编号列表'}, status=status.HTTP_400_BAD_REQUEST)
+            device_ids = list(dict.fromkeys(device_ids))
+
+        if not update_data and not replace_devices:
              return Response({'error': 'No valid fields to update'}, status=status.HTTP_400_BAD_REQUEST)
 
         if 'execution_method' in update_data and update_data['execution_method'] not in TestCase.ExecutionMethod.values:
@@ -1406,8 +1456,8 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         update_data['updated_by'] = request.user
         update_data['updated_at'] = timezone.now()
         
-        # Batch log is hard with update(), iterating is safer for logging
-        test_cases = TestCase.objects.filter(id__in=ids)
+        # Device assignments must use visible, non-deleted cases in a single project.
+        test_cases = (self.get_queryset() if replace_devices else TestCase.objects.all()).filter(id__in=ids)
         
         # RESTRICTION: Testers can only update their own assigned cases
         if not is_admin:
@@ -1428,11 +1478,38 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             if project_ids - supported_ids:
                 return Response({'error': '选中的用例包含未启用此类型的项目'}, status=status.HTTP_400_BAD_REQUEST)
 
+        device_changes = {}
         with transaction.atomic():
-            count = test_cases.update(**update_data)
+            if replace_devices:
+                projects = {case.project_id for case in cases_before_update}
+                if len(projects) != 1:
+                    raise ValidationError({'error': '请在同一项目内批量更新测试设备'})
+                project_id = projects.pop()
+                devices = ProjectTestDevice.objects.select_for_update().filter(
+                    project_id=project_id, is_enabled=True,
+                ).in_bulk(device_ids)
+                if len(devices) != len(device_ids):
+                    raise ValidationError({'error': '测试设备不存在、已停用或不属于当前项目'})
+                after = '、'.join(devices[pk].name for pk in device_ids) or '—'
+                device_changes = {
+                    case.pk: f"test_devices: {case.test_device_name or '—'} -> {after}"
+                    for case in cases_before_update if case.test_device_ids != device_ids
+                }
+                test_cases = test_cases.filter(project_id=project_id)
+                update_data['test_device_id'] = device_ids[0] if device_ids else None
+
+            count = test_cases.filter(pk__in=target_ids).update(**update_data)
+            if replace_devices and count != len(target_ids):
+                raise ValidationError({'error': '用例已变化，请刷新后重试'})
+            if device_changes:
+                TestCaseExtraDevice.objects.filter(test_case_id__in=device_changes.keys()).delete()
+                TestCaseExtraDevice.objects.bulk_create([
+                    TestCaseExtraDevice(test_case_id=case_id, device_id=device_id)
+                    for case_id in device_changes for device_id in device_ids[1:]
+                ], batch_size=500)
             log_entries = [TestCaseLog(
                 test_case_id=tc_id, operator=request.user, action='Update',
-                content=f'Batch update: {update_data}',
+                content=f'Batch update: {update_data}' + ('\n' + device_changes[tc_id] if tc_id in device_changes else ''),
             ) for tc_id in target_ids]
             TestCaseLog.objects.bulk_create(log_entries)
             publish_bulk_cases(target_ids)
@@ -1448,7 +1525,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                     request.user, 'status', case=changed_case,
                     old_status=previous_case.status, new_status=update_data['status'],
                 )
-            if any(
+            if previous_case.pk in device_changes or any(
                 key not in ('status', 'updated_by', 'updated_at')
                 and getattr(previous_case, key) != value
                 for key, value in update_data.items()
@@ -1548,8 +1625,8 @@ class RecycleBinViewSet(viewsets.GenericViewSet, viewsets.mixins.ListModelMixin,
         
         # Only show deleted items, older first or newer first? Usually newer deleted first.
         return TestCase.objects.filter(is_deleted=True).select_related(
-            'project', 'version', 'assigned_to', 'created_by', 'updated_by', 'deleted_by'
-        ).prefetch_related('project__case_types', 'attachments').order_by('-deleted_at')
+            'project', 'version', 'test_device', 'assigned_to', 'created_by', 'updated_by', 'deleted_by'
+        ).prefetch_related('project__case_types', 'attachments', 'extra_device_links__device').order_by('-deleted_at')
 
     @action(detail=True, methods=['post'])
     def restore(self, request, pk=None):

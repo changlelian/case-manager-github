@@ -6,7 +6,7 @@ from django.test import TestCase
 from importlib import import_module
 from rest_framework.test import APIClient
 
-from .models import Project, ProjectCaseType, Version
+from .models import Project, ProjectCaseType, ProjectTestDevice, Version
 from testcases.models import TestCase as Case
 
 
@@ -233,3 +233,206 @@ class ProjectCaseTypeTests(TestCase):
         self.assertEqual(moved.status_code, 403)
         case.refresh_from_db()
         self.assertEqual(case.project_id, self.project.id)
+
+
+class ProjectTestDeviceTests(TestCase):
+    def setUp(self):
+        user_model = get_user_model()
+        self.admin = user_model.objects.create_user(username='device_admin', role='admin')
+        self.member = user_model.objects.create_user(username='device_member', role='member')
+        user_model.objects.filter(pk__in=[self.admin.pk, self.member.pk]).update(must_change_password=False)
+        self.admin.refresh_from_db()
+        self.member.refresh_from_db()
+        self.project = Project.objects.create(name='项目 A', owner=self.admin)
+        self.other = Project.objects.create(name='项目 B', owner=self.admin)
+        self.project.members.add(self.member)
+        self.device = ProjectTestDevice.objects.create(project=self.project, name='测试台')
+        self.other_device = ProjectTestDevice.objects.create(project=self.other, name='测试台')
+        self.api = APIClient()
+        self.api.force_authenticate(self.admin)
+
+    def test_device_catalog_limits_reads_and_writes(self):
+        self.assertEqual(self.api.get('/api/test-devices/').status_code, 200)
+        response = self.api.post('/api/test-devices/', {'name': ' 新设备 ', 'project': self.project.id}, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['name'], '新设备')
+        self.assertEqual(response.data['project_name'], '项目 A')
+        duplicate = self.api.post('/api/test-devices/', {'name': '测试台', 'project': self.project.id}, format='json')
+        self.assertEqual(duplicate.status_code, 400, duplicate.data)
+        self.api.force_authenticate(self.member)
+        self.assertEqual({item['project'] for item in self.api.get('/api/test-devices/').data}, {self.project.id})
+        self.assertEqual(self.api.get('/api/test-devices/', {'project': self.other.id}).data, [])
+        self.assertEqual(self.api.delete(f'/api/test-devices/{self.device.id}/').status_code, 403)
+
+    def test_use_case_devices_remain_project_scoped_and_keep_disabled_history(self):
+        payload = {'title': '设备用例', 'project': self.project.id}
+        cross_project = self.api.post('/api/testcases/', {**payload, 'test_device': self.other_device.id}, format='json')
+        self.assertEqual(cross_project.status_code, 400, cross_project.data)
+        response = self.api.post('/api/testcases/', {**payload, 'test_device': self.device.id}, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        case_id = response.data['id']
+        self.assertEqual(response.data['test_device_name'], self.device.name)
+        row = self.api.get('/api/testcases/', {'project': self.project.id}).data['results'][0]
+        self.assertEqual(row['test_device'], self.device.id)
+        self.assertEqual(row['test_device_name'], self.device.name)
+
+        device_path = f'/api/test-devices/{self.device.id}/'
+        self.assertEqual(self.api.delete(device_path).status_code, 409)
+        response = self.api.patch(device_path, {'name': '旧测试台', 'is_enabled': False}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        rejected = self.api.post('/api/testcases/', {**payload, 'test_device': self.device.id}, format='json')
+        self.assertEqual(rejected.status_code, 400, rejected.data)
+        case_path = f'/api/testcases/{case_id}/'
+        changed = self.api.patch(case_path, {'title': '改标题', 'test_device': self.device.id}, format='json')
+        self.assertEqual(changed.status_code, 200, changed.data)
+        self.assertEqual(changed.data['test_device_name'], '旧测试台')
+        moved = self.api.patch(case_path, {'project': self.other.id}, format='json')
+        self.assertEqual(moved.status_code, 200, moved.data)
+        self.assertIsNone(moved.data['test_device'])
+        self.assertEqual(self.api.delete(device_path).status_code, 204)
+
+    def test_multiple_device_selection_edit_history_and_clear(self):
+        second = self.project.test_devices.create(name='第二台')
+        third = self.project.test_devices.create(name='第三台')
+        selected = [self.device.id, third.id, second.id]
+        payload = {'title': '多设备用例', 'project': self.project.id, 'test_devices': selected + [second.id]}
+        result = self.api.post('/api/testcases/', payload, format='json')
+        self.assertEqual(result.status_code, 201, result.data)
+        self.assertEqual(result.data['test_devices'], selected)
+        self.assertEqual(result.data['test_device'], self.device.id)
+        path = f"/api/testcases/{result.data['id']}/"
+        row = self.api.get('/api/testcases/', {'project': self.project.id}).data['results'][0]
+        self.assertEqual(row['test_device_name'], '测试台、第三台、第二台')
+        self.assertEqual(row['test_devices'], selected)
+        self.assertEqual(self.api.delete(f'/api/test-devices/{second.id}/').status_code, 409)
+        invalid = self.api.patch(path, {'test_devices': [self.device.id, self.other_device.id]}, format='json')
+        self.assertEqual(invalid.status_code, 400)
+        self.api.patch(path, {'test_device': self.device.id, 'title': '旧版编辑'}, format='json')
+        self.assertEqual(self.api.get(path).data['test_devices'], selected)
+        second.is_enabled = False
+        second.save()
+        self.assertEqual(self.api.post('/api/testcases/', payload, format='json').status_code, 400)
+        changed = self.api.patch(path, {'test_devices': [second.id, self.device.id]}, format='json')
+        self.assertEqual(changed.data['test_device_name'], '第二台、测试台')
+        self.assertIn('测试台、第三台、第二台 -> 第二台、测试台', Case.objects.get(pk=row['id']).logs.first().content)
+        cleared = self.api.patch(path, {'test_devices': []}, format='json')
+        self.assertEqual(cleared.data['test_devices'], [])
+        self.assertIsNone(cleared.data['test_device'])
+        self.assertEqual(self.api.delete(f'/api/test-devices/{second.id}/').status_code, 204)
+        self.api.patch(path, {'test_devices': [self.device.id, third.id]}, format='json')
+        self.assertEqual(self.api.patch(path, {'project': self.other.id}, format='json').data['test_devices'], [])
+
+    def test_batch_replace_devices_preserves_order_and_clears_only_on_request(self):
+        second = self.project.test_devices.create(name='测试台、备用')
+        third = self.project.test_devices.create(name='第三台')
+        cases = [
+            Case.objects.create(project=self.project, title=category, test_device=self.device,
+                                version=Version.objects.create(project=self.project, category=category, name=category))
+            for category in (Version.Category.TEST_LIBRARY, Version.Category.DEV_LIBRARY)
+        ]
+
+        def update(data):
+            response = self.api.post('/api/testcases/batch-update/', {
+                'ids': [case.pk for case in cases], 'data': data,
+            }, format='json')
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(response.data['updated'], len(cases))
+
+        update({'test_devices': [third.pk, self.device.pk, second.pk, third.pk]})
+        rows = self.api.get('/api/testcases/', {'project': self.project.pk}).data['results']
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertEqual(row['test_device'], third.pk)
+            self.assertEqual(row['test_devices'], [third.pk, self.device.pk, second.pk])
+            self.assertEqual(row['test_device_names'], ['第三台', '测试台', '测试台、备用'])
+        update({'test_devices': [third.pk, second.pk]})
+        for case in cases:
+            self.assertIn('测试台、测试台、备用 -> 第三台、测试台、备用', case.logs.first().content)
+        update({'module': '模块 A'})
+        for case in cases:
+            detail = self.api.get(f'/api/testcases/{case.pk}/').data
+            self.assertEqual(detail['test_device_names'], ['第三台', '测试台、备用'])
+            self.assertEqual(detail['module'], '模块 A')
+        update({'test_devices': []})
+        for case in cases:
+            case.refresh_from_db()
+            self.assertIsNone(case.test_device_id)
+            self.assertEqual(case.test_device_ids, [])
+
+    def test_batch_devices_reject_invalid_selections_without_partial_updates(self):
+        disabled = self.project.test_devices.create(name='旧设备', is_enabled=False)
+        case = Case.objects.create(project=self.project, title='A', test_device=self.device, module='旧模块')
+        other = Case.objects.create(project=self.other, title='B')
+        for ids, devices in [
+            ([case.pk], [self.device.pk, self.other_device.pk]),
+            ([case.pk], [disabled.pk]),
+            ([case.pk], '1'),
+            ([case.pk], None),
+            ([case.pk, other.pk], []),
+        ]:
+            with self.subTest(ids=ids, devices=devices):
+                response = self.api.post('/api/testcases/batch-update/', {
+                    'ids': ids, 'data': {'test_devices': devices, 'module': '新模块'},
+                }, format='json')
+                self.assertEqual(response.status_code, 400, response.data)
+                case.refresh_from_db()
+                self.assertEqual(case.test_device_ids, [self.device.pk])
+                self.assertEqual(case.module, '旧模块')
+
+    def test_batch_devices_respect_assignment_and_soft_delete(self):
+        self.member.role = 'tester'
+        self.member.save(update_fields=['role'])
+        self.api.force_authenticate(self.member)
+        assigned = Case.objects.create(project=self.project, title='本人', assigned_to=self.member)
+        other = Case.objects.create(project=self.project, title='未分配')
+        deleted = Case.objects.create(project=self.project, title='已删除', assigned_to=self.member, is_deleted=True)
+        response = self.api.post('/api/testcases/batch-update/', {
+            'ids': [assigned.pk, other.pk, deleted.pk], 'data': {'test_devices': [self.device.pk]},
+        }, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['updated'], 1)
+        self.assertEqual(list(Case.objects.filter(test_device=self.device)), [assigned])
+
+    def test_multiple_devices_survive_copy_and_spreadsheet_round_trip(self):
+        source = Version.objects.create(project=self.project, name='基线')
+        same = Version.objects.create(project=self.project, name='执行', category=Version.Category.DEV_LIBRARY)
+        other = Version.objects.create(project=self.other, name='其他')
+        extra = self.project.test_devices.create(name='0012')
+        selected = [self.device.pk, extra.pk]
+        case = self.api.post('/api/testcases/', {
+            'project': self.project.pk, 'version': source.pk, 'title': '多设备', 'test_devices': selected,
+        }, format='json').data
+        for target, expected in [(same, selected), (other, [])]:
+            response = self.api.post('/api/testcases/copy-from-version/', {
+                'source_version': source.pk, 'target_version': target.pk,
+            }, format='json')
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(Case.objects.get(version=target).test_device_ids, expected)
+        for kind in ('csv', 'xlsx'):
+            exported = self.api.get('/api/testcases/export/', {'ids': case['id'], 'export_format': kind})
+            self.assertEqual(exported.status_code, 200)
+            target = Version.objects.create(project=self.project, name=kind)
+            result = self.api.post('/api/testcases/import/', {
+                'project_id': self.project.pk, 'version_id': target.pk,
+                'file': SimpleUploadedFile('devices.' + kind, exported.content),
+            })
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertEqual(Case.objects.get(version=target).test_device_ids, selected)
+
+    def test_file_and_version_copy_keep_devices_in_the_destination_project(self):
+        source = Version.objects.create(project=self.project, name='基线')
+        same_project = Version.objects.create(project=self.project, name='执行', category=Version.Category.DEV_LIBRARY)
+        other_project = Version.objects.create(project=self.other, name='跨项目')
+        device = ProjectTestDevice.objects.create(project=self.project, name='0012')
+        upload = SimpleUploadedFile('cases.csv', '用例标题,测试设备\n导入用例,0012\n'.encode(), content_type='text/csv')
+        response = self.api.post('/api/testcases/import/', {
+            'file': upload, 'project_id': self.project.id, 'version_id': source.id,
+        })
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(Case.objects.get(version=source).test_device_id, device.id)
+        for version, expected in [(same_project, device.id), (other_project, None)]:
+            response = self.api.post('/api/testcases/copy-from-version/', {
+                'source_version': source.id, 'target_version': version.id,
+            }, format='json')
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(Case.objects.get(version=version).test_device_id, expected)

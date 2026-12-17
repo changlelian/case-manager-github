@@ -4,7 +4,7 @@ import asyncio
 import os
 import socket
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import uvicorn
@@ -27,7 +27,7 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
             project_id = 1 if key == "agent-one" else 2
             if path == "projects":
                 return {"data": [{"id": project_id}], "next_cursor": None}
-            if f"projects/{project_id}/" not in path:
+            if path != f"projects/{project_id}" and not path.startswith(f"projects/{project_id}/"):
                 raise bridge.ExternalAPIError(403, "project_forbidden", "无权限")
             return {"data": [{"id": 500, "title": "完整用例内容"}], "next_cursor": "second-page", "query": params}
 
@@ -58,7 +58,11 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
                     return response.json()["result"]
 
                 tools = await rpc("tools/list")
-                self.assertEqual(len(tools["tools"]), 9)
+                self.assertTrue({
+                    "get_project", "list_project_members", "get_version", "get_case_type",
+                    "get_library_totals", "get_module_statistics", "sync_testcases",
+                    "list_testcase_attachments", "read_testcase_attachment",
+                }.issubset({tool["name"] for tool in tools["tools"]}))
                 projects = await rpc("tools/call", {"name": "list_projects", "arguments": {}}, 2)
                 self.assertEqual(projects["structuredContent"]["data"][0]["id"], project_id)
                 cases = await rpc("tools/call", {"name": "list_testcases", "arguments": {"project_id": project_id,
@@ -66,6 +70,8 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(cases["isError"])
                 self.assertEqual(cases["structuredContent"]["next_cursor"], "second-page")
                 self.assertEqual(cases["structuredContent"]["query"]["cursor"], "first-page")
+                detail = await rpc("tools/call", {"name": "get_project", "arguments": {"project_id": project_id}}, 5)
+                self.assertFalse(detail["isError"])
                 denied = await rpc("tools/call", {"name": "get_statistics", "arguments": {"project_id": 3}}, 4)
                 self.assertTrue(denied["isError"])
 
@@ -80,6 +86,35 @@ class MCPBridgeTests(unittest.IsolatedAsyncioTestCase):
         finally:
             web.should_exit = True
             await asyncio.wait_for(server_task, 5)
+
+    async def test_management_queries_forward_their_scopes_and_cursor(self):
+        project = {"project_id": 1}
+        scope = {**project, "library": "dev_library", "version_id": 10}
+        version_path = "projects/1/libraries/dev_library/versions/10"
+        calls = [
+            ("list_versions", {**project, "name": "1.0"}, "versions", {"project_id": 1, "name": "1.0", "page_size": 20}),
+            ("get_project", project, "projects/1", {}),
+            ("list_project_members", {**project, "cursor": "page"}, "projects/1/members", {"page_size": 20, "cursor": "page"}),
+            ("list_case_types", {}, "case-types", {"page_size": 20}),
+            ("get_case_type", {**project, "case_type_id": 7}, "projects/1/case-types/7", {}),
+            ("get_version", scope, version_path, {}),
+            ("get_library_totals", {}, "library-totals", {}),
+            ("get_library_totals", project, "projects/1/library-totals", {}),
+            ("get_module_statistics", scope, f"{version_path}/module-statistics", {}),
+            ("sync_testcases", {**scope, "cursor": "delta"}, f"{version_path}/sync", {"page_size": 20, "cursor": "delta"}),
+            ("get_testcase", {**project, "case_id": 5}, "projects/1/unversioned/testcases/5", {}),
+            ("list_testcase_attachments", {**scope, "case_id": 5}, f"{version_path}/testcases/5/attachments", {"page_size": 20}),
+            ("read_testcase_attachment", {**scope, "case_id": 5, "attachment_id": 8, "offset": 32},
+             f"{version_path}/testcases/5/attachments/8/content", {"offset": 32}),
+        ]
+        for tool, args, path, query in calls:
+            with self.subTest(tool=tool), patch.object(bridge, "_get", new_callable=AsyncMock) as get:
+                await bridge._call_tool(tool, args)
+                get.assert_awaited_once()
+                actual_path, *actual_params = get.await_args.args
+                self.assertEqual(actual_path, path)
+                params = actual_params[0] if actual_params else {}
+                self.assertEqual({key: value for key, value in params.items() if value is not None}, query)
 
     def test_scope_requires_matching_library_and_version(self):
         with self.assertRaises(ValueError):

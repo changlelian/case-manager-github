@@ -1,8 +1,9 @@
 from rest_framework import serializers
+from django.db import transaction
 from django.utils import timezone
 
 from .models import TestCase, TestCaseAttachment, TestCaseLog, TestCaseComment
-from projects.models import ProjectCaseType
+from projects.models import ProjectCaseType, ProjectTestDevice
 
 
 class TestCaseCommentSerializer(serializers.ModelSerializer):
@@ -69,6 +70,9 @@ class TestCaseListSerializer(serializers.ModelSerializer):
     updated_by_name = serializers.CharField(source='updated_by.username', read_only=True)
     assigned_to_name = serializers.CharField(source='assigned_to.username', read_only=True)
     type_name = serializers.SerializerMethodField()
+    test_devices = serializers.ListField(source='test_device_ids', child=serializers.IntegerField(), read_only=True)
+    test_device_name = serializers.CharField(read_only=True)
+    test_device_names = serializers.SlugRelatedField(source='test_devices', slug_field='name', many=True, read_only=True)
 
     def get_type_name(self, obj) -> str:
         return next((item.name for item in obj.project.case_types.all() if item.code == obj.type), obj.type)
@@ -87,6 +91,10 @@ class TestCaseListSerializer(serializers.ModelSerializer):
             'preconditions',
             'steps',
             'test_data',     # Included but be careful with length
+            'test_device',
+            'test_devices',
+            'test_device_name',
+            'test_device_names',
             'expected',      # Included but be careful with length
             'priority',
             'type',
@@ -115,6 +123,11 @@ class TestCaseSerializer(serializers.ModelSerializer):
     assigned_to_name = serializers.CharField(source='assigned_to.username', read_only=True)
     attachments = TestCaseAttachmentSerializer(many=True, read_only=True)
     type_name = serializers.SerializerMethodField()
+    test_devices = serializers.ListField(
+        source='test_device_ids', child=serializers.IntegerField(min_value=1, max_value=2**63 - 1), required=False,
+    )
+    test_device_name = serializers.CharField(read_only=True)
+    test_device_names = serializers.SlugRelatedField(source='test_devices', slug_field='name', many=True, read_only=True)
 
     def get_type_name(self, obj) -> str:
         return next((item.name for item in obj.project.case_types.all() if item.code == obj.type), obj.type)
@@ -127,6 +140,7 @@ class TestCaseSerializer(serializers.ModelSerializer):
         if version and version.project_id != project.pk:
             raise serializers.ValidationError({'version': '版本不属于所选项目'})
         changed_project = bool(self.instance and project.pk != self.instance.project_id)
+        self._validate_devices(attrs, project, changed_project)
         changed_type = 'type' in attrs and (
             self.instance is None or attrs['type'] != self.instance.type
         )
@@ -140,6 +154,49 @@ class TestCaseSerializer(serializers.ModelSerializer):
             if not ProjectCaseType.objects.filter(project=project, code=code, is_enabled=True).exists():
                 raise serializers.ValidationError({'type': '该项目未启用此用例类型'})
         return attrs
+
+    def _validate_devices(self, attrs, project, changed_project):
+        ids = attrs.pop('test_device_ids', None)
+        legacy = 'test_device' in attrs
+        first = attrs.pop('test_device', None)
+        if ids is None and not legacy and not changed_project:
+            return
+        previous = self.instance.test_device_ids if self.instance else []
+        if ids is None:
+            # A legacy client saving an unchanged first device must not drop the rest.
+            if first and not changed_project and previous[:1] == [first.pk]:
+                return
+            ids = [first.pk] if first else []
+        elif legacy and ids[:1] != ([first.pk] if first else []):
+            raise serializers.ValidationError({'test_devices': '测试设备与首选设备不一致'})
+        ids = list(dict.fromkeys(ids))
+        if ids == previous and not changed_project:
+            return
+        devices = ProjectTestDevice.objects.filter(project=project).in_bulk(ids)
+        field = 'test_device' if legacy else 'test_devices'
+        if len(devices) != len(ids):
+            raise serializers.ValidationError({field: '测试设备不存在或不属于所选项目'})
+        if any(not devices[pk].is_enabled and pk not in previous for pk in ids):
+            raise serializers.ValidationError({field: '请选择已启用的测试设备'})
+        attrs['test_devices'] = [devices[pk] for pk in ids]
+
+    @transaction.atomic
+    def create(self, validated_data):
+        devices = validated_data.pop('test_devices', [])
+        instance = super().create({**validated_data, 'test_device': devices[0] if devices else None})
+        if len(devices) > 1:
+            instance.replace_extra_devices([d.pk for d in devices[1:]])
+        return instance
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        devices = validated_data.pop('test_devices', None)
+        if devices is not None:
+            validated_data['test_device'] = devices[0] if devices else None
+        instance = super().update(instance, validated_data)
+        if devices is not None:
+            instance.replace_extra_devices([d.pk for d in devices[1:]])
+        return instance
 
     def validate_assigned_to(self, value):
         # Allow assignment if user is admin OR manager
@@ -169,6 +226,10 @@ class TestCaseSerializer(serializers.ModelSerializer):
             'preconditions',
             'steps',
             'test_data',
+            'test_device',
+            'test_devices',
+            'test_device_name',
+            'test_device_names',
             'expected',
             'priority',
             'type',

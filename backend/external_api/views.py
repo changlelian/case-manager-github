@@ -3,23 +3,24 @@ import uuid
 import logging
 
 from django.conf import settings
-from django.db import transaction
-from django.db.models import Count, Q
+from django.db import IntegrityError, transaction
+from django.db.models import Count, F, Q
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
-from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, AuthenticationFailed, NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .authentication import ExternalKeyAuthentication
-from .models import ExternalRateBucket, ExternalRequestAudit
+from .models import ExternalAPIKey, ExternalRateBucket, ExternalRequestAudit
 from .permissions import HasExternalKey
 from .pagination import cursor_page
 from .serializers import case_data, case_type_data, comment_data, log_data, project_data, version_data
 from .schema import (
     ASSIGNEE_PARAMETERS, CASE_EXAMPLES, CASE_PARAMETERS, COMMENT_LOG_PARAMETERS, COMMON_ERRORS,
-    PAGE_PARAMETERS, STATISTICS_PARAMETERS, SYNC_ERRORS, SYNC_EXAMPLES, SYNC_PARAMETERS,
+    PAGE_PARAMETERS, PROJECT_PARAMETERS, STATISTICS_PARAMETERS, SYNC_ERRORS, SYNC_EXAMPLES, SYNC_PARAMETERS,
+    VERSION_PARAMETERS,
     ExternalAssigneeResponseSerializer, ExternalCaseDetailResponseSerializer,
     ExternalCaseListResponseSerializer, ExternalCaseTypeListResponseSerializer,
     ExternalCommentListResponseSerializer, ExternalEnvelopeSerializer,
@@ -52,17 +53,22 @@ class ExternalAPIView(APIView):
         super().initial(request, *args, **kwargs)
         limit = getattr(settings, 'EXTERNAL_API_RATE_LIMIT_PER_MINUTE', 60)
         minute = timezone.now().replace(second=0, microsecond=0)
-        with transaction.atomic():
-            bucket, _ = ExternalRateBucket.objects.select_for_update().get_or_create(
-                key=request.auth, minute=minute, defaults={'count': 0},
-            )
-            if bucket.count >= limit:
-                error = APIException('请求过于频繁。')
-                error.status_code = status.HTTP_429_TOO_MANY_REQUESTS
-                error.default_code = 'rate_limited'
-                raise error
-            bucket.count += 1
-            bucket.save(update_fields=['count'])
+        try:
+            with transaction.atomic():
+                bucket, _ = ExternalRateBucket.objects.select_for_update().get_or_create(
+                    key=request.auth, minute=minute, defaults={'count': 0},
+                )
+                if bucket.count >= limit:
+                    error = APIException('请求过于频繁。')
+                    error.status_code = status.HTTP_429_TOO_MANY_REQUESTS
+                    error.default_code = 'rate_limited'
+                    raise error
+                bucket.count += 1
+                bucket.save(update_fields=['count'])
+        except IntegrityError:
+            if not ExternalAPIKey.objects.filter(pk=request.auth.pk).exists():
+                raise AuthenticationFailed('API Key 无效或已过期。') from None
+            raise
 
     def handle_exception(self, exc):
         if isinstance(exc, UnsupportedLibraryForAssigneeSummary):
@@ -110,11 +116,11 @@ class ExternalAPIView(APIView):
 
 
 class ProjectListView(ExternalAPIView):
-    @extend_schema(parameters=PAGE_PARAMETERS, responses={200: ExternalProjectListResponseSerializer, **COMMON_ERRORS})
+    @extend_schema(parameters=PROJECT_PARAMETERS, responses={200: ExternalProjectListResponseSerializer, **COMMON_ERRORS})
     def get(self, request):
         from projects.models import Project
         projects = Project.objects.filter(external_api_keys=request.auth).order_by('id')
-        reject_unknown(request, {'page_size', 'cursor'})
+        projects = filter_named_resources(request, projects, Project.Status.values)
         return Response(cursor_page(request, projects, project_data, scope='projects', kind='project'))
 
 
@@ -122,6 +128,18 @@ def reject_unknown(request, allowed):
     unknown = set(request.query_params) - allowed
     if unknown:
         raise ValidationError(f'不支持的参数：{", ".join(sorted(unknown))}')
+
+
+def filter_named_resources(request, queryset, allowed_statuses, *, extra_parameters=()):
+    reject_unknown(request, {'page_size', 'cursor', 'name', 'status', *extra_parameters})
+    if name := request.query_params.get('name'):
+        queryset = queryset.filter(name__icontains=name)
+    resource_status = request.query_params.get('status')
+    if resource_status is not None:
+        if resource_status not in allowed_statuses:
+            raise ValidationError('status 无效。')
+        queryset = queryset.filter(status=resource_status)
+    return queryset
 
 
 def authorized_project(request, project_id):
@@ -161,27 +179,36 @@ def prepared_cases(queryset):
     ).prefetch_related('project__case_types')
 
 
+def versions_with_case_counts(queryset):
+    return queryset.select_related('project').annotate(
+        live_count=Count('testcases', filter=Q(testcases__is_deleted=False, testcases__project_id=F('project_id'))),
+    )
+
+
 class CaseTypeListView(ExternalAPIView):
     @extend_schema(parameters=PAGE_PARAMETERS, responses={200: ExternalCaseTypeListResponseSerializer, **COMMON_ERRORS})
-    def get(self, request, project_id):
+    def get(self, request, project_id=None):
         from projects.models import ProjectCaseType
-        project = authorized_project(request, project_id)
         reject_unknown(request, {'page_size', 'cursor'})
-        queryset = ProjectCaseType.objects.filter(project=project)
-        return Response({'scope': {'project_id': project.id}, **cursor_page(request, queryset, case_type_data, scope=f'{project.id}/types', kind='type')})
+        queryset = ProjectCaseType.objects.select_related('project')
+        if project_id is None:
+            queryset = queryset.filter(project__external_api_keys=request.auth)
+        else:
+            queryset = queryset.filter(project=authorized_project(request, project_id))
+        scope = {'project_id': project_id}
+        cursor_scope = 'case-types' if project_id is None else f'{project_id}/types'
+        return Response({'scope': scope, **cursor_page(request, queryset, case_type_data, scope=cursor_scope, kind='type')})
 
 
 class VersionListView(ExternalAPIView):
-    @extend_schema(parameters=PAGE_PARAMETERS, responses={200: ExternalVersionListResponseSerializer, **COMMON_ERRORS})
+    @extend_schema(parameters=VERSION_PARAMETERS, responses={200: ExternalVersionListResponseSerializer, **COMMON_ERRORS})
     def get(self, request, project_id, library):
         from projects.models import Version
         project = authorized_project(request, project_id)
         if library not in {Version.Category.DEV_LIBRARY, Version.Category.TEST_LIBRARY}:
             raise ValidationError('不支持的库类型。')
-        reject_unknown(request, {'page_size', 'cursor'})
-        versions = Version.objects.filter(project=project, category=library).annotate(
-            live_count=Count('testcases', filter=Q(testcases__is_deleted=False, testcases__project=project))
-        )
+        versions = versions_with_case_counts(Version.objects.filter(project=project, category=library))
+        versions = filter_named_resources(request, versions, Version.Status.values)
         result = cursor_page(request, versions, lambda item: version_data(item, item.live_count),
                              scope=f'{project.id}/{library}/versions', kind='version')
         return Response({'scope': {'project_id': project.id, 'library': library}, **result})
@@ -189,8 +216,15 @@ class VersionListView(ExternalAPIView):
 
 def apply_case_filters(request, queryset, library):
     from testcases.models import TestCase
-    allowed = {'page_size', 'cursor', 'status', 'assignee_id', 'priority', 'type_code', 'execution_method', 'module', 'execution_state'}
+    allowed = {
+        'page_size', 'cursor', 'status', 'assignee_id', 'priority', 'type_code',
+        'execution_method', 'module', 'execution_state', 'title', 'test_item',
+    }
     reject_unknown(request, allowed)
+    if title := request.query_params.get('title'):
+        queryset = queryset.filter(title__icontains=title)
+    if 'test_item' in request.query_params:
+        queryset = queryset.filter(test_item=request.query_params['test_item'])
     raw_status = request.query_params.get('status')
     statuses = None
     if raw_status is not None:
@@ -278,11 +312,17 @@ class ScopeResourceView(ExternalAPIView):
         if resource == 'assignee-summary' and version is not None:
             if library != 'dev_library':
                 raise UnsupportedLibraryForAssigneeSummary()
-            reject_unknown(request, {'module', 'type_code'})
+            from testcases.models import TestCase
+            reject_unknown(request, {'module', 'type_code', 'priority'})
             if 'module' in request.query_params:
                 cases = cases.filter(module=request.query_params['module'])
             if 'type_code' in request.query_params:
                 cases = cases.filter(type=request.query_params['type_code'])
+            priority = request.query_params.get('priority')
+            if priority is not None:
+                if priority not in TestCase.Priority.values:
+                    raise ValidationError('priority 无效。')
+                cases = cases.filter(priority=priority)
             grouped = cases.values('assigned_to_id', 'assigned_to__username').annotate(
                 total=Count('id'), passed=Count('id', filter=Q(status='pass')),
                 failed=Count('id', filter=Q(status='fail')),
@@ -306,8 +346,14 @@ class ScopeResourceView(ExternalAPIView):
 
 class CaseDetailView(ScopeResourceView):
     @extend_schema(operation_id='external_testcase_detail', responses={200: ExternalCaseDetailResponseSerializer, **COMMON_ERRORS})
-    def get(self, request, project_id, library, version_id, case_id, resource='testcases'):
-        return super().get(request, project_id, resource, library, version_id, case_id)
+    def get(self, request, project_id, library, version_id, case_id):
+        return super().get(request, project_id, 'testcases', library, version_id, case_id)
+
+
+class UnversionedCaseDetailView(ScopeResourceView):
+    @extend_schema(operation_id='external_unversioned_testcase_detail', responses={200: ExternalCaseDetailResponseSerializer, **COMMON_ERRORS})
+    def get(self, request, project_id, case_id):
+        return super().get(request, project_id, 'testcases', case_id=case_id)
 
 
 class CaseListView(ScopeResourceView):

@@ -2,9 +2,33 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import path from 'path'
 
+const buildDate = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+}).format(new Date())
+
+// Load the SDK's self-contained viewer only when a report is opened. The node
+// supplies data, never a page containing executable code.
+const reportTemplate = {
+  name: 'midscene-report-template',
+  resolveId(id) {
+    if (id === 'virtual:midscene-report') return '\0' + id
+  },
+  async load(id) {
+    if (id !== '\0virtual:midscene-report') return
+    const { getReportTpl, getVersion } = await import('@midscene/core/utils')
+    return `export const version = ${JSON.stringify(getVersion())}; export default ${JSON.stringify(getReportTpl())}`
+  },
+}
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [vue(), reportTemplate],
+  define: {
+    __BUILD_DATE__: JSON.stringify(buildDate),
+  },
   server: {
     host: '0.0.0.0',
     port: 5173,

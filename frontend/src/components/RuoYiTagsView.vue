@@ -4,7 +4,7 @@
       v-for="tab in tabs"
       :key="tab.path"
       class="tags-view-item"
-      :class="{ active: tab.path === route.path }"
+      :class="{ active: tab.path === page.path }"
     >
       <router-link :to="tab.fullPath" aria-current-value="page">
         {{ tab.title }}
@@ -23,21 +23,23 @@
 
 <script setup>
 import { nextTick, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import { Close } from '@element-plus/icons-vue'
 
-const props = defineProps({ title: { type: String, required: true } })
-const route = useRoute()
+const props = defineProps({
+  page: { type: Object, required: true },
+  title: { type: String, required: true },
+})
 const router = useRouter()
 const homePath = router.resolve({ name: 'Dashboard' }).path
 const strip = ref(null)
 const tabs = ref([{ path: homePath, fullPath: homePath, title: '仪表盘' }])
 
-watch([() => route.fullPath, () => props.title], async () => {
-  if (!route.name || !props.title) return
+watch([() => props.page.fullPath, () => props.title], async () => {
+  if (!props.page.name || !props.title) return
 
-  const existing = tabs.value.find(tab => tab.path === route.path)
-  const current = { path: route.path, fullPath: route.fullPath, title: props.title }
+  const existing = tabs.value.find(tab => tab.path === props.page.path)
+  const current = { path: props.page.path, fullPath: props.page.fullPath, title: props.title }
   if (existing) Object.assign(existing, current)
   else tabs.value.push(current)
 
@@ -51,11 +53,11 @@ watch([() => route.fullPath, () => props.title], async () => {
 }, { immediate: true })
 
 async function closeTab(tab) {
-  if (tab.path === route.path) {
+  if (tab.path === props.page.path) {
     const index = tabs.value.indexOf(tab)
     const adjacent = tabs.value[index - 1] || tabs.value[0]
     await router.push(adjacent.fullPath)
-    if (route.path === tab.path) return
+    if (props.page.path === tab.path) return
   }
   tabs.value = tabs.value.filter(item => item.path !== tab.path)
 }

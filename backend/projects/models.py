@@ -64,6 +64,22 @@ class ProjectCaseType(models.Model):
         return f'{self.project.name}: {self.name}'
 
 
+class ProjectTestDevice(models.Model):
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name='test_devices')
+    name = models.CharField(max_length=128)
+    description = models.CharField(max_length=255, blank=True, default='')
+    is_enabled = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ['name', 'id']
+        constraints = [
+            models.UniqueConstraint(fields=['project', 'name'], name='unique_project_test_device_name'),
+        ]
+
+    def __str__(self):
+        return self.name
+
+
 class Version(models.Model):
     class Status(models.TextChoices):
         PLANNED = 'planned', 'Planned'

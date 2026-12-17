@@ -33,14 +33,28 @@
         <el-table-column label="默认" width="100" align="center">
           <template #default="{ row }"><el-tag v-if="row.is_default" size="small">默认</el-tag><span v-else>—</span></template>
         </el-table-column>
-        <el-table-column label="操作" width="260" fixed="right">
+        <el-table-column label="操作" width="150" align="left" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-            <el-button v-if="!row.is_default && row.is_enabled" link type="primary" @click="makeDefault(row)">设为默认</el-button>
-            <el-button v-if="!row.is_default" link :type="row.is_enabled ? 'warning' : 'success'" @click="toggleEnabled(row)">
-              {{ row.is_enabled ? '停用' : '启用' }}
-            </el-button>
-            <el-button v-if="!row.is_default" link type="danger" @click="removeType(row)">删除</el-button>
+            <el-button link type="primary" :icon="Edit" title="编辑" aria-label="编辑" @click="openEdit(row)" />
+            <el-button
+              v-if="!row.is_default && row.is_enabled"
+              link type="primary" :icon="Star" title="设为默认" aria-label="设为默认"
+              @click="makeDefault(row)"
+            />
+            <el-button
+              v-if="!row.is_default"
+              link
+              :type="row.is_enabled ? 'warning' : 'success'"
+              :icon="row.is_enabled ? VideoPause : CircleCheck"
+              :title="row.is_enabled ? '停用' : '启用'"
+              :aria-label="row.is_enabled ? '停用' : '启用'"
+              @click="toggleEnabled(row)"
+            />
+            <el-button
+              v-if="!row.is_default"
+              link type="danger" :icon="Delete" title="删除" aria-label="删除"
+              @click="removeType(row)"
+            />
           </template>
         </el-table-column>
       </el-table>
@@ -71,6 +85,7 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
+import { CircleCheck, Delete, Edit, Star, VideoPause } from '@element-plus/icons-vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getProjects } from '@/api/projects'

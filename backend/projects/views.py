@@ -3,10 +3,11 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import APIException, NotFound, ValidationError
 from django.db import models, transaction
+from django.db.models.deletion import RestrictedError
 import logging
 
-from .models import Project, ProjectCaseType, Version
-from .serializers import ProjectSerializer, ProjectCaseTypeSerializer, VersionSerializer
+from .models import Project, ProjectCaseType, ProjectTestDevice, Version
+from .serializers import ProjectSerializer, ProjectCaseTypeSerializer, ProjectTestDeviceSerializer, VersionSerializer
 from accounts.models import UserActivityLog
 from accounts.permissions import IsPasswordChangeDone
 
@@ -18,7 +19,7 @@ class CaseTypeInUse(APIException):
     default_detail = '该类型仍被用例使用，请改为停用'
 
 
-class AdminWriteCaseTypePermission(permissions.BasePermission):
+class AdminWriteProjectConfiguration(permissions.BasePermission):
     def has_permission(self, request, view):
         return request.method in permissions.SAFE_METHODS or (
             request.user.is_superuser or getattr(request.user, 'role', '') == 'admin'
@@ -27,7 +28,7 @@ class AdminWriteCaseTypePermission(permissions.BasePermission):
 
 class ProjectCaseTypeViewSet(viewsets.ModelViewSet):
     serializer_class = ProjectCaseTypeSerializer
-    permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone, AdminWriteCaseTypePermission]
+    permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone, AdminWriteProjectConfiguration]
     pagination_class = None
     http_method_names = ['get', 'post', 'patch', 'delete', 'head', 'options']
 
@@ -76,6 +77,47 @@ class ProjectCaseTypeViewSet(viewsets.ModelViewSet):
             instance.is_default = True
             instance.save(update_fields=['is_default', 'updated_at'])
         return Response(self.get_serializer(instance).data)
+
+
+class TestDeviceInUse(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = '该设备仍被用例使用，可将设备停用。'
+
+
+class ProjectTestDeviceViewSet(viewsets.ModelViewSet):
+    serializer_class = ProjectTestDeviceSerializer
+    permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone, AdminWriteProjectConfiguration]
+    pagination_class = None
+    http_method_names = ['get', 'post', 'patch', 'delete', 'head', 'options']
+
+    def get_queryset(self):
+        queryset = ProjectTestDevice.objects.select_related('project').order_by('project__name', 'project_id', 'name', 'id')
+        user = self.request.user
+        if not user.is_authenticated:
+            return queryset.none()
+        if user.is_superuser or getattr(user, 'role', '') == 'admin':
+            return queryset
+        projects = Project.objects.filter(models.Q(owner=user) | models.Q(members=user))
+        return queryset.filter(project__in=projects)
+
+    def list(self, request, *args, **kwargs):
+        devices = self.get_queryset()
+        project = request.query_params.get('project')
+        if project is not None:
+            try:
+                project_id = int(project)
+            except ValueError:
+                raise ValidationError({'project': '项目编号无效'}) from None
+            if not 0 < project_id < 2 ** 63:
+                raise ValidationError({'project': '项目编号无效'})
+            devices = devices.filter(project_id=project_id)
+        return Response(self.get_serializer(devices, many=True).data)
+
+    def perform_destroy(self, instance):
+        try:
+            instance.delete()
+        except RestrictedError:
+            raise TestDeviceInUse() from None
 
 
 class ProjectViewSet(viewsets.ModelViewSet):

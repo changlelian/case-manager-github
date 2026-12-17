@@ -29,9 +29,18 @@
       >
         <el-table-column prop="name" label="显示名称" min-width="150" show-overflow-tooltip />
         <el-table-column prop="model_identifier" label="模型标识" min-width="160" show-overflow-tooltip />
+        <el-table-column label="Midscene 类型" min-width="135" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span v-if="row.resolved_midscene_family">{{ row.resolved_midscene_family }}</span>
+            <span v-else class="muted">未识别</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="base_url" label="服务地址" min-width="220" show-overflow-tooltip />
-        <el-table-column prop="timeout_seconds" label="超时" width="92" align="center">
+        <el-table-column prop="timeout_seconds" label="请求超时" width="96" align="center">
           <template #default="scope">{{ scope.row.timeout_seconds }} 秒</template>
+        </el-table-column>
+        <el-table-column prop="step_timeout_seconds" label="旧版单步超时" width="124" align="center">
+          <template #default="{ row }">{{ row.step_timeout_seconds ?? 300 }} 秒</template>
         </el-table-column>
         <el-table-column prop="is_enabled" label="启用" width="82" align="center">
           <template #default="scope">
@@ -66,6 +75,7 @@
           </template>
         </el-table-column>
       </el-table>
+      <p class="model-note">Windows 和 Android 执行器领取任务时使用当前模型。平台会将测试截图发给该模型，API Key 仅保存在服务端。</p>
 
       <div v-if="total > 0" class="pagination-container">
         <el-pagination
@@ -227,5 +237,10 @@ onMounted(fetchModelConfigs)
 
 .muted {
   color: #98a2b3;
+}
+.model-note {
+  margin: 12px 0 0;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
 }
 </style>

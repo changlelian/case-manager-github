@@ -1,6 +1,6 @@
 # MCP 文档
 
-将测试用例平台连接到支持 MCP 的 AI 客户端后，可以用自然语言查询获授权的项目、用例正文、评论、变更记录和统计。工具只读，查询需要明确项目、库和版本。
+将测试用例平台连接到支持 MCP 的 AI 客户端后，可以用自然语言查询项目管理、版本管理、用例类型管理、用例基线和用例执行的数据。工具提供只读查询，返回当前 Key 授权项目的数据。
 
 ## 开始接入
 
@@ -46,6 +46,22 @@ $result.result.tools | Select-Object name, description
 
 ## 按任务查询
 
+### 查项目、版本和用例类型
+
+```text
+列出我有权访问的测试项目，查出智能焊接系统的项目负责人、项目成员、执行库版本，以及这个项目配置的用例类型。
+```
+
+用 `list_projects` 查到 `project_id` 后，调用 `get_project` 查看项目详情，调用 `list_project_members` 查看成员。`list_versions` 和 `list_case_types` 可以省略 `project_id`，查询全部授权项目。`list_versions` 的示例参数如下。
+
+```json
+{
+  "library": "dev_library",
+  "name": "v2.0",
+  "page_size": 50
+}
+```
+
 ### 查某个版本的用例
 
 在提问中写明项目名、库、版本名和筛选条件。将示例里的项目及版本换成平台中的实际名称。
@@ -75,22 +91,35 @@ $result.result.tools | Select-Object name, description
 统计智能焊接系统执行库 v2.0.0 的当前负责人执行进度，列出各人的通过、失败、待执行、不适用用例数和完成率。
 ```
 
-`get_assignee_summary` 传入 `project_id` 和 `version_id`，库固定为执行库。汇总按当前负责人归组，实际操作人和执行时间无法从这份结果确定。
+`get_assignee_summary` 传入 `project_id` 和 `version_id`，库固定为执行库，按当前负责人汇总。`get_module_statistics` 按模块查看分配和执行情况，`get_library_totals` 查看整个库的用例总数。需要追溯实际操作人时，可查 `list_logs` 中的变更记录。
+
+### 查询用例附件
+
+先调用 `list_testcase_attachments` 获取附件 ID，再调用 `read_testcase_attachment` 读取附件数据。调用时保持相同的项目和版本范围。内容为 Base64 编码，每次最多读取 32 KiB。将每一段单独解码后按顺序拼接，把 `next_offset` 传回 `offset` 继续读取，直至 `next_offset` 为 `null`。
+
+### 读取增量变更
+
+用 `sync_testcases` 按项目和版本范围读取用例、备注和变更记录。首次全量读取时省略 `cursor`，收到 `next_cursor` 就将它作为 `cursor` 继续翻页，保持范围和 `page_size` 一致。收到 `sync_cursor` 代表本轮结束，将它作为下次增量查询的 `cursor`。需要对接持续同步时，参见 [API 文档中的同步说明](../docs/external-testcase-api.md#同步到本地)。
 
 ## 工具参考
 
 | 工具 | 用途与关键参数 |
 | --- | --- |
-| `list_projects` | 发现当前 Key 授权的项目。 |
-| `list_case_types` | 按 `project_id` 查询用例类型，含停用的历史类型。 |
-| `list_versions` | 按 `project_id`、`library` 查版本和用例数。 |
-| `list_testcases` | 查用例列表。可按状态、当前负责人、优先级、类型、执行方式和模块筛选。 |
-| `get_testcase` | 查一条用例正文，需要 `project_id`、`library`、`version_id` 和 `case_id`。 |
-| `list_comments`、`list_logs` | 查评论和变更记录，可用 `testcase_id` 筛选。 |
+| `list_projects` | 查授权项目，可按 `name`、`status` 筛选。 |
+| `get_project`、`list_project_members` | 传入 `project_id` 查询项目详情或成员名单。 |
+| `list_case_types`、`get_case_type` | 列表可按项目筛选，含停用的历史类型。详情传入 `project_id` 和 `case_type_id`。 |
+| `list_versions`、`get_version` | 列表可按项目、库、版本名和状态筛选。详情传入项目、库和版本 ID，可查版本用例数。 |
+| `get_library_totals` | 查全部授权项目的基线库、执行库和未归版本用例总量，可传入 `project_id` 缩小范围。 |
+| `list_testcases` | 查用例列表，可按标题、测试项、状态、当前负责人、优先级、类型、执行方式和模块筛选。 |
+| `get_testcase` | 用 `project_id` 和 `case_id` 查用例正文；版本内用例同时传入 `library` 和 `version_id`。 |
+| `list_testcase_attachments`、`read_testcase_attachment` | 按用例查询附件列表，或按 `attachment_id` 分段读取内容。 |
+| `list_comments`、`list_logs` | 查成员备注和变更记录，可用 `testcase_id` 筛选。 |
 | `get_statistics` | 查用例总数，可按状态、优先级、类型或模块分组。 |
-| `get_assignee_summary` | 查执行库当前负责人汇总，可按 `module`、`type_code` 筛选。 |
+| `get_module_statistics` | 按模块统计用例状态、已分配及未分配数量、当前负责人。 |
+| `get_assignee_summary` | 查执行库当前负责人汇总，可按 `module`、`type_code`、`priority` 筛选。 |
+| `sync_testcases` | 按范围全量或增量读取用例、备注和变更记录，用 `cursor` 翻页或继续同步。 |
 
-`list_testcases`、评论、日志和统计可以同时省略 `library`、`version_id`，查询未归版本用例。用例正文完整返回，附件不在返回范围内。需要定时同步外部数据时，参见 [API 文档中的同步说明](../docs/external-testcase-api.md#同步到本地)。
+查询未归版本的用例、附件、备注、变更记录、统计或增量时，同时省略 `library` 和 `version_id`。
 
 ## 排查连接问题
 

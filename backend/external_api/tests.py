@@ -1,3 +1,7 @@
+from base64 import b64decode
+from tempfile import TemporaryDirectory
+
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.test import override_settings
 from django.core.management import call_command
@@ -7,7 +11,7 @@ from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from projects.models import Project, Version
-from testcases.models import TestCase as Case, TestCaseComment, TestCaseLog
+from testcases.models import TestCase as Case, TestCaseAttachment, TestCaseComment, TestCaseLog
 from .models import ExternalAPIKey, ExternalChangeEvent, ExternalRateBucket, ExternalRequestAudit
 
 
@@ -80,6 +84,31 @@ class ExternalAuthTests(TestCase):
         service.credentials(HTTP_AUTHORIZATION=f"Bearer {rotated.json()['token']}")
         self.assertEqual(service.get('/api/external/v1/projects').status_code, 401)
 
+    def test_admin_can_delete_key_and_revoke_access_without_erasing_audit(self):
+        key, token = ExternalAPIKey.issue(name='report', projects=[self.visible], created_by=self.admin)
+        admin_path = f'/api/external-admin/v1/keys/{key.id}'
+        service = APIClient()
+        service.credentials(HTTP_AUTHORIZATION=f'Bearer {token}')
+        response = service.get('/api/external/v1/projects')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(service.delete(admin_path).status_code, 401)
+
+        client = APIClient()
+        member = get_user_model().objects.create_user(username='key_member', password='safe-password')
+        member.must_change_password = False
+        member.save(update_fields=['must_change_password'])
+        client.force_authenticate(user=member)
+        self.assertEqual(client.delete(admin_path).status_code, 403)
+        self.assertTrue(ExternalAPIKey.objects.filter(pk=key.pk).exists())
+
+        client.force_authenticate(user=self.admin)
+        self.assertEqual(client.delete(admin_path).status_code, 204)
+        self.assertEqual(client.delete(admin_path).status_code, 404)
+        self.assertEqual(client.get('/api/external-admin/v1/keys').json()['data'], [])
+        self.assertEqual(service.get('/api/external/v1/projects').status_code, 401)
+        self.assertFalse(ExternalRateBucket.objects.filter(key_id=key.pk).exists())
+        self.assertTrue(ExternalRequestAudit.objects.filter(request_id=response['X-Request-ID'], key_prefix=key.prefix).exists())
+
     @override_settings(EXTERNAL_API_RATE_LIMIT_PER_MINUTE=2)
     def test_rate_limit_and_audit_do_not_record_token_or_body(self):
         _, token = ExternalAPIKey.issue(name='limited', projects=[self.visible], created_by=self.admin)
@@ -129,6 +158,74 @@ class ExternalReadTests(TestCase):
         self.assertEqual(versions.status_code, 200)
         self.assertEqual([row['id'] for row in versions.json()['data']], [self.dev.id])
         self.assertEqual(versions.json()['data'][0]['testcase_count'], 3)
+
+    def test_project_and_library_queries_keep_project_scope(self):
+        root = '/api/external/v1'
+        project_path = f'{root}/projects/{self.project.id}'
+        self.project.members.add(self.assignee)
+        project = self.client.get(project_path)
+        self.assertEqual(project.status_code, 200)
+        self.assertEqual(project.json()['data']['owner']['id'], self.admin.id)
+        members = self.client.get(project_path + '/members').json()['data']
+        self.assertEqual(members, [{'id': self.assignee.id, 'display_name': self.assignee.username}])
+        self.assertEqual(self.client.get(f'{root}/projects/{self.other.id}/members').status_code, 403)
+        projects = self.client.get(f'{root}/projects', {'name': '焊接', 'status': 'active'}).json()['data']
+        self.assertEqual([row['id'] for row in projects], [self.project.id])
+
+        types = self.client.get(f'{root}/case-types').json()['data']
+        self.assertTrue(types)
+        self.assertEqual({row['project_id'] for row in types}, {self.project.id})
+        detail = self.client.get(f'{project_path}/case-types/{types[0]["id"]}').json()['data']
+        self.assertEqual(detail, types[0])
+        self.assertEqual(self.client.get(self.scope).json()['data']['testcase_count'], 3)
+        self.assertEqual(self.client.get(self.scope.replace('dev_library', 'case_library')).status_code, 404)
+        versions = self.client.get(f'{root}/versions', {'name': 'v2.0', 'status': 'planned'}).json()['data']
+        self.assertEqual({row['id'] for row in versions}, {self.dev.id, self.base.id})
+        self.assertEqual({row['project_name'] for row in versions}, {self.project.name})
+        self.assertEqual(self.client.get(f'{root}/versions', {'project_id': self.other.id}).status_code, 403)
+        self.assertEqual(self.client.post(project_path, {'name': 'Forbidden'}, format='json').status_code, 405)
+        self.assertEqual(self.client.get(f'{root}/library-totals').json()['data'], {
+            'total': 5, 'case_library': 1, 'dev_library': 3, 'unversioned': 1,
+        })
+        self.assertEqual(self.client.get(f'{project_path}/unversioned/testcases/{self.unversioned.id}').json()['data']['id'], self.unversioned.id)
+
+    def test_case_queries_filter_titles_and_report_assignment_by_module(self):
+        self.passed.module = '焊接'
+        self.passed.test_item = '起弧'
+        self.passed.save(update_fields=['module', 'test_item'])
+        cases = self.client.get(self.scope + '/testcases', {'title': '通过', 'test_item': '起弧'}).json()['data']
+        self.assertEqual([case['id'] for case in cases], [self.passed.id])
+        rows = self.client.get(self.scope + '/module-statistics').json()['data']
+        module = next(row for row in rows if row['module'] == '焊接')
+        self.assertEqual((module['total'], module['assigned'], module['pass']), (1, 1, 1))
+        self.assertEqual(module['assignees'], [{'id': self.assignee.id, 'display_name': self.assignee.username}])
+
+    def test_attachment_queries_require_case_scope_and_return_bounded_chunks(self):
+        with TemporaryDirectory() as media_root, override_settings(MEDIA_ROOT=media_root):
+            content = b'attachment-test'
+            attachment = TestCaseAttachment.objects.create(
+                test_case=self.passed, name='notes.txt', size=len(content),
+                file=SimpleUploadedFile('notes.txt', content),
+            )
+            path = self.scope + f'/testcases/{self.passed.id}/attachments'
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 200)
+            metadata = response.json()['data'][0]
+            self.assertEqual((metadata['id'], metadata['size']), (attachment.id, len(content)))
+            self.assertNotIn('file', metadata)
+            self.assertNotIn('file_url', metadata)
+
+            read = f'{path}/{attachment.id}/content'
+            first = self.client.get(read, {'limit': 4}).json()['data']
+            self.assertEqual(first['next_offset'], 4)
+            second = self.client.get(read, {'offset': first['next_offset']}).json()['data']
+            self.assertIsNone(second['next_offset'])
+            self.assertEqual(b64decode(first['content_base64']) + b64decode(second['content_base64']), content)
+            self.assertEqual(self.client.get(read, {'limit': 32769}).status_code, 400)
+            foreign_case = read.replace(f'/testcases/{self.passed.id}/', f'/testcases/{self.pending.id}/')
+            self.assertEqual(self.client.get(foreign_case).status_code, 404)
+            foreign_version = read.replace(self.scope, f'/api/external/v1/projects/{self.other.id}/libraries/dev_library/versions/{self.other_version.id}')
+            self.assertEqual(self.client.get(foreign_version).status_code, 403)
 
     def test_version_count_does_not_expose_cases_from_another_project(self):
         _, token = ExternalAPIKey.issue(name='other-report', projects=[self.other], created_by=self.admin)
@@ -453,6 +550,10 @@ class ExternalSchemaTests(TestCase):
         self.assertEqual(response.status_code, 200)
         paths = response.json()['paths']
         self.assertIn('/api/external/v1/projects', paths)
+        self.assertIn('/api/external/v1/versions', paths)
+        self.assertIn('/api/external/v1/projects/{project_id}/members', paths)
+        self.assertTrue(any(path.endswith('/attachments/{attachment_id}/content') for path in paths))
+        self.assertTrue(all(set(operations) == {'get'} for operations in paths.values()))
         self.assertTrue(any('assignee-summary' in path for path in paths))
         self.assertFalse(any(path.startswith('/api/testcases') for path in paths))
 

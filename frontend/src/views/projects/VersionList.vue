@@ -56,10 +56,10 @@
         </el-table-column>
         <el-table-column prop="start_date" label="开始日期" width="120" align="center" />
         <el-table-column prop="release_date" label="发布日期" width="120" align="center" />
-        <el-table-column label="操作" width="150" align="center" fixed="right">
+        <el-table-column label="操作" width="100" align="left" fixed="right">
           <template #default="scope">
-            <el-button link type="primary" @click="handleEdit(scope.row)">编辑</el-button>
-            <el-button link type="danger" @click="handleDelete(scope.row)">删除</el-button>
+            <el-button link type="primary" :icon="Edit" title="编辑" aria-label="编辑" @click="handleEdit(scope.row)" />
+            <el-button link type="danger" :icon="Delete" title="删除" aria-label="删除" @click="handleDelete(scope.row)" />
           </template>
         </el-table-column>
       </el-table>
@@ -150,7 +150,7 @@
 import { ref, reactive, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Search, Refresh } from '@element-plus/icons-vue'
+import { Delete, Edit, Plus, Refresh, Search } from '@element-plus/icons-vue'
 import { getVersions, createVersion, updateVersion, deleteVersion, getProjects } from '@/api/projects'
 import { getPageSizePreference, setPageSizePreference } from '@/composables/pageSizePreferences'
 import { getVersionLibraryLabel, getVersionLibraryTagType } from '@/composables/versionLibraryLabels'

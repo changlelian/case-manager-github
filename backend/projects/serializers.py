@@ -2,7 +2,7 @@ import re
 
 from rest_framework import serializers
 
-from .models import Project, ProjectCaseType, Version
+from .models import Project, ProjectCaseType, ProjectTestDevice, Version
 
 
 class ProjectCaseTypeSerializer(serializers.ModelSerializer):
@@ -45,6 +45,19 @@ class ProjectCaseTypeSerializer(serializers.ModelSerializer):
         if existing.filter(name=code).exists():
             raise serializers.ValidationError({'code': '类型代码不能与其他类型的名称相同，以免导入时产生歧义'})
         return attrs
+
+
+class ProjectTestDeviceSerializer(serializers.ModelSerializer):
+    project_name = serializers.CharField(source='project.name', read_only=True)
+
+    class Meta:
+        model = ProjectTestDevice
+        fields = ['id', 'project', 'project_name', 'name', 'description', 'is_enabled']
+
+    def validate_project(self, project):
+        if self.instance and project.pk != self.instance.project_id:
+            raise serializers.ValidationError('不能修改所属项目')
+        return project
 
 
 class VersionSerializer(serializers.ModelSerializer):

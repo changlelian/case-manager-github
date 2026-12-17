@@ -14,6 +14,9 @@
     <el-card class="table-card">
       <el-table :data="deletedCases" style="width: 100%" v-loading="loading" stripe>
         <el-table-column prop="id" label="ID" width="80" align="center" />
+        <el-table-column prop="module" label="模块名称" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.module?.trim() || '—' }}</template>
+        </el-table-column>
         <el-table-column prop="title" label="标题" min-width="250" show-overflow-tooltip>
           <template #default="{ row }">
             <el-link type="primary" @click="handleView(row)">{{ row.title }}</el-link>
@@ -89,7 +92,7 @@
           <el-descriptions-item label="标题">{{ currentCase.title }}</el-descriptions-item>
           <el-descriptions-item label="项目">{{ currentCase.project_name }}</el-descriptions-item>
           <el-descriptions-item label="版本">{{ currentCase.version_name || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="模块">{{ currentCase.module || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="模块名称">{{ currentCase.module?.trim() || '—' }}</el-descriptions-item>
           <el-descriptions-item label="测试项">{{ currentCase.test_item || '-' }}</el-descriptions-item>
           <el-descriptions-item label="优先级">
             <el-tag :type="getPriorityType(currentCase.priority)">{{ currentCase.priority }}</el-tag>
@@ -107,6 +110,7 @@
           <el-descriptions-item label="测试数据">
             <div style="white-space: pre-wrap;">{{ currentCase.test_data || '无' }}</div>
           </el-descriptions-item>
+          <el-descriptions-item label="测试设备">{{ currentCase.test_device_name || '—' }}</el-descriptions-item>
            <el-descriptions-item label="删除信息">
              <el-text type="danger">
                删除者: {{ currentCase.deleted_by_name || '-' }} | 

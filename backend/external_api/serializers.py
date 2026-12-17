@@ -16,9 +16,23 @@ def project_data(project):
     }
 
 
+def project_detail_data(project):
+    return {
+        **project_data(project),
+        'description': project.description,
+        'owner': user_data(project.owner),
+        'department_id': project.department_id,
+        'department_name': project.department.name if project.department_id else None,
+        'start_at': project.start_at,
+        'end_at': project.end_at,
+        'tags': project.tags,
+        'created_at': utc_time(project.created_at),
+    }
+
+
 def version_data(version, count):
     return {
-        'id': version.id, 'project_id': version.project_id, 'name': version.name,
+        'id': version.id, 'project_id': version.project_id, 'project_name': version.project.name, 'name': version.name,
         'category': version.category, 'description': version.description,
         'status': version.status, 'start_date': version.start_date.isoformat() if version.start_date else None,
         'release_date': version.release_date.isoformat() if version.release_date else None,
@@ -29,7 +43,7 @@ def version_data(version, count):
 
 def case_type_data(item):
     return {
-        'id': item.id, 'project_id': item.project_id, 'code': item.code,
+        'id': item.id, 'project_id': item.project_id, 'project_name': item.project.name, 'code': item.code,
         'name': item.name, 'description': item.description, 'is_enabled': item.is_enabled,
         'is_default': item.is_default, 'sort_order': item.sort_order,
         'updated_at': utc_time(item.updated_at),

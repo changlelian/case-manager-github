@@ -57,10 +57,10 @@
             {{ formatDate(scope.row.created_at) }}
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="150" align="center" fixed="right">
+        <el-table-column label="操作" width="100" align="left" fixed="right">
           <template #default="scope">
-            <el-button link type="primary" @click="handleEdit(scope.row)">编辑</el-button>
-            <el-button link type="danger" @click="handleDelete(scope.row)">删除</el-button>
+            <el-button link type="primary" :icon="Edit" title="编辑" aria-label="编辑" @click="handleEdit(scope.row)" />
+            <el-button link type="danger" :icon="Delete" title="删除" aria-label="删除" @click="handleDelete(scope.row)" />
           </template>
         </el-table-column>
       </el-table>
@@ -127,6 +127,7 @@
 
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
+import { Delete, Edit } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getProjects, createProject, updateProject, deleteProject } from '@/api/projects'
 import { getDepartments } from '@/api/departments'

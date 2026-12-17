@@ -115,6 +115,24 @@ test('model form never pre-fills API keys and requires them for new configuratio
   assert.doesNotMatch(source, /form\.api_key\s*=\s*config\.api_key/)
 })
 
+test('model form saves separate deadlines and the task form shows the runner settings', () => {
+  const form = readSource('src/views/system/AiModelForm.vue')
+  assert.match(form, /v-model="form\.step_timeout_seconds"/)
+  assert.match(form, /step_timeout_seconds: form\.step_timeout_seconds/)
+  assert.match(form, /timeout_seconds: form\.timeout_seconds/)
+  const taskForm = readSource('src/views/automation/AutomationTaskForm.vue')
+  assert.match(taskForm, /setting\.model\.step_timeout_seconds/)
+  assert.match(taskForm, /setting\.model\.midscene_defaults/)
+})
+
+test('execution log header shows the model name without model settings or plan details', () => {
+  const drawer = readSource('src/views/automation/AutomationLogDrawer.vue')
+  const header = drawer.slice(drawer.indexOf('class="report-meta"'), drawer.indexOf('<div v-loading="reportLoading"'))
+  assert.match(header, /reportLocation/)
+  assert.match(header, /<el-tag[^>]*>\{\{ report\.vision_model\.name \}\}/)
+  assert.doesNotMatch(header, /timeout_seconds|midscene_defaults|\.family|device_name|plan_name|failure_strategy/)
+})
+
 test('model form warns about re-entering a key after endpoint changes', () => {
   const source = readSource('src/views/system/AiModelForm.vue')
 

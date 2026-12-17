@@ -4,15 +4,16 @@
       <svg class="svg-icon" aria-hidden="true" :style="iconStyle" />
       <span class="menu-title">{{ item.title }}</span>
     </template>
-    <SidebarItem v-for="child in item.children" :key="child.path" :item="child" :nested="true" />
+    <SidebarItem v-for="child in item.children" :key="child.path" :item="child" :active-menu="activeMenu" :nested="true" />
   </el-sub-menu>
-  <router-link v-else :to="item.path" custom v-slot="{ href, navigate, isActive }">
+  <router-link v-else :to="item.path" custom v-slot="{ href, navigate }">
     <el-menu-item :index="item.path" :class="{ 'submenu-title-noDropdown': !nested }" @click="navigate">
       <svg class="svg-icon" aria-hidden="true" :style="iconStyle" />
       <template #title>
-        <a class="menu-title" :href="href" :aria-current="isActive ? 'page' : undefined" @click.stop="navigate">
+        <a class="menu-title" :href="href" :aria-current="activeMenu === item.path ? 'page' : undefined" @click.stop="navigate">
           {{ item.title }}
         </a>
+        <HelpHint v-if="item.help" :title="item.title" :help="item.help" />
       </template>
     </el-menu-item>
   </router-link>
@@ -20,9 +21,11 @@
 
 <script setup>
 import { computed } from 'vue'
+import HelpHint from '@/components/HelpHint.vue'
 
 const props = defineProps({
   item: { type: Object, required: true },
+  activeMenu: { type: String, required: true },
   nested: Boolean
 })
 const iconUrls = import.meta.glob('@/assets/ruoyi/icons/*.svg', {

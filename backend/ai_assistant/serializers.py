@@ -3,12 +3,15 @@ from rest_framework import serializers
 
 from .models import AiModelConfig
 from .services import encrypt_api_key
+from .vision import FAMILIES, resolve_family
 from .skill_store import AiSkill, AiSkillValidationError
 
 
 class AiModelConfigSerializer(serializers.ModelSerializer):
     base_url = serializers.URLField(source='endpoint')
     model_identifier = serializers.CharField(source='model_name', max_length=200)
+    midscene_family = serializers.ChoiceField(choices=FAMILIES, allow_blank=True, required=False)
+    resolved_midscene_family = serializers.SerializerMethodField()
     api_key = serializers.CharField(
         write_only=True,
         required=True,
@@ -17,6 +20,7 @@ class AiModelConfigSerializer(serializers.ModelSerializer):
     )
     api_key_configured = serializers.SerializerMethodField()
     timeout_seconds = serializers.IntegerField(min_value=1, max_value=120)
+    step_timeout_seconds = serializers.IntegerField(min_value=1, max_value=3600, required=False)
 
     class Meta:
         model = AiModelConfig
@@ -25,9 +29,12 @@ class AiModelConfigSerializer(serializers.ModelSerializer):
             'name',
             'base_url',
             'model_identifier',
+            'midscene_family',
+            'resolved_midscene_family',
             'api_key',
             'api_key_configured',
             'timeout_seconds',
+            'step_timeout_seconds',
             'is_enabled',
             'is_current',
             'created_at',
@@ -48,6 +55,9 @@ class AiModelConfigSerializer(serializers.ModelSerializer):
 
     def get_api_key_configured(self, instance):
         return bool(instance.api_key_encrypted)
+
+    def get_resolved_midscene_family(self, instance):
+        return resolve_family(instance)
 
     def validate_api_key(self, value):
         if value:

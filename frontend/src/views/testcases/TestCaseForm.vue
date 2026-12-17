@@ -17,113 +17,115 @@
     <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" show-icon />
     <div v-else ref="dialogContentRef" class="dialog-content" v-loading="loading">
       <el-form :model="form" ref="formRef" :rules="rules" label-width="100px" class="form-content" :disabled="isViewMode">
-      <div class="form-section">
+      <div class="form-section basic-info-section">
         <div class="section-title">基础信息</div>
-        <el-row :gutter="24">
-          <el-col :span="6">
-            <el-form-item label="所属项目" prop="project">
-              <el-select v-model="form.project" placeholder="请选择项目" style="width: 100%" @change="handleProjectChange">
-                <el-option
-                  v-for="p in projects"
-                  :key="p.id"
-                  :label="p.name"
-                  :value="p.id"
-                />
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col :span="6">
-            <el-form-item label="关联版本" prop="version">
-              <el-select v-model="form.version" placeholder="请选择版本" style="width: 100%" clearable :disabled="!form.project">
-                <el-option
-                  v-for="v in availableVersions"
-                  :key="v.id"
-                  :label="v.name"
-                  :value="v.id"
-                />
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col :span="6">
-             <el-form-item label="模块名称" prop="module">
-               <el-select
-                 v-model="form.module"
-                 placeholder="请选择或输入模块名称"
-                 style="width: 100%"
-                 filterable
-                 remote
-                 reserve-keyword
-                 allow-create
-                 default-first-option
-                 :remote-method="remoteModuleMethod"
-                 :loading="loading"
-                 @focus="handleModuleFocus"
-                 @change="handleModuleChange"
-                 @visible-change="handleModuleVisibleChange"
-               >
-                 <el-option
-                   v-for="item in moduleOptions"
-                   :key="item.value"
-                   :label="item.label"
-                   :value="item.value"
-                 />
-               </el-select>
-             </el-form-item>
-          </el-col>
-          <el-col :span="6">
-             <el-form-item label="测试项" prop="test_item">
-              <el-input v-model="form.test_item" placeholder="例如：用户名测试" />
-            </el-form-item>
-          </el-col>
-        </el-row>
-
-        <el-form-item label="用例标题" prop="title">
-          <el-input v-model="form.title" placeholder="简明扼要地描述测试用例" />
-        </el-form-item>
-
-        <el-row :gutter="24">
-          <el-col :span="6">
-             <el-form-item label="优先级" prop="priority">
-              <el-select v-model="form.priority" style="width: 100%">
-                <el-option label="P0 - 紧急" value="P0" />
-                <el-option label="P1 - 高" value="P1" />
-                <el-option label="P2 - 中" value="P2" />
-                <el-option label="P3 - 低" value="P3" />
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col :span="6">
-             <el-form-item label="测试类型" prop="type">
-              <el-select v-model="form.type" style="width: 100%" :disabled="!form.project" :loading="typeLoading" placeholder="请选择类型">
-                <el-option
-                  v-for="type in typeOptions"
-                  :key="type.value"
-                  :label="type.label"
-                  :value="type.value"
-                  :disabled="type.disabled"
-                />
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col :span="6">
-             <el-form-item label="执行方式" prop="execution_method">
-              <el-select v-model="form.execution_method" style="width: 100%">
-                <el-option label="人工" value="manual" />
-                <el-option label="自动化" value="automated" />
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col :span="6">
-             <el-form-item label="用例状态" prop="status">
-              <el-select v-model="form.status" style="width: 100%" :disabled="!isEdit">
-                <el-option label="PEND-待执行" value="pending" />
-                <el-option label="N/A-待确定" value="na" />
-                <el-option label="PASS-通过" value="pass" />
-                <el-option label="FAIL-失败" value="fail" />
-              </el-select>
-            </el-form-item>
-          </el-col>
-        </el-row>
+        <div class="basic-info-grid">
+          <el-form-item label="所属项目" prop="project">
+            <el-select v-model="form.project" placeholder="请选择项目" @change="handleProjectChange">
+              <el-option
+                v-for="p in projects"
+                :key="p.id"
+                :label="p.name"
+                :value="p.id"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="关联版本" prop="version">
+            <el-select v-model="form.version" placeholder="请选择版本" clearable :disabled="!form.project">
+              <el-option
+                v-for="v in availableVersions"
+                :key="v.id"
+                :label="v.name"
+                :value="v.id"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="模块名称" prop="module">
+            <el-select
+              v-model="form.module"
+              placeholder="请选择或输入模块名称"
+              filterable
+              remote
+              reserve-keyword
+              allow-create
+              default-first-option
+              :remote-method="remoteModuleMethod"
+              :loading="loading"
+              @focus="handleModuleFocus"
+              @change="handleModuleChange"
+              @visible-change="handleModuleVisibleChange"
+            >
+              <el-option
+                v-for="item in moduleOptions"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="测试项" prop="test_item">
+            <el-input v-model="form.test_item" placeholder="例如：用户名测试" />
+          </el-form-item>
+          <el-form-item class="case-title-field" label="用例标题" prop="title">
+            <el-input v-model="form.title" placeholder="简明扼要地描述测试用例" />
+          </el-form-item>
+          <el-form-item label="测试设备" prop="test_devices">
+            <span v-if="isViewMode" class="device-names">{{ deviceName || '—' }}</span>
+            <el-select
+              v-else
+              v-model="form.test_devices"
+              multiple
+              collapse-tags
+              collapse-tags-tooltip
+              clearable
+              filterable
+              :disabled="!form.project"
+              :loading="deviceLoading"
+              :placeholder="form.project ? '选择测试设备（可多选）' : '请先选择项目'"
+              no-data-text="该项目暂无启用的测试设备"
+            >
+              <el-option
+                v-for="device in deviceOptions"
+                :key="device.id"
+                :label="device.is_enabled ? device.name : `${device.name}（停用）`"
+                :value="device.id"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="优先级" prop="priority">
+            <el-select v-model="form.priority">
+              <el-option label="P0 - 紧急" value="P0" />
+              <el-option label="P1 - 高" value="P1" />
+              <el-option label="P2 - 中" value="P2" />
+              <el-option label="P3 - 低" value="P3" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="测试类型" prop="type">
+            <el-select v-model="form.type" :disabled="!form.project" :loading="typeLoading" placeholder="请选择类型">
+              <el-option
+                v-for="type in typeOptions"
+                :key="type.value"
+                :label="type.label"
+                :value="type.value"
+                :disabled="type.disabled"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="执行方式" prop="execution_method">
+            <el-select v-model="form.execution_method">
+              <el-option label="人工" value="manual" />
+              <el-option label="自动化" value="automated" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="用例状态" prop="status">
+            <el-select v-model="form.status" :disabled="!isEdit">
+              <el-option label="PEND-待执行" value="pending" />
+              <el-option label="N/A-待确定" value="na" />
+              <el-option label="PASS-通过" value="pass" />
+              <el-option label="FAIL-失败" value="fail" />
+            </el-select>
+          </el-form-item>
+        </div>
       </div>
 
       <div class="form-section">
@@ -348,7 +350,7 @@
 </template>
 
 <script setup>
-import { formatTestCaseText } from '@/composables/formatTestCaseText'
+import { formatTestCaseText, formatTestDevices } from '@/composables/formatTestCaseText'
 import { ref, reactive, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getTestCase, createTestCase, updateTestCase, uploadAttachment, deleteAttachment, getTestCaseLogs, getTestCaseComments, createTestCaseComment, updateTestCaseComment, deleteTestCaseComment, getModules } from '../../api/testcases'
@@ -357,6 +359,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Upload, Document, Download, Delete, User } from '@element-plus/icons-vue'
 import { caseTypeOptions, defaultCaseType } from '@/composables/testCaseTypes'
 import { getCaseTypes } from '@/api/caseTypes'
+import { getTestDevices } from '@/api/testDevices'
 
 const props = defineProps({
   visible: {
@@ -426,6 +429,13 @@ const caseTypes = ref([])
 const typeLoading = ref(false)
 const typeOptions = computed(() => caseTypeOptions(caseTypes.value, { includeDisabledCode: form.type }))
 let typeRequestId = 0
+const devices = ref([])
+const deviceName = ref('')
+const deviceLoading = ref(false)
+const deviceOptions = computed(() => devices.value.filter(device =>
+  device.is_enabled || form.test_devices.includes(device.id)
+))
+let deviceRequestId = 0
 const attachments = ref([])
 const logs = ref([])
 const logsTotal = ref(0)
@@ -468,6 +478,8 @@ const logFieldLabels = {
   preconditions: '前置条件',
   steps: '测试步骤',
   test_data: '测试数据',
+  test_device: '测试设备',
+  test_devices: '测试设备',
   expected: '预期结果'
 }
 
@@ -548,6 +560,7 @@ const form = reactive({
   preconditions: '',
   steps: '',
   test_data: '',
+  test_devices: [],
   expected: ''
 })
 
@@ -587,9 +600,27 @@ const loadCaseTypes = async (projectId, resetType = true) => {
   }
 }
 
+const loadTestDevices = async projectId => {
+  const requestId = ++deviceRequestId
+  devices.value = []
+  deviceLoading.value = Boolean(projectId)
+  if (!projectId) return
+  try {
+    const response = await getTestDevices(projectId)
+    if (requestId === deviceRequestId) devices.value = response
+  } catch {
+    if (requestId === deviceRequestId) ElMessage.error('加载测试设备失败')
+  } finally {
+    if (requestId === deviceRequestId) deviceLoading.value = false
+  }
+}
+
 const handleProjectChange = () => {
   form.version = null
+  form.test_devices = []
+  deviceName.value = ''
   loadCaseTypes(form.project)
+  loadTestDevices(form.project)
 }
 
 const fetchLogs = async ({ append = false } = {}) => {
@@ -769,10 +800,12 @@ const loadData = async () => {
         preconditions: res.preconditions || '',
         steps: res.steps || '',
         test_data: res.test_data || '',
+        test_devices: res.test_devices ?? (res.test_device ? [res.test_device] : []),
         expected: res.expected || ''
       })
       attachments.value = res.attachments || []
-      await loadCaseTypes(form.project, false)
+      deviceName.value = formatTestDevices(res)
+      await Promise.all([loadCaseTypes(form.project, false), loadTestDevices(form.project)])
       if (requestId !== loadRequestId) return
       
       if (form.module && !moduleOptions.value.some(option => option.value === form.module)) {
@@ -782,7 +815,7 @@ const loadData = async () => {
       fetchLogs()
       fetchComments()
     } else if (form.project) {
-      await loadCaseTypes(form.project)
+      await Promise.all([loadCaseTypes(form.project), loadTestDevices(form.project)])
     }
   } catch (error) {
     if (requestId === loadRequestId) {
@@ -799,6 +832,10 @@ const loadData = async () => {
 const resetForm = () => {
   typeRequestId += 1
   typeLoading.value = false
+  deviceRequestId += 1
+  deviceLoading.value = false
+  devices.value = []
+  deviceName.value = ''
   Object.assign(form, {
     project: null,
     version: null,
@@ -812,6 +849,7 @@ const resetForm = () => {
     preconditions: '',
     steps: '',
     test_data: '',
+    test_devices: [],
     expected: ''
   })
   attachments.value = []
@@ -842,7 +880,7 @@ const save = async () => {
         emit('saved')
         handleCancel()
       } catch (error) {
-        ElMessage.error('保存失败')
+        ElMessage.error(error.response?.data?.test_devices?.[0] || '保存失败')
       } finally {
         loading.value = false
       }
@@ -951,6 +989,57 @@ watch([() => props.visible, () => props.testCaseId], ([visible, caseId], [wasVis
   padding-left: 12px;
   border-left: 4px solid #409eff;
   line-height: 1.2;
+}
+.basic-info-section {
+  container: case-basic-info / inline-size;
+}
+.basic-info-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px 24px;
+}
+.basic-info-grid :deep(.el-form-item) {
+  min-width: 0;
+  margin-bottom: 0;
+}
+.basic-info-grid :deep(.el-select) {
+  width: 100%;
+}
+.device-names {
+  color: var(--el-text-color-regular);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.case-title-field {
+  grid-column: span 3;
+}
+@container case-basic-info (max-width: 1080px) {
+  .basic-info-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 16px;
+  }
+  .case-title-field {
+    grid-column: auto;
+  }
+}
+@container case-basic-info (max-width: 520px) {
+  .basic-info-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .basic-info-grid :deep(.el-form-item) {
+    flex-direction: column;
+  }
+  .basic-info-grid :deep(.el-form-item__label) {
+    width: auto !important;
+    height: auto;
+    justify-content: flex-start;
+    padding: 0;
+    margin-bottom: 4px;
+    line-height: 1.4;
+  }
+  .basic-info-grid :deep(.el-form-item__content) {
+    margin-left: 0 !important;
+  }
 }
 .dialog-footer {
   display: flex;

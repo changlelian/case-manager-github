@@ -43,12 +43,18 @@ import { TopRight } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
+import { apiGuideId, apiGuideLanguages, apiGuidePath, guideHeadingId } from './guideNavigation'
 import apiMarkdown from '../../../../docs/external-testcase-api.md?raw'
+import pythonMarkdown from '../../../../docs/external-api-python.md?raw'
+import cppMarkdown from '../../../../docs/external-api-cpp.md?raw'
+import csharpMarkdown from '../../../../docs/external-api-csharp.md?raw'
+import phpMarkdown from '../../../../docs/external-api-php.md?raw'
 import mcpMarkdown from '../../../../mcp_bridge/README.md?raw'
 import windowsMarkdown from '../../../../docs/mcp-windows-lan-deployment.md?raw'
 
 const props = defineProps({
-  channel: { type: String, required: true }
+  channel: { type: String, required: true },
+  language: { type: String, default: '' }
 })
 
 const route = useRoute()
@@ -56,7 +62,10 @@ const router = useRouter()
 const guideContent = ref(null)
 const mcpUrl = new URL('/mcp', window.location.origin).href
 const markdown = new MarkdownIt({ html: false })
-const languageLabels = { bash: 'Shell', powershell: 'PowerShell', http: 'HTTP', json: 'JSON', nginx: 'Nginx' }
+const languageLabels = {
+  bash: 'Shell', powershell: 'PowerShell', http: 'HTTP', json: 'JSON', nginx: 'Nginx',
+  python: 'Python', cpp: 'C++', cmake: 'CMake', csharp: 'C#', php: 'PHP'
+}
 
 for (const rule of ['fence', 'code_block']) {
   const renderCode = markdown.renderer.rules[rule]
@@ -69,20 +78,21 @@ for (const rule of ['fence', 'code_block']) {
 }
 markdown.renderer.rules.table_open = () => '<div class="table-scroll"><table>\n'
 markdown.renderer.rules.table_close = () => '</table></div>\n'
+const languageSources = { python: pythonMarkdown, cpp: cppMarkdown, csharp: csharpMarkdown, php: phpMarkdown }
 const documents = {
-  'external-testcase-api.md': { id: 'api-guide', path: '/integrations/api', source: apiMarkdown },
+  'external-testcase-api.md': { id: apiGuideId, path: apiGuidePath, source: apiMarkdown },
+  ...Object.fromEntries(apiGuideLanguages.map(({ id, path }) => [
+    `external-api-${id}.md`,
+    { id: `${apiGuideId}-${id}`, path, source: languageSources[id] }
+  ])),
   'README.md': { id: 'mcp-guide', path: '/integrations/mcp', source: mcpMarkdown },
   'mcp-windows-lan-deployment.md': { id: 'mcp-windows', path: '/integrations/mcp', source: windowsMarkdown }
-}
-
-function headingId(document, label) {
-  return label ? `${document.id}-${label.trim().replace(/\s+/g, '-')}` : document.id
 }
 
 function resolveDocumentLink(href, currentDocument) {
   const [file, hash] = href.split('#')
   const document = file ? documents[file.split('/').pop()] : currentDocument
-  return document ? `${document.path}#${headingId(document, hash && decodeURIComponent(hash))}` : href
+  return document ? `${document.path}#${guideHeadingId(document.id, hash && decodeURIComponent(hash))}` : href
 }
 
 function renderGuide(files) {
@@ -93,7 +103,7 @@ function renderGuide(files) {
     for (const [index, token] of tokens.entries()) {
       if (token.type === 'heading_open') {
         const label = tokens[index + 1].content
-        const id = headingId(file, token.tag === 'h1' ? '' : label)
+        const id = guideHeadingId(file.id, token.tag === 'h1' ? '' : label)
         token.attrSet('id', id)
         const level = Number(token.tag.slice(1)) + Number(fileIndex > 0)
         if (level === 2) sections.push({ id, label, children: [] })
@@ -115,7 +125,7 @@ function renderGuide(files) {
 }
 
 const guide = computed(() => renderGuide(props.channel === 'api'
-  ? [documents['external-testcase-api.md']]
+  ? [documents[props.language ? `external-api-${props.language}.md` : 'external-testcase-api.md']]
   : [documents['README.md'], documents['mcp-windows-lan-deployment.md']]))
 
 function copyWithSelection(value) {
@@ -167,7 +177,10 @@ function scrollToHeading(hash) {
   guideContent.value?.querySelector(`#${CSS.escape(hash.slice(1))}`)?.scrollIntoView({ block: 'start' })
 }
 
-watch([() => route.hash, guideContent], ([hash]) => scrollToHeading(hash), { flush: 'post' })
+watch([() => route.path, () => route.hash, guideContent], ([path, hash, content], [previousPath, previousHash]) => {
+  if (hash) scrollToHeading(hash)
+  else if (path !== previousPath || previousHash) content?.scrollIntoView({ block: 'start' })
+}, { flush: 'post' })
 
 async function navigateGuideLink(event) {
   if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return

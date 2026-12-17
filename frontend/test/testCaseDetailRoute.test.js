@@ -24,6 +24,20 @@ test('loads the current case when the dialog opens or its case ID changes', () =
   assert.match(formSource, /\{ immediate: true \}\)/)
 })
 
+test('plan case links open the existing editor inside the plan page', () => {
+  const routerSource = readFileSync(routerPath, 'utf8')
+  const picker = readFileSync(new URL('../src/views/automation/AutomationPlanForm.vue', import.meta.url), 'utf8')
+  const plans = readFileSync(new URL('../src/views/automation/AutomationPlanList.vue', import.meta.url), 'utf8')
+
+  for (const route of ['TestCaseEdit', 'AutomationPlanCaseEdit']) {
+    assert.match(routerSource, new RegExp(`name: '${route}',\\s+component: TestCaseDetail,\\s+props: \\{ initialMode: 'edit' \\}`))
+  }
+  assert.match(routerSource, /name: 'AutomationPlanList'[\s\S]*?children: \[\s*\{\s*path: 'testcases\/:id\/edit'/)
+  assert.match(picker, /name: 'AutomationPlanCaseEdit', params: \{ id \}/)
+  assert.match(picker, /:to="caseEditor\(row\.id\)"/)
+  assert.match(plans, /<router-view @saved="caseSaved"/)
+})
+
 test('list detail navigation uses the applied list scope and keeps other detail entrances unchanged', () => {
   const listSource = readFileSync(listPath, 'utf8')
   const formSource = readFileSync(formPath, 'utf8')

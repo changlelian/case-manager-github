@@ -1,0 +1,36 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { gunzipSync } from 'node:zlib'
+import { Agent, parseDumpScript } from '@midscene/core'
+import { reportHTMLContent } from '@midscene/core/utils'
+import { platformModelOptions } from './platform-model.mjs'
+import { caseReporter } from './report.mjs'
+import { applySkillContext } from './skill-context.mjs'
+
+test('Midscene serializes screenshots before teardown and resets between cases', async t => {
+  const agent = new Agent({ interfaceType: 'test', actionSpace: () => [], destroy: async () => {} }, {
+    ...platformModelOptions({ name: 'test', family: 'qwen3', timeout_seconds: 5 }),
+    generateReport: false,
+  })
+  t.after(() => agent.destroy())
+  const take = caseReporter(agent)
+  const item = { module: '列表', skills: [{ kind: 'module', body: '列表说明' }] }
+  assert.equal(applySkillContext(agent, '客户端', false, item), '首次加载')
+  const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  for (const title of ['第一条用例', '第二条用例']) {
+    await agent.recordToReport(title, { screenshotBase64: pixel })
+    const raw = gunzipSync(await take()).toString('utf8')
+    const report = JSON.parse(raw)
+    assert.equal(report.executions.length, 1)
+    assert.equal(report.executions[0].name, 'Log - ' + title)
+    assert.equal(report.executions[0].tasks[0].recorder[0].screenshot.base64, pixel)
+    assert.deepEqual(JSON.parse(parseDumpScript(reportHTMLContent(raw))), report)
+    assert.equal(await take(), null)
+    assert.equal(applySkillContext(agent, '客户端', false, item), '复用')
+    assert.match(agent.userContexts.default, /列表说明/)
+  }
+  const jpeg = Buffer.from(pixel.split(',')[1], 'base64')
+  const blocked = JSON.parse(gunzipSync(await take({ outcome: 'blocked', actual: '无法进入列表' }, jpeg)))
+  assert.match(blocked.executions.at(-1).name, /用例结果 · 阻塞/)
+  assert.equal(blocked.executions.at(-1).tasks[0].status, 'cancelled')
+})

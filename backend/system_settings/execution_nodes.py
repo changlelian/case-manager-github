@@ -1,0 +1,292 @@
+import hashlib
+import re
+import secrets
+from datetime import timedelta
+
+from django.conf import settings
+from django.db import transaction
+from django.db.models import Exists, OuterRef
+from django.http import HttpResponse
+from django.utils import timezone
+from rest_framework import mixins, permissions, serializers, status, viewsets
+from rest_framework.authentication import BaseAuthentication, get_authorization_header
+from rest_framework.decorators import action
+from rest_framework.exceptions import AuthenticationFailed, NotFound
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from accounts.permissions import IsPasswordChangeDone
+
+from .automation_scope import BatchDeleteInput, TaskConflict
+from .models import AutomationTask, ExecutionNode, ExecutionNodeAccess
+from .views import IsSystemAdmin
+
+
+HEARTBEAT_INTERVAL = 30
+ONLINE_WINDOW = timedelta(seconds=HEARTBEAT_INTERVAL * 3)
+TICKET_LIFETIME = timedelta(minutes=10)
+SESSION_IDLE_TIMEOUT = timedelta(hours=1)
+UNFINISHED = (AutomationTask.Status.QUEUED, AutomationTask.Status.RUNNING, AutomationTask.Status.CANCELLING)
+
+
+def hash_credential(credential):
+    return hashlib.sha256(credential).hexdigest()
+
+
+def issue_credential(prefix='node_'):
+    credential = prefix + secrets.token_urlsafe(32)
+    return credential, hash_credential(credential.encode('ascii'))
+
+
+class WindowsLaunchSerializer(serializers.Serializer):
+    path = serializers.CharField(max_length=512)
+    arguments = serializers.ListField(child=serializers.CharField(max_length=512), max_length=32, default=list)
+    wait_seconds = serializers.IntegerField(min_value=0, max_value=300, default=15)
+    close_after = serializers.BooleanField(default=False)
+
+    def validate_path(self, value):
+        if value.startswith('"') and value.endswith('"'):
+            value = value[1:-1]
+        value = value.replace('/', '\\')
+        parts = value[3:].split('\\')
+        if (not re.fullmatch(r'[a-zA-Z]:\\[^<>:"|?*\x00-\x1f]+\.exe', value, re.I)
+                or any(not part or part.endswith((' ', '.')) for part in parts)):
+            raise serializers.ValidationError('请输入测试主机上的完整 EXE 路径，启动参数请单独填写。')
+        return value
+
+    def validate_arguments(self, values):
+        if any('\r' in arg or '\n' in arg for arg in values):
+            raise serializers.ValidationError('启动参数请每行填写一个。')
+        return values
+
+    def validate(self, attrs):
+        # DRF skips nested defaults on PATCH, even for a first-time launch configuration.
+        if self.root.partial:
+            previous = self.root.instance.windows_launch or {}
+            return WindowsLaunchSerializer().run_validation({**previous, **attrs})
+        return attrs
+
+
+class ExecutionNodeSerializer(serializers.ModelSerializer):
+    windows_launch = WindowsLaunchSerializer(required=False, allow_null=True)
+    android_serial = serializers.RegexField(r'^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', allow_null=True, required=False,
+                                            error_messages={'invalid': '请填写有效的 ADB 序列号。'})
+    android_package = serializers.RegexField(r'^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$',
+                                             max_length=255, allow_blank=True, required=False,
+                                             error_messages={'invalid': '请填写应用包名，例如 com.example.app。'})
+    environments = serializers.ListField(child=serializers.ChoiceField(choices=ExecutionNode.Environment.choices),
+                                         allow_empty=False)
+    status = serializers.SerializerMethodField()
+    has_unfinished_tasks = serializers.BooleanField(read_only=True, default=False)
+
+    class Meta:
+        model = ExecutionNode
+        fields = [
+            'id', 'name', 'location', 'platform', 'environments', 'description', 'is_enabled',
+            'windows_project', 'windows_launch',
+            'android_project', 'android_serial', 'android_package',
+            'status', 'has_unfinished_tasks', 'hostname', 'agent_version', 'last_seen_at', 'created_at', 'updated_at',
+        ]
+        read_only_fields = ['id', 'hostname', 'agent_version', 'last_seen_at', 'created_at', 'updated_at']
+
+    def get_status(self, node) -> str:
+        if not node.is_enabled:
+            return 'disabled'
+        if node.last_seen_at is None:
+            return 'pending'
+        return 'online' if timezone.now() - node.last_seen_at <= ONLINE_WINDOW else 'offline'
+
+    def validate_environments(self, environments):
+        return list(dict.fromkeys(environments))
+
+    def validate(self, attrs):
+        node = self.instance
+        platform = attrs.get('platform', node.platform if node else None)
+        if platform == ExecutionNode.Platform.WINDOWS and attrs.get('windows_launch', getattr(node, 'windows_launch', None)):
+            if not attrs.get('windows_project', getattr(node, 'windows_project', None)):
+                raise serializers.ValidationError({'windows_project': '请为自动启动的软件选择所属项目。'})
+        else:
+            attrs.update(windows_project=None, windows_launch=None)
+        if platform == ExecutionNode.Platform.ANDROID:
+            for field, label in [('android_project', '所属项目'), ('android_serial', 'ADB 序列号'),
+                                 ('android_package', '应用包名')]:
+                if not attrs.get(field, getattr(node, field, None)):
+                    raise serializers.ValidationError({field: f'请配置{label}。'})
+            serial = attrs.get('android_serial', node.android_serial if node else None)
+            if ExecutionNode.objects.filter(android_serial=serial).exclude(pk=node.pk if node else None).exists():
+                raise serializers.ValidationError({'android_serial': '该 Android 实例已绑定其他节点。'})
+        else:
+            attrs.update(android_project=None, android_serial=None, android_package='')
+        if node and any(key in attrs and attrs[key] != getattr(node, key)
+                        for key in ('platform', 'android_project', 'android_serial', 'android_package',
+                                    'windows_project', 'windows_launch')):
+            if AutomationTask.objects.filter(node=node, status__in=UNFINISHED).exists():
+                raise serializers.ValidationError('节点还有未结束的任务，请先完成或取消任务。')
+            attrs.update(last_seen_at=None, agent_version='')
+        return attrs
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        if validated_data.get('is_enabled', instance.is_enabled) != instance.is_enabled:
+            validated_data['last_seen_at'] = None
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+        if validated_data:
+            instance.save(update_fields=[*validated_data, 'updated_at'])
+        if not instance.is_enabled:
+            instance.command_access.all().delete()
+        return instance
+
+
+class ExecutionNodeViewSet(mixins.ListModelMixin, mixins.UpdateModelMixin, viewsets.GenericViewSet):
+    queryset = ExecutionNode.objects.annotate(has_unfinished_tasks=Exists(
+        AutomationTask.objects.filter(node_id=OuterRef('pk'), status__in=UNFINISHED)
+    ))
+    serializer_class = ExecutionNodeSerializer
+    permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone, IsSystemAdmin]
+    http_method_names = ['get', 'post', 'patch', 'head', 'options']
+    pagination_class = None
+
+    def create(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        credential, credential_hash = issue_credential()
+        serializer.save(credential_hash=credential_hash)
+        return Response({**serializer.data, 'credential': credential}, status=status.HTTP_201_CREATED,
+                        headers={'Cache-Control': 'no-store'})
+
+    @action(detail=False, methods=['post'], url_path='batch-delete')
+    @transaction.atomic
+    def batch_delete(self, request):
+        serializer = BatchDeleteInput(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        ids = serializer.validated_data['ids']
+        nodes = self.get_queryset().filter(pk__in=ids)
+        locked = list(nodes.select_for_update().order_by('pk').values_list('pk', flat=True))
+        if len(locked) != len(ids):
+            raise NotFound('执行节点已不存在，请刷新列表。')
+        if AutomationTask.objects.filter(node_id__in=ids, status__in=UNFINISHED).exists():
+            raise TaskConflict('所选节点还有未结束的任务，请先完成或取消任务。')
+        nodes.delete()
+        return Response({'deleted': len(ids)})
+
+    @action(detail=True, methods=['post'], url_path='start-ticket')
+    @transaction.atomic
+    def start_ticket(self, request, pk=None):
+        node = self.get_object()
+        if not node.is_enabled:
+            raise serializers.ValidationError('请先启用执行节点。')
+        now = timezone.now()
+        ExecutionNodeAccess.objects.filter(expires_at__lte=now).delete()
+        ticket, digest = issue_credential('join_')
+        node.command_access.create(token_hash=digest, expires_at=now + TICKET_LIFETIME)
+        result = {'ticket': ticket, 'expires_in': int(TICKET_LIFETIME.total_seconds())}
+        # Only local administrators need a path hint for commands run on this host.
+        if (node.windows_launch or node.android_target) and request.META.get('REMOTE_ADDR') in ('127.0.0.1', '::1'):
+            runner = settings.BASE_DIR.parent / 'automation_runner'
+            if (runner / 'run.mjs').is_file() and (runner / 'package.json').is_file():
+                result['runner_dir'] = str(runner)
+        return Response(result, headers={'Cache-Control': 'no-store'})
+
+    @action(detail=True, methods=['post'], url_path='rotate-credential')
+    @transaction.atomic
+    def rotate_credential(self, request, pk=None):
+        node = self.get_object()
+        credential, node.credential_hash = issue_credential()
+        node.last_seen_at = None
+        node.save(update_fields=['credential_hash', 'last_seen_at', 'updated_at'])
+        node.command_access.all().delete()
+        return Response({**self.get_serializer(node).data, 'credential': credential},
+                        headers={'Cache-Control': 'no-store'})
+
+
+class ExecutionNodePrincipal:
+    is_authenticated = True
+
+    def __init__(self, access_id=None):
+        self.access_id = access_id
+
+
+def bearer_token(request):
+    parts = get_authorization_header(request).split()
+    if len(parts) == 2 and parts[0].lower() == b'bearer' and len(parts[1]) == 48:
+        return parts[1]
+    return b''
+
+
+class ExecutionNodeConnectView(APIView):
+    authentication_classes = []
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request):
+        ticket = bearer_token(request)
+        now = timezone.now()
+        session, digest = issue_credential('exec_')
+        # One conditional update consumes the ticket. Concurrent attempts cannot both succeed.
+        if not ticket.startswith(b'join_') or not ExecutionNodeAccess.objects.filter(
+            token_hash=hash_credential(ticket), expires_at__gt=now, node__is_enabled=True,
+        ).update(token_hash=digest, expires_at=now + SESSION_IDLE_TIMEOUT):
+            return Response({'detail': '接入码无效、已使用或已过期，请重新复制启动命令。'},
+                            status=status.HTTP_401_UNAUTHORIZED)
+        return HttpResponse(session, content_type='text/plain', headers={'Cache-Control': 'no-store'})
+
+
+class ExecutionNodeAuthentication(BaseAuthentication):
+    def authenticate(self, request):
+        token = bearer_token(request)
+        if token.startswith(b'exec_'):
+            access = ExecutionNodeAccess.objects.select_related('node').filter(
+                token_hash=hash_credential(token), expires_at__gt=timezone.now(), node__is_enabled=True,
+            ).first()
+            if not access:
+                raise AuthenticationFailed('执行器接入已失效，请重新复制启动命令。')
+            return ExecutionNodePrincipal(access.pk), access.node
+        if not token.startswith(b'node_'):
+            raise AuthenticationFailed('需要执行节点凭证。')
+        node = ExecutionNode.objects.filter(credential_hash=hash_credential(token), is_enabled=True).first()
+        if node is None:
+            raise AuthenticationFailed('执行节点凭证无效或节点已停用。')
+        return ExecutionNodePrincipal(), node
+
+    def authenticate_header(self, request):
+        return 'Bearer'
+
+
+class HeartbeatSerializer(serializers.Serializer):
+    hostname = serializers.CharField(max_length=128, required=False, allow_blank=True)
+    agent_version = serializers.CharField(max_length=50, required=False, allow_blank=True)
+
+
+class ExecutionNodeHeartbeatView(APIView):
+    authentication_classes = [ExecutionNodeAuthentication]
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        node = request.auth
+        if not node.android_target or not node.android_project_id:
+            raise serializers.ValidationError('请先将节点配置为 Android 并绑定项目。')
+        return Response(node.android_target, headers={'Cache-Control': 'no-store'})
+
+    def post(self, request):
+        serializer = HeartbeatSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        node = request.auth
+        android = serializer.validated_data.get('agent_version', '').endswith('/midscene-android')
+        if node.windows_launch != request.data.get('windows_launch') or (node.windows_launch and (
+            not node.windows_project_id or request.data.get('project') != node.windows_project_id
+            or not serializer.validated_data.get('agent_version', '').endswith('/midscene-desktop')
+        )):
+            raise serializers.ValidationError('Windows 软件启动配置已变更，请重新下载配置并启动桌面执行器。')
+        if android != bool(node.android_target) or (android and (
+            not node.android_project_id or request.data.get('target') != node.android_target
+        )):
+            raise serializers.ValidationError('执行器与节点配置不一致，请刷新 Android 配置。')
+        last_seen_at = timezone.now()
+        updated = ExecutionNode.objects.filter(pk=node.pk, is_enabled=True, credential_hash=node.credential_hash).update(
+            last_seen_at=last_seen_at, **serializer.validated_data,
+        )
+        if not updated:
+            raise AuthenticationFailed('执行节点凭证无效或节点已停用。')
+        if request.user.access_id:
+            node.command_access.filter(pk=request.user.access_id).update(expires_at=last_seen_at + SESSION_IDLE_TIMEOUT)
+        return Response({'id': node.pk, 'last_seen_at': last_seen_at, 'interval_seconds': HEARTBEAT_INTERVAL})

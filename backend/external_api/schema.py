@@ -33,9 +33,21 @@ class ExternalProjectSerializer(serializers.Serializer):
     updated_at = serializers.DateTimeField()
 
 
+class ExternalProjectDetailSerializer(ExternalProjectSerializer):
+    description = serializers.CharField()
+    owner = ExternalUserSerializer()
+    department_id = serializers.IntegerField(allow_null=True)
+    department_name = serializers.CharField(allow_null=True)
+    start_at = serializers.DateField(allow_null=True)
+    end_at = serializers.DateField(allow_null=True)
+    tags = serializers.JSONField()
+    created_at = serializers.DateTimeField()
+
+
 class ExternalVersionSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     project_id = serializers.IntegerField()
+    project_name = serializers.CharField()
     name = serializers.CharField()
     category = serializers.CharField()
     description = serializers.CharField()
@@ -50,6 +62,7 @@ class ExternalVersionSerializer(serializers.Serializer):
 class ExternalCaseTypeSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     project_id = serializers.IntegerField()
+    project_name = serializers.CharField()
     code = serializers.CharField()
     name = serializers.CharField()
     description = serializers.CharField()
@@ -103,6 +116,33 @@ class ExternalLogSerializer(serializers.Serializer):
     created_at = serializers.DateTimeField()
 
 
+class ExternalAttachmentSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    testcase_id = serializers.IntegerField()
+    name = serializers.CharField()
+    size = serializers.IntegerField()
+    uploaded_at = serializers.DateTimeField()
+
+
+class ExternalAttachmentChunkSerializer(ExternalAttachmentSerializer):
+    offset = serializers.IntegerField()
+    next_offset = serializers.IntegerField(allow_null=True)
+    content_base64 = serializers.CharField(allow_blank=True)
+
+
+class ExternalAttachmentListResponseSerializer(serializers.Serializer):
+    scope = serializers.JSONField()
+    data = ExternalAttachmentSerializer(many=True)
+    next_cursor = serializers.CharField(allow_null=True)
+    request_id = serializers.CharField()
+
+
+class ExternalAttachmentChunkResponseSerializer(serializers.Serializer):
+    scope = serializers.JSONField()
+    data = ExternalAttachmentChunkSerializer()
+    request_id = serializers.CharField()
+
+
 class ExternalAssigneeRowSerializer(serializers.Serializer):
     assignee = ExternalUserSerializer(allow_null=True)
     total = serializers.IntegerField()
@@ -147,6 +187,18 @@ class ExternalProjectListResponseSerializer(serializers.Serializer):
     request_id = serializers.CharField()
 
 
+class ExternalProjectDetailResponseSerializer(serializers.Serializer):
+    data = ExternalProjectDetailSerializer()
+    request_id = serializers.CharField()
+
+
+class ExternalProjectMemberListResponseSerializer(serializers.Serializer):
+    scope = serializers.JSONField()
+    data = ExternalUserSerializer(many=True)
+    next_cursor = serializers.CharField(allow_null=True)
+    request_id = serializers.CharField()
+
+
 class ExternalVersionListResponseSerializer(serializers.Serializer):
     scope = serializers.JSONField()
     data = ExternalVersionSerializer(many=True)
@@ -154,10 +206,54 @@ class ExternalVersionListResponseSerializer(serializers.Serializer):
     request_id = serializers.CharField()
 
 
+class ExternalVersionDetailResponseSerializer(serializers.Serializer):
+    scope = ExternalScopeSerializer()
+    data = ExternalVersionSerializer()
+    request_id = serializers.CharField()
+
+
 class ExternalCaseTypeListResponseSerializer(serializers.Serializer):
     scope = serializers.JSONField()
     data = ExternalCaseTypeSerializer(many=True)
     next_cursor = serializers.CharField(allow_null=True)
+    request_id = serializers.CharField()
+
+
+class ExternalCaseTypeDetailResponseSerializer(serializers.Serializer):
+    scope = serializers.JSONField()
+    data = ExternalCaseTypeSerializer()
+    request_id = serializers.CharField()
+
+
+class ExternalLibraryTotalsSerializer(serializers.Serializer):
+    total = serializers.IntegerField()
+    case_library = serializers.IntegerField()
+    dev_library = serializers.IntegerField()
+    unversioned = serializers.IntegerField()
+
+
+class ExternalLibraryTotalsResponseSerializer(serializers.Serializer):
+    scope = serializers.JSONField()
+    data = ExternalLibraryTotalsSerializer()
+    request_id = serializers.CharField()
+
+
+class ExternalModuleStatisticsRowSerializer(serializers.Serializer):
+    module = serializers.CharField()
+    total = serializers.IntegerField()
+    assigned = serializers.IntegerField()
+    unassigned = serializers.IntegerField()
+    pending = serializers.IntegerField()
+    na = serializers.IntegerField()
+    assignees = ExternalUserSerializer(many=True)
+
+    def get_fields(self):
+        return {**super().get_fields(), 'pass': serializers.IntegerField(), 'fail': serializers.IntegerField()}
+
+
+class ExternalModuleStatisticsResponseSerializer(serializers.Serializer):
+    scope = ExternalScopeSerializer()
+    data = ExternalModuleStatisticsRowSerializer(many=True)
     request_id = serializers.CharField()
 
 
@@ -214,7 +310,20 @@ PAGE_PARAMETERS = [
     OpenApiParameter('page_size', int, description='每页 1–100 条，默认 20。'),
     OpenApiParameter('cursor', str, description='前一页的 next_cursor；筛选及 page_size 不得改变。'),
 ]
+NAME_PARAMETER = OpenApiParameter('name', str, description='按名称进行包含匹配。')
+PROJECT_PARAMETERS = PAGE_PARAMETERS + [
+    NAME_PARAMETER, OpenApiParameter('status', str, enum=['active', 'archived']),
+]
+VERSION_PARAMETERS = PAGE_PARAMETERS + [
+    NAME_PARAMETER, OpenApiParameter('status', str, enum=['planned', 'active', 'released', 'archived']),
+]
+VERSION_CATALOG_PARAMETERS = VERSION_PARAMETERS + [
+    OpenApiParameter('project_id', int),
+    OpenApiParameter('library', str, enum=['case_library', 'dev_library']),
+]
 CASE_PARAMETERS = PAGE_PARAMETERS + [
+    OpenApiParameter('title', str, description='按用例标题进行包含匹配。'),
+    OpenApiParameter('test_item', str, description='按测试项精确匹配。'),
     OpenApiParameter('status', str, description='pass,fail,pending,na；可用逗号分隔。'),
     OpenApiParameter('assignee_id', int),
     OpenApiParameter('priority', str, enum=['P0', 'P1', 'P2', 'P3']),
@@ -224,12 +333,19 @@ CASE_PARAMETERS = PAGE_PARAMETERS + [
     OpenApiParameter('execution_state', str, enum=['pending', 'completed'], description='仅执行库可用。'),
 ]
 COMMENT_LOG_PARAMETERS = PAGE_PARAMETERS + [OpenApiParameter('testcase_id', int)]
+ATTACHMENT_CHUNK_PARAMETERS = [
+    OpenApiParameter('offset', int, description='字节偏移，默认 0。'),
+    OpenApiParameter('limit', int, description='每次读取 1–32768 字节，默认 16384。'),
+]
 SYNC_PARAMETERS = [
     OpenApiParameter('page_size', int, description='每页 1–100 条，默认 20；同一轮保持不变。'),
     OpenApiParameter('cursor', str, description='next_cursor 或最终 sync_cursor；不传则开始全量。'),
 ]
 STATISTICS_PARAMETERS = [OpenApiParameter('group_by', str, enum=['status', 'priority', 'type', 'module'])]
-ASSIGNEE_PARAMETERS = [OpenApiParameter('module', str), OpenApiParameter('type_code', str)]
+ASSIGNEE_PARAMETERS = [
+    OpenApiParameter('module', str), OpenApiParameter('type_code', str),
+    OpenApiParameter('priority', str, enum=['P0', 'P1', 'P2', 'P3']),
+]
 COMMON_ERRORS = {
     400: OpenApiResponse(ExternalErrorSerializer, description='非法参数或游标范围不匹配'),
     401: OpenApiResponse(ExternalErrorSerializer, description='外部 API Key 缺失、无效或过期'),

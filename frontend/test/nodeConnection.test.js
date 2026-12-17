@@ -1,0 +1,36 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { commandOptions, isHeartbeatCommand, nodeVersion } from '../src/views/automation/nodeConnection.js'
+
+test('runner versions use the same three-part format for current and legacy heartbeats', () => {
+  for (const [agent_version, expected] of [
+    ['automation-runner/1.29.0/midscene-desktop', 'v1.29.0'],
+    ['automation-runner/1.21.2/midscene-android', 'v1.21.2'],
+    ['automation-runner/1.28/simulator', 'v1.28.0'],
+    ['automation-runner/1.9/midscene-desktop', 'v1.9.0'],
+    ['automation-runner/unknown', '未识别'],
+  ]) {
+    assert.equal(nodeVersion({ agent_version }), expected)
+  }
+})
+
+test('a missing report is distinct from a heartbeat without an executor version', () => {
+  const node = { platform: 'windows', agent_version: '' }
+  assert.equal(nodeVersion(node), '未上报')
+  node.last_seen_at = '2026-12-01T00:00:00Z'
+  assert.equal(nodeVersion(node), '仅心跳')
+  assert.equal(nodeVersion({ ...node, windows_launch: {} }), '未上报')
+  assert.equal(nodeVersion({ ...node, platform: 'android' }), '未上报')
+})
+
+test('the target platform and launch configuration select the available host terminals', () => {
+  for (const [node, heartbeat, shells] of [
+    [{ platform: 'windows', windows_launch: {} }, false, ['powershell']],
+    [{ platform: 'windows' }, true, ['powershell']],
+    [{ platform: 'linux' }, true, ['bash']],
+    [{ platform: 'android' }, false, ['powershell', 'bash']],
+  ]) {
+    assert.equal(isHeartbeatCommand(node), heartbeat)
+    assert.deepEqual(commandOptions(node).map(option => option.shell), shells)
+  }
+})

@@ -5,6 +5,9 @@ import Dashboard from '../views/Dashboard.vue'
 import TestCaseList from '../views/testcases/TestCaseList.vue'
 import TestCaseForm from '../views/testcases/TestCaseForm.vue'
 import TestCaseDetail from '../views/testcases/TestCaseDetail.vue'
+import { apiGuideLanguages, apiGuidePath, legacyApiGuideLocations } from '../views/integrations/guideNavigation'
+
+const integrationGuide = () => import('../views/integrations/IntegrationGuide.vue')
 
 const routes = [
   {
@@ -62,7 +65,9 @@ const routes = [
       {
         path: 'testcases/:id/edit',
         name: 'TestCaseEdit',
-        component: TestCaseForm
+        component: TestCaseDetail,
+        props: { initialMode: 'edit' },
+        meta: { roles: ['admin', 'manager', 'tester'] }
       },
       {
         path: 'testcases/:id',
@@ -89,6 +94,12 @@ const routes = [
         meta: { requiresAdmin: true }
       },
       {
+        path: 'test-devices',
+        name: 'TestDeviceList',
+        component: () => import('../views/projects/TestDeviceList.vue'),
+        meta: { requiresAdmin: true }
+      },
+      {
         path: 'departments',
         name: 'DepartmentList',
         component: () => import('../views/orgs/DepartmentList.vue'),
@@ -107,15 +118,22 @@ const routes = [
         meta: { roles: ['admin', 'manager'] }
       },
       {
-        path: 'integrations/api',
+        path: apiGuidePath,
         name: 'ApiIntegration',
-        component: () => import('../views/integrations/IntegrationGuide.vue'),
+        component: integrationGuide,
         props: { channel: 'api' }
       },
+      ...apiGuideLanguages.map(({ id, title, path }) => ({
+        path,
+        name: `ApiIntegration-${id}`,
+        component: integrationGuide,
+        props: { channel: 'api', language: id },
+        meta: { apiGuideLanguage: title }
+      })),
       {
         path: 'integrations/mcp',
         name: 'McpIntegration',
-        component: () => import('../views/integrations/IntegrationGuide.vue'),
+        component: integrationGuide,
         props: { channel: 'mcp' }
       },
       {
@@ -133,6 +151,57 @@ const routes = [
         path: 'settings/notification',
         name: 'NotificationSettings',
         component: () => import('../views/system/NotificationSettings.vue'),
+        meta: { requiresAdmin: true }
+      },
+      {
+        path: 'settings/api-keys',
+        name: 'ExternalKeyList',
+        component: () => import('../views/system/ExternalKeyList.vue'),
+        meta: { requiresAdmin: true }
+      },
+      {
+        path: 'automation/elements',
+        name: 'AutomationElementList',
+        component: () => import('../views/automation/AutomationElementList.vue'),
+        meta: { roles: ['admin', 'manager', 'tester'] }
+      },
+      {
+        path: 'automation/plans',
+        name: 'AutomationPlanList',
+        component: () => import('../views/automation/AutomationPlanList.vue'),
+        meta: { roles: ['admin', 'manager', 'tester'] },
+        children: [
+          {
+            path: 'testcases/:id/edit',
+            name: 'AutomationPlanCaseEdit',
+            component: TestCaseDetail,
+            props: { initialMode: 'edit' },
+            meta: { parentPage: 'AutomationPlanList' }
+          }
+        ]
+      },
+      {
+        path: 'automation/tasks',
+        name: 'AutomationTaskList',
+        component: () => import('../views/automation/AutomationTaskList.vue'),
+        meta: { roles: ['admin', 'manager', 'tester'] }
+      },
+      {
+        path: 'automation/reports',
+        name: 'AutomationReportList',
+        component: () => import('../views/automation/AutomationReportList.vue'),
+        meta: { roles: ['admin', 'manager', 'tester'] }
+      },
+      {
+        path: 'automation/application-skills',
+        name: 'ApplicationSkillList',
+        component: () => import('../views/automation/ApplicationSkillList.vue'),
+        meta: { requiresAdmin: true }
+      },
+      {
+        path: 'automation/execution-nodes',
+        name: 'ExecutionNodeList',
+        component: () => import('../views/automation/ExecutionNodeList.vue'),
         meta: { requiresAdmin: true }
       },
       {
@@ -189,7 +258,9 @@ router.beforeEach((to, from, next) => {
   } else if (!canAccessRoute(to.meta, role)) {
     next({ name: 'Dashboard' })
   } else {
-    next()
+    const legacyLocation = to.path === apiGuidePath && legacyApiGuideLocations.get(to.hash)
+    if (legacyLocation) next({ ...legacyLocation, query: to.query, replace: true })
+    else next()
   }
 })
 

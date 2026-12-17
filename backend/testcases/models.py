@@ -28,6 +28,9 @@ class TestCase(models.Model):
     preconditions = models.TextField(blank=True, default='')
     steps = models.TextField(blank=True, default='')
     test_data = models.TextField(blank=True, default='')
+    test_device = models.ForeignKey(
+        'projects.ProjectTestDevice', on_delete=models.RESTRICT, related_name='testcases', null=True, blank=True
+    )
     expected = models.TextField(blank=True, default='')
     priority = models.CharField(max_length=4, choices=Priority.choices, default=Priority.P2)
     type = models.CharField(max_length=20, default='functional')
@@ -60,9 +63,44 @@ class TestCase(models.Model):
     def __str__(self) -> str:  # pragma: no cover - simple display
         return self.title
 
+    @property
+    def test_devices(self):
+        # Keep the first selection in the original FK for existing records and API clients.
+        return ([self.test_device] if self.test_device_id else []) + [
+            link.device for link in self.extra_device_links.all()
+        ]
+
+    @property
+    def test_device_ids(self):
+        return ([self.test_device_id] if self.test_device_id else []) + [
+            link.device_id for link in self.extra_device_links.all()
+        ]
+
+    @property
+    def test_device_name(self):
+        return '、'.join(device.name for device in self.test_devices)
+
+    def replace_extra_devices(self, device_ids):
+        self.extra_device_links.all().delete()
+        TestCaseExtraDevice.objects.bulk_create([
+            TestCaseExtraDevice(test_case=self, device_id=device_id) for device_id in device_ids
+        ])
+        getattr(self, '_prefetched_objects_cache', {}).pop('extra_device_links', None)
+
     @transaction.atomic
     def save(self, *args, **kwargs):
         return super().save(*args, **kwargs)
+
+
+class TestCaseExtraDevice(models.Model):
+    test_case = models.ForeignKey(TestCase, on_delete=models.CASCADE, related_name='extra_device_links')
+    device = models.ForeignKey('projects.ProjectTestDevice', on_delete=models.RESTRICT)
+
+    class Meta:
+        ordering = ['id']
+        constraints = [
+            models.UniqueConstraint(fields=['test_case', 'device'], name='unique_case_extra_device'),
+        ]
 
 
 def attachment_upload_path(instance, filename):

@@ -33,6 +33,8 @@ env/
 
 # Node/Vue
 node_modules/
+automation_runner/automation-node.json
+automation_runner/midscene_run/
 .worktrees/
 backend/.ai-model-encryption.key
 dist/

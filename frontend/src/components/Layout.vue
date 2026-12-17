@@ -65,13 +65,9 @@
         </div>
       </el-header>
       
-      <RuoYiTagsView :title="breadcrumbs.map(item => item.text).join(' / ')" />
+      <RuoYiTagsView :page="page" :title="breadcrumbs.map(item => item.text).join(' / ')" />
       <el-main class="app-main">
-        <router-view v-slot="{ Component }">
-          <transition name="fade-transform" mode="out-in">
-            <component :is="Component" />
-          </transition>
-        </router-view>
+        <router-view />
       </el-main>
     </div>
     <AiChatWidget />
@@ -89,9 +85,12 @@ import AiChatWidget from './AiChatWidget.vue'
 import RuoYiHamburger from './RuoYiHamburger.vue'
 import RuoYiTagsView from './RuoYiTagsView.vue'
 import Sidebar from './Sidebar/index.vue'
+import { skillLabels } from '@/views/automation/skillLabels'
 
 const route = useRoute()
 const router = useRouter()
+// 子弹窗沿用父页面的导航和标签，逐条编辑用例时不新增标签。
+const page = computed(() => route.meta.parentPage ? router.resolve({ name: route.meta.parentPage }) : route)
 const projects = ref([])
 const username = ref(localStorage.getItem('username') || '用户')
 const mobileViewport = window.matchMedia('(max-width: 991px)')
@@ -206,7 +205,7 @@ const activeMenu = computed(() => {
   }
   if (route.path.startsWith('/settings/ai-models/')) return '/settings/ai-models'
   if (route.path.startsWith('/settings/ai-skills/')) return '/settings/ai-skills'
-  return route.path
+  return page.value.path
 })
 
 const breadcrumbs = computed(() => {
@@ -232,8 +231,10 @@ const breadcrumbs = computed(() => {
           }
         }
     }
+  } else if (route.meta.apiGuideLanguage) {
+    items.push({ text: routeNameMap.ApiIntegration }, { text: route.meta.apiGuideLanguage })
   } else {
-     const name = routeNameMap[route.name]
+     const name = routeNameMap[page.value.name]
      if (name) {
          items.push({ text: name })
      } else if (route.name && route.name !== 'Dashboard') {
@@ -259,10 +260,18 @@ const routeNameMap = {
   'ProjectList': '项目管理',
   'VersionList': '版本管理',
   'CaseTypeList': '用例类型管理',
+  'TestDeviceList': '测试设备管理',
   'DepartmentList': '部门列表',
   'UserList': '人员列表',
   'UserProfile': '个人中心',
   'NotificationSettings': '通知设置',
+  'ExternalKeyList': 'API Key 管理',
+  'ApplicationSkillList': skillLabels.application.title,
+  'AutomationElementList': '元素库',
+  'AutomationPlanList': '执行计划',
+  'AutomationTaskList': '自动执行',
+  'AutomationReportList': '测试报告',
+  'ExecutionNodeList': '执行节点',
   'AiModelList': 'AI 模型管理',
   'AiModelCreate': '添加 AI 模型',
   'AiModelEdit': '编辑 AI 模型',
@@ -433,17 +442,4 @@ const handleCommand = (command) => {
   overflow-y: auto;
 }
 
-/* Transition animation */
-.fade-transform-enter-active,
-.fade-transform-leave-active {
-  transition: all 0.3s;
-}
-.fade-transform-enter-from {
-  opacity: 0;
-  transform: translateX(-30px);
-}
-.fade-transform-leave-to {
-  opacity: 0;
-  transform: translateX(30px);
-}
 </style>
