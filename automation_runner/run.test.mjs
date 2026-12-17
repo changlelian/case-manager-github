@@ -18,6 +18,7 @@ test('desktop runners accept old and new configs but only claim by project and t
     assert.equal(claim.midscene_test, nativeFormat)
     assert.equal(claim.midscene_restart_retry, true)
     assert.equal(claim.sensor_preparation, true)
+    assert.equal(claim.skill_connection, true)
     assert.equal('version' in claim, false)
     assert.equal('device' in claim, false)
     assert.equal('softwareVersion' in config, false)
@@ -38,6 +39,7 @@ test('simulator claims without a version and Android retains its bound target', 
   const android = buildClaim({ engine: 'midscene-android', target })
   assert.deepEqual(android.target, target)
   assert.equal(android.sensor_preparation, false)
+  assert.equal(android.skill_connection, false)
   assert.equal('version' in android, false)
 })
 

@@ -24,6 +24,12 @@
 - `automation_runner/midscene-test.mjs` 调用官方 `collectWorkflowDocument`、`createMidsceneNodes`、`runWorkflowDocument`。只开放 `aiAct`、`aiTap`、`aiInput`、`aiKeyboardPress`、`aiWaitFor`、`aiAssert`。未注册自定义 Node。节点继续负责窗口或应用范围、设备动作限制、准备预算、停止、超时、日志和截图。前置断言失败记为阻塞，正式断言失败记为失败。旧的自研准备、红点复核、元素回放和二次业务断言不参与这条执行路径。
 - 官方接口可参考 [YAML 用例设计](https://www.midscenejs.com/zh/midscene-test/writing) 和 [运行生命周期](https://www.midscenejs.com/zh/midscene-test/execution)。本次以锁定的 1.19.2 实际解析和执行结果为准。
 
+## 执行器 1.33 的连接准备
+
+「应用概览skill → 执行约束」中的「按 Skill 自动准备」将 `prepare_sensor: true` 写入发布版本。`reuse_sensor_ip` 可留空。只有开启平台自动准备、业务用例明确要求已连接、Skill 授权一致时，平台才将 `mode: skill` 和对应条件写入任务，生成准备动作和原文断言。节点预检和领任务都会核对执行器能力。
+
+Midscene 使用应用、模块和平台 Skill 完成操作。Windows 执行器通过截图复核点击位置、列表完整性、设备授权和已选目标。无 IP 时只接受唯一授权设备，多台时停止。指定 IP 时只接受唯一匹配项。旧快照仍使用旧版核验。详见[配置步骤和示例](../automation_runner/README.md#按应用-skill-准备传感器连接)。
+
 ## 执行器 1.27 离线验证
 
 使用任务 87 的用例与 Skill 快照在内存中重编译。使用真实 Midscene Test 引擎、模拟窗口、预设模型响应和模拟连接状态，在最后一个前置节点后主动停止。所有输入来自只读查询，无远端模型请求、设备操作或正式提交。

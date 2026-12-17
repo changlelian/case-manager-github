@@ -69,8 +69,8 @@ class ApplicationSkillSerializer(serializers.ModelSerializer):
         if platform:
             if any(attrs.get(key) for key in ('project', 'library', 'software_version', 'module')):
                 raise serializers.ValidationError({'kind': '平台规则适用于所有项目，请勿指定项目、用例库、版本或模块。'})
-            if attrs.get('rules', {}).get('reuse_sensor_ip'):
-                raise serializers.ValidationError({'rules': '仅应用概览可指定传感器 IP。'})
+            if any(attrs.get('rules', {}).get(key) for key in ('reuse_sensor_ip', 'prepare_sensor')):
+                raise serializers.ValidationError({'rules': '仅应用概览可设置传感器连接。'})
         else:
             self.validate_project_scope(attrs)
         module = attrs.get('module', getattr(self.instance, 'module', ''))
@@ -81,7 +81,12 @@ class ApplicationSkillSerializer(serializers.ModelSerializer):
             attrs['module'] = ''
             rules = attrs.get('rules', getattr(self.instance, 'rules', {}))
             attrs['rules'] = {k: v for k, v in rules.items() if k not in ('verification', 'completion_condition')}
-        if kind != ApplicationSkill.Kind.OVERVIEW and 'rules' in attrs:
+        if kind != ApplicationSkill.Kind.OVERVIEW:
+            attrs.setdefault('rules', dict(getattr(self.instance, 'rules', {})))
+            attrs['rules'].pop('reuse_sensor_ip', None)
+            attrs['rules'].pop('prepare_sensor', None)
+        elif attrs['rules'].get('prepare_sensor') is False:
+            # Explicitly disabling the new grant must not re-enable legacy IP mode on PATCH.
             attrs['rules'].pop('reuse_sensor_ip', None)
         return attrs
 
@@ -139,7 +144,7 @@ class ApplicationSkillViewSet(viewsets.ModelViewSet):
             return Response(list(cases.order_by('module', '-pk').values('id', 'module', 'title', 'execution_method')))
         case = get_object_or_404(cases.select_related('test_device').prefetch_related('extra_device_links__device'), pk=data['case'])
         snapshot, issues = prepare_case(case, published_skills(version.project_id, version))
-        apply_preparation(snapshot, platform_preparation())
+        apply_preparation(snapshot, platform_preparation(), issues=issues)
         return Response({**snapshot, 'issues': issues, 'device': case.test_device_name,
                          'execution_method': case.execution_method})
 

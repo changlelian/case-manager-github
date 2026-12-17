@@ -119,7 +119,7 @@ export async function runNativeCase(agent, targetName, item, record, signal, opt
   function bindAttempt(readPeers) {
     const mode = applySkillContext(agent, targetName, android, item)
     console.info('用例 #' + item.id + ' · Midscene Test · Skill 上下文' + mode)
-    actions = nativeActions(item, readPeers)
+    actions = nativeActions(item, readPeers, { agent, device, waitForControl: options.waitForControl })
     if (!device) return
     device.guardAction = async (type, args) => {
       // Do not act on a model response while the stop/lease check is reconnecting.

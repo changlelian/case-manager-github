@@ -25,7 +25,8 @@ def inspect_bundle(path, target):
                 assert src.read(len(magic)) == magic, binary
         files = archive.namelist()
         for file in ('resources/app/main.cjs', 'runner/desktop/main.cjs', 'runner/desktop/headless.mjs',
-                     'runner/run.mjs', 'runner/platform-retry.mjs', 'runner/node_modules/@midscene/android/package.json'):
+                     'runner/run.mjs', 'runner/platform-retry.mjs', 'runner/skill-connection.mjs',
+                     'runner/node_modules/@midscene/android/package.json'):
             assert file in files, file
         assert any('sharp-' + ('win32' if target == 'windows' else 'linux') + '-x64/' in f
                    and f.endswith('.node') for f in files), 'Missing native sharp'

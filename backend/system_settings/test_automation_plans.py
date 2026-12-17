@@ -716,6 +716,76 @@ class AutomationPlanTests(DjangoTestCase):
         self.assertEqual(case['midscene_yaml'], source)
         self.assertEqual(case['policy']['preparation']['sensor']['ip'], '192.0.2.1')
 
+    def test_skill_connection_without_ip_survives_review_and_requires_capability(self):
+        self.case.preconditions = '测试传感器已连接，激光已关闭。'
+        self.case.save()
+        ApplicationSkill.objects.create(project=self.project, kind='overview', name='应用', revisions=[{
+            'number': 1, 'name': '应用', 'kind': 'overview', 'module': '', 'software_version': 'v1',
+            'body': '只允许测试台上的测试设备', 'rules': {'prepare_sensor': True},
+        }])
+        self.create()
+        self.parse()
+        self.post('approve')
+        source = self.client.get(self.path).data['items'][0]['midscene_yaml']
+        before = yaml.safe_load(source)['beforeEach']
+        self.assertIn('发现多台时停止', before[0]['aiAct'])
+        self.assertEqual(before[1], {'aiAssert': self.case.preconditions})
+        body = self.task(midscene_yaml=True)
+        self.node.agent_version = 'automation-runner/1.32.1/midscene-desktop'
+        self.node.save()
+        preview = self.client.post(self.tasks + 'preview/', body, format='json')
+        self.assertIn('1.33', str(preview.data['issues']))
+        self.node.agent_version = 'automation-runner/1.33.0/midscene-desktop'
+        self.node.save()
+        task = self.client.post(self.tasks, body, format='json')
+        self.assertEqual(task.status_code, 201, task.data)
+        payload = dict(self.scope, engine='midscene-desktop', model_source='platform',
+                       midscene_yaml=True, midscene_test='midscene-test/v1', skill_catalog=True, sensor_preparation=True)
+        claim = '/api/automation/worker/claim/'
+        self.assertEqual(self.worker.post(claim, payload, format='json').status_code, 409)
+        job = self.worker.post(claim, dict(payload, skill_connection=True), format='json')
+        self.assertEqual(job.status_code, 200, job.data)
+        case = job.data['cases'][0]
+        self.assertEqual(case['midscene_yaml'], source)
+        self.assertEqual(case['policy']['preparation']['sensor'], {'mode': 'skill', 'condition': self.case.preconditions})
+
+    def test_skill_connection_respects_target_and_application_scope(self):
+        from .midscene_yaml import build_yaml
+        from .skill_rules import apply_preparation, DEFAULT_PREPARATION
+
+        skill = dict(kind='overview', rules={'prepare_sensor': True, 'reuse_sensor_ip': '192.0.2.2'})
+        for overrides in [{}, {'test_data': '目标 192.0.2.3'}, {'actions': ['点击连接传感器']},
+                          {'skills': [dict(skill, kind='module')]}, {'skills': [skill, dict(kind='overview',
+                            rules={'prepare_sensor': True})]}, {'preconditions': '传感器未连接'}]:
+            case = dict(id=42, title='查看名称', module='设置', preconditions='传感器已连接',
+                        policy={'verification': 'final'}, skills=[skill],
+                        actions=['点击详情'], expected='展示名称') | overrides
+            issues = []
+            apply_preparation(case, DEFAULT_PREPARATION, issues=issues)
+            before = yaml.safe_load(build_yaml(case))['beforeEach']
+            if 'test_data' in overrides or len(case['skills']) > 1:
+                self.assertIn('IP', str(issues))
+            else:
+                self.assertEqual(issues, [])
+            if not overrides:
+                self.assertIn('唯一匹配 IP 192.0.2.2', before[0]['aiAct'])
+                self.assertEqual(before[1], {'aiAssert': '传感器已连接'})
+            else:
+                self.assertEqual(before, [{'aiAssert': case['preconditions']}])
+
+    def test_skill_sensor_connection_honors_only_the_permitted_operation(self):
+        from .skill_rules import apply_preparation, DEFAULT_PREPARATION
+
+        for forbidden, allowed in [('禁止断开已有连接、重连或切换设备', True), ('禁止连接传感器', False),
+                                   ('禁止连接和断开', False), ('禁止断开后重新连接，禁止搜索传感器', False)]:
+            case = dict(title='查看名称', module='设置', preconditions='客户端版本 5.0.1.14，测试传感器已连接',
+                        test_data='报告服务器 192.0.2.5',
+                        policy={'verification': 'final', 'forbidden_actions': [forbidden]},
+                        skills=[dict(kind='overview', rules={'prepare_sensor': True})],
+                        actions=['点击详情'], expected='展示名称')
+            apply_preparation(case, DEFAULT_PREPARATION)
+            self.assertEqual('sensor' in case['policy']['preparation'], allowed, forbidden)
+
     def test_midscene_prepares_each_case_goal_but_not_the_application_gate(self):
         from .midscene_yaml import freeze_yaml
         from .skill_rules import apply_preparation, DEFAULT_PREPARATION

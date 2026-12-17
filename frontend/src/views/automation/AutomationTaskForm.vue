@@ -177,7 +177,7 @@
           <template #default="{ row }">
             <span v-if="row.preparation">{{ row.preparation.planner === 'midscene' ? 'Midscene' : '自动' }} · {{ row.preparation.max_actions }} 次 / {{ row.preparation.timeout_seconds }} 秒</span>
             <span v-else>—</span>
-            <div v-if="row.preparation?.sensor">断开时自动连接 {{ row.preparation.sensor.ip }}</div>
+            <div v-if="row.preparation?.sensor">断开时自动连接 {{ row.preparation.sensor.ip || '唯一授权设备，多台时停止' }}</div>
             <div v-if="row.preparation?.list_mode">{{ row.preparation.list_mode === 'select' ? '查找并按用例选择' : '列表只读查找' }}</div>
             <el-tag v-if="row.preparation?.allow_test_data" type="warning" size="small">允许新建指定测试工件库</el-tag>
           </template>

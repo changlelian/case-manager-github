@@ -147,7 +147,13 @@ def _before_each(case):
                      and not re.search(r'删除|不存在|没有|未选中', line))
         goal = f'根据当前画面和已加载的 Skill 准备前置条件「{line}」。已满足时不操作，达到目标即停止。'
         restrict_device = re.search(r'传感器|激光|连接|断开|重启|关机|硬件', line)
-        if sensor.get('condition') == line:
+        if sensor.get('condition') == line and sensor.get('mode') == 'skill':
+            target = (f"只允许选择唯一匹配 IP {sensor['ip']} 的已授权测试设备。" if sensor.get('ip')
+                      else '仅发现一台且能确认是已授权测试设备时才允许连接。发现多台时停止并提示指定目标 IP。')
+            result.append({'aiAct': goal + '按应用 Skill 检查传感器连接。已连接目标则直接复用，'
+                           '仅在确认断开时搜索。' + target + '核对已选设备后最多连接一次，等待连接状态稳定。'
+                           '目标不明或不符时停止并说明原因，不切换、不重连、不操作激光。'})
+        elif sensor.get('condition') == line:
             result.append({'aiAct': goal + f"只在断开且能唯一确认目标时连接传感器 {sensor['ip']}。"
                            '复用已连接的目标，不重连、不切换、不操作激光。等待连接状态稳定。'})
         elif config and not restrict_device:

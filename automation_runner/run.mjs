@@ -437,6 +437,7 @@ export function buildClaim(config) {
     claim.case_failure_strategy = true
     claim.midscene_restart_retry = true
     claim.sensor_preparation = config.engine === 'midscene-desktop'
+    claim.skill_connection = config.engine === 'midscene-desktop'
   }
   return claim
 }

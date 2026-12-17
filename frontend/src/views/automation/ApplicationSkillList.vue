@@ -233,10 +233,18 @@
               </el-select>
             </el-form-item>
             <div class="rule-note">任一层选择「保留现场」即禁止清理。执行器 1.22 起仅在明确授权且确认安全时取消一次。人工停止和操作权限不明确时保留现场。</div>
-            <el-form-item v-if="editor.kind === 'overview'" label="复用传感器连接（Windows）">
-              <el-input v-model="editor.rules.reuse_sensor_ip" aria-label="传感器目标 IP" clearable
-                placeholder="填写目标传感器 IPv4，留空关闭" maxlength="15" />
-              <div class="rule-note">启用自动准备后，Windows 执行器 1.27 起可按用例前置条件连接此 IP。已连接时复用，目标不符时停止。专门测试连接过程的用例按原步骤执行。留空不授权自动连接。</div>
+            <el-form-item v-if="editor.kind === 'overview'" label="传感器连接（Windows）">
+              <el-select v-model="editor.sensorMode" aria-label="传感器连接方式">
+                <el-option value="check" label="仅检查连接状态" />
+                <el-option value="skill" label="按 Skill 自动准备" />
+                <el-option v-if="editor.sensorMode === 'legacy'" value="legacy" label="指定 IP 并核对 TCP 连接（旧版）" />
+              </el-select>
+              <el-input v-if="editor.sensorMode !== 'check'" v-model="editor.rules.reuse_sensor_ip" aria-label="传感器目标 IP"
+                class="sensor-ip" clearable maxlength="15" :placeholder="editor.sensorMode === 'skill' ? '目标 IPv4（可选）' : '旧版需要填写目标 IPv4'" />
+              <div v-if="editor.sensorMode === 'skill'" class="rule-note">
+                请在 Skill 正文写明授权设备和连接方法。已连接时复用。未填 IP 时只连接唯一的授权设备，发现多台就停止。填写后只连接匹配的设备。需要 Windows 执行器 1.33 或更高版本。
+              </div>
+              <div v-else-if="editor.sensorMode === 'legacy'" class="rule-note">旧版按固定 IP 连接。切换到「按 Skill 自动准备」后，IP 可留空。</div>
             </el-form-item>
             <el-form-item v-for="item in editorFields" :key="item.key" :label="item.title">
               <el-input v-model="editor.rules[item.key]" type="textarea" :aria-label="item.title" :rows="2"
@@ -275,7 +283,7 @@ import { skillLabels } from './skillLabels'
 import SkillPlatformRules from './SkillPlatformRules.vue'
 import SkillPrecheck from './SkillPrecheck.vue'
 import SkillRuleSummary from './SkillRuleSummary.vue'
-import { desktopFields, recoveryLabels, skillDraft, skillTemplate, verificationLabels, verificationMode } from './skillRules'
+import { desktopFields, recoveryLabels, sensorMode, skillDraft, skillTemplate, verificationLabels, verificationMode } from './skillRules'
 
 const renderMarkdown = createAiAssistantMarkdownRenderer()
 const libraries = { case_library: '用例基线', dev_library: '用例执行' }
@@ -350,13 +358,14 @@ const layerTabs = computed(() => [
 ])
 const visibleSkills = computed(() => scopedSkills.value.filter(skill => layer.value === 'all' || skill.kind === layer.value))
 const editorFields = computed(() => desktopFields.filter(field => editor.kind === 'module' || field.key !== 'completion_condition'))
-const desktopRequired = computed(() => editor.rules.check_preconditions || (editor.kind === 'overview' && editor.rules.reuse_sensor_ip)
+const sensorEnabled = computed(() => editor.kind === 'overview' && editor.sensorMode !== 'check')
+const desktopRequired = computed(() => editor.rules.check_preconditions || sensorEnabled.value
   || editor.rules.failure_recovery !== 'inherit'
   || (editor.kind === 'module' && editor.rules.verification !== 'auto')
   || editorFields.value.some(field => editor.rules[field.key]?.trim()))
 const ruleCount = computed(() => [editor.rules.require_data, editor.rules.require_device, editor.rules.check_preconditions,
   editor.rules.failure_recovery !== 'inherit',
-  editor.kind === 'overview' && editor.rules.reuse_sensor_ip,
+  sensorEnabled.value,
   editor.kind === 'module' && editor.rules.verification !== 'auto',
   ...editorFields.value.map(field => editor.rules[field.key]?.trim())].filter(Boolean).length)
 
@@ -489,6 +498,7 @@ function openEditor(skill, importedDraft) {
     kind: skill?.kind ?? newKind.value,
     module: skill?.module ?? '',
     software_version: skill?.software_version ?? softwareVersion.value,
+    sensorMode: sensorMode(skill?.rules),
     rules: {
       require_device: false, require_data: false, check_preconditions: false, verification: 'auto',
       ready_condition: '', forbidden_actions: '', completion_condition: '', failure_recovery: 'inherit', ...skill?.rules,
@@ -690,6 +700,7 @@ onMounted(loadProjects)
 .rule-options { display: grid; grid-template-columns: 1.4fr 1fr; gap: 0 16px; }
 .rule-note { margin-bottom: 12px; padding: 9px 12px; color: var(--el-text-color-regular); background: var(--el-fill-color-light); font-size: 13px; line-height: 1.6; border-radius: 4px; }
 .rule-note strong { margin-right: 8px; color: var(--el-text-color-primary); }
+.sensor-ip { margin: 8px 0; }
 .draft-note { float: left; color: var(--el-text-color-secondary); font-size: 13px; line-height: 32px; }
 @media (max-width: 640px) {
   .rule-options { grid-template-columns: 1fr; }

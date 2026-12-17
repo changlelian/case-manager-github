@@ -242,6 +242,17 @@ class ApplicationSkillTests(TestCase):
         self.admin.post(path + 'publish/')
         self.assertNotIn('sensor_setup', check(test_data='')['policy'])
 
+    def test_skill_sensor_connection_is_an_explicit_application_grant(self):
+        skill = self.create_skill(self.projects[0], kind='overview', rules={'prepare_sensor': True})
+        path = f"{self.path}{skill['id']}/"
+        self.assertTrue(skill['rules']['prepare_sensor'])
+        result = self.admin.patch(path, {'rules': {'reuse_sensor_ip': '192.0.2.7'}}, format='json')
+        self.assertEqual(result.data['rules'], {'prepare_sensor': True, 'reuse_sensor_ip': '192.0.2.7'})
+        disabled = self.admin.patch(path, {'rules': {'prepare_sensor': False}}, format='json')
+        self.assertEqual(disabled.data['rules'], {'prepare_sensor': False})
+        module = self.create_skill(self.projects[0], rules={'prepare_sensor': True})
+        self.assertNotIn('prepare_sensor', module['rules'])
+
     def test_rules_reject_invalid_modes_and_keep_unchanged_constraints_on_patch(self):
         skill = self.create_skill(self.projects[0], rules={'require_data': True, 'ready_condition': '首页'})
         path = f"{self.path}{skill['id']}/"

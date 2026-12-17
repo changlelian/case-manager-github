@@ -67,6 +67,11 @@ def needs_sensor_preparation(cases):
     return any((c.get('policy', {}).get('preparation') or {}).get('sensor') for c in cases)
 
 
+def needs_skill_connection(cases):
+    return any(((c.get('policy', {}).get('preparation') or {}).get('sensor') or {}).get('mode') == 'skill'
+               for c in cases)
+
+
 def has_platform_skill(cases):
     return any(s.get('kind') == 'platform' for case in cases for s in case.get('skills', ()))
 
@@ -78,6 +83,8 @@ def skill_runner_issue(node, cases):
             return f'「{node.name}」平台执行规则 Skill 需要 Midscene 执行器 1.28 或更高版本，请重启执行器并刷新节点。'
     if needs_sensor_preparation(cases):
         version = re.fullmatch(r'automation-runner/(\d+)\.(\d+)(?:\.\d+)?/midscene-desktop', node.agent_version)
+        if needs_skill_connection(cases) and (not version or tuple(map(int, version.groups())) < (1, 33)):
+            return f'「{node.name}」按 Skill 准备传感器连接需要 Windows 执行器 1.33 或更高版本。'
         if not version or tuple(map(int, version.groups())) < (1, 27):
             return f'「{node.name}」自动连接指定传感器需要 Windows 执行器 1.27 或更高版本，请重启执行器并刷新节点。'
     if any(c.get('policy', {}).get('failure_recovery') for c in cases):
@@ -239,7 +246,7 @@ class TaskInput(AutomationScopeInput):
         ) else None
         for case, snapshot, reasons in prepared:
             if preparation:
-                apply_preparation(snapshot, preparation)
+                apply_preparation(snapshot, preparation, issues=reasons)
                 if snapshot['policy'].get('preparation') and len(snapshot['actions']) > 12:
                     if 'Midscene 每条用例最多支持 12 个步骤' not in reasons:
                         reasons.append('Midscene 每条用例最多支持 12 个步骤')
@@ -613,6 +620,8 @@ class WorkerClaimView(WorkerView):
         if (request.data.get('engine') in ('midscene-desktop', 'midscene-android')
                 and has_platform_skill(task.cases) and request.data.get('platform_skill') is not True):
             raise TaskConflict('任务包含平台执行规则 Skill，请重启 1.28 或更高版本的 Midscene 执行器。')
+        if needs_skill_connection(task.cases) and request.data.get('skill_connection') is not True:
+            raise TaskConflict('任务需要按 Skill 准备传感器连接，请升级到 Windows 执行器 1.33 或更高版本。')
         if needs_sensor_preparation(task.cases) and not (
             native and request.data.get('sensor_preparation') is True and request.data.get('engine') == 'midscene-desktop'
         ):

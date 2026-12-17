@@ -57,15 +57,22 @@ export function applySkillContext(agent, targetName, android, testCase) {
     s.kind === 'overview' && s.rules?.reuse_sensor_ip)?.rules.reuse_sensor_ip)
   const prep = native && testCase.policy?.preparation
   const goal = prep?.sensor?.condition
+  const skillConnection = prep?.sensor?.mode === 'skill'
   const forbidden = testCase.policy?.forbidden_actions?.join('\n')
   const data = native && testCase.test_data
   if (sameModule && last.platform === platform && last.overview === overview && last.moduleSkill === moduleSkill
-    && last.sensor === sensor && last.goal === goal && last.forbidden === forbidden && last.data === data) return '复用'
+    && last.sensor === sensor && last.goal === goal && last.skillConnection === skillConnection
+    && last.forbidden === forbidden && last.data === data) return '复用'
 
   const context = [
     executionBoundary(targetName, android, native),
     native && '当前模块：' + testCase.module,
-    native && (goal
+    native && (skillConnection
+      ? '仅在准备「' + goal + '」时按应用 Skill 核对传感器。已连接目标直接复用，断开时才搜索。' +
+        (prep.sensor.ip ? '只允许唯一匹配 ' + prep.sensor.ip + ' 的授权测试设备。' :
+          '只允许搜索结果中唯一且已获授权的测试设备。发现多台时停止并提示指定 IP，禁止默认选第一台。') +
+        '等列表加载完整，核对已选设备后最多连接一次。目标不符、授权不明或连接失败时停止并说明原因。不得切换设备、断开、重连或操作激光。'
+      : goal
       ? '仅在准备「' + goal + '」时允许连接传感器 ' + sensor +
         '。已连接时直接复用。断开时在应用内查找并选择唯一匹配的目标，定位描述中写明实际可见的 IP，核实已选设备后只连接一次。禁止切换、断开、重连和操作激光。'
       : '前置准备不得连接或操作设备。' + (sensor ? '正式步骤明确要求连接时仅允许操作目标 ' + sensor + '。' : '')),
@@ -78,7 +85,8 @@ export function applySkillContext(agent, targetName, android, testCase) {
     forbidden && `禁止操作\n${forbidden}`,
   ].filter(Boolean).join('\n\n')
   agent.setAIContext('default', context)
-  active.set(agent, { targetName, android, native, platform, overview, module: testCase.module, moduleSkill, sensor, goal, forbidden, data, context })
+  active.set(agent, { targetName, android, native, platform, overview, module: testCase.module, moduleSkill,
+    sensor, goal, skillConnection, forbidden, data, context })
   return !last ? '首次加载' : sameTarget && !sameModule ? '切换模块' : '更新'
 }
 

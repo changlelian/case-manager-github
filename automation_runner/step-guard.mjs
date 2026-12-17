@@ -48,7 +48,7 @@ const clean = text => String(text ?? '').replace(/\s+/g, '').toLowerCase()
 // must never dispatch another action or promote a blocked step to a pass.
 export class GuardStop extends Error {}
 
-async function markedFrame(env, center) {
+export async function markedFrame(env, center) {
   const data = await env.device.screenshotBase64()
   const source = sharp(Buffer.from(data.split(',').at(-1), 'base64'))
   const { width, height } = await source.metadata()

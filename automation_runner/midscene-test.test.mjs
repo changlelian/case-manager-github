@@ -169,6 +169,113 @@ function sensorFixture() {
   return sign(item)
 }
 
+function skillFixture(ip = '') {
+  const item = sensorFixture()
+  item.skills[0].rules = { prepare_sensor: true, reuse_sensor_ip: ip }
+  const { condition } = item.policy.preparation.sensor
+  item.policy.preparation.sensor = { mode: 'skill', condition, ...(ip && { ip }) }
+  item.midscene_yaml = item.midscene_yaml.replace('根据 Skill 准备目标 192.0.2.1', '按应用 Skill 检查传感器连接。' + ip)
+  return sign(item)
+}
+
+test('Skill preparation reuses the current connection without an IP or TCP query and still asserts the original condition', async () => {
+  const item = skillFixture()
+  const seen = []
+  const f = simulate(item, { async aiAssert(text) { seen.push(text); return { pass: true } } })
+  assert.equal((await f.run()).passed, true)
+  assert.equal(seen[0], item.preconditions)
+  assert.match(f.contexts[0], /发现多台时停止/)
+  assert.doesNotMatch(f.contexts[0], /undefined|前置准备不得连接|5055/)
+  const wrong = skillFixture()
+  wrong.skills[0].rules = {}
+  await assert.rejects(f.run(wrong), /应用概览授权/)
+  await assert.rejects(simulate(item, {}, { checkAndroidApp() {} }).run(), /Windows/)
+  const other = skillFixture('192.0.2.2')
+  other.skills[0].rules.reuse_sensor_ip = '192.0.2.1'
+  await assert.rejects(f.run(other), /应用概览授权/)
+})
+
+test('visual checks allow only a unique authorized device or exact IP, never a fallback or repeated submission', async () => {
+  const image = (await sharp({ create: { width: 120, height: 100, channels: 3, background: 'white' } })
+    .jpeg().toBuffer()).toString('base64')
+  const id = '192.0.2.2'
+  const single = [{ id: '测试机', authorized: true }]
+  const many = [{ id: '192.0.2.1', authorized: true }, { id, authorized: true }]
+  const select = { status: 'disconnected', enabled: true, action: 'select', complete: true, devices: single, target: '测试机' }
+  const connect = { ...select, action: 'connect' }
+  const exact = { ...connect, devices: many, target: id }
+  for (const [ip, observations, allowed, reason] of [
+    ['', [select, connect], 2],
+    [id, [{ ...exact, action: 'select' }, exact], 2],
+    ['', [{ ...select, devices: many }], 0, /多台/],
+    ['', [{ ...select, devices: [] }], 0, /未发现/],
+    ['', [{ ...select, complete: false }], 0, /加载完整/],
+    ['', [{ ...select, status: 'connected' }], 0, /已有/],
+    ['', [{ ...select, devices: [{ id: '测试机', authorized: false }] }], 0, /授权目标/],
+    ['', [select, { ...connect, target: '另一台', devices: [{ id: '另一台', authorized: true }] }], 1, /授权目标/],
+    ['', [select, connect, connect], 2, /重复连接/],
+    [id, [{ ...exact, target: '192.0.2.1' }], 0, /授权目标/],
+    [id, [{ ...exact, devices: [many[1], many[1]] }], 0, /授权目标/],
+    [id, [connect], 0, /授权目标/],
+  ]) {
+    let n = 0
+    const f = simulate(skillFixture(ip), {
+      createInsight: () => ({ aiQuery: async () => observations[n] }),
+      async aiAct() {
+        for (const seen of observations) {
+          await f.device.guardAction('Tap', { locate: { prompt: seen.action, center: [40, 50] } })
+          n++
+        }
+      },
+    })
+    f.device.screenshotBase64 = async () => 'data:image/jpeg;base64,' + image
+    const r = await f.run()
+    assert.equal(n, allowed, r.actual)
+    if (!reason) assert.ok(r.passed, r.actual)
+    else {
+      assert.equal(r.outcome, 'uncertain')
+      assert.match(r.actual, reason)
+      assert.equal(f.events.length, 1)
+    }
+  }
+  const reuse = simulate(skillFixture(id), { createInsight: () => ({ aiQuery: async () => ({ connectedIp: '192.0.2.1' }) }) })
+  reuse.device.screenshotBase64 = async () => 'data:image/jpeg;base64,' + image
+  assert.match((await reuse.run()).actual, /目标 IP/)
+})
+
+test('real ComputerAgent and Midscene Test connect via Skill without a TCP probe and block business steps on a failed assertion', async () => {
+  const image = (await sharp({ create: { width: 400, height: 300, channels: 3, background: 'white' } })
+    .jpeg().toBuffer()).toString('base64')
+  const commands = []
+  const device = new WindowDevice({}, {
+    async request(data) { commands.push(data.op); return { width: 400, height: 300, image } },
+    close() {},
+  })
+  const tap = prompt => '<planning>tap</planning><log>tap</log><action-type>Tap</action-type>' +
+    '<action-param-json>' + JSON.stringify({ locate: { prompt, point: [250, 250] } }) + '</action-param-json>'
+  const check = (action, status) => '<data-json>' + JSON.stringify({
+    action, status, enabled: true, complete: true, devices: [{ id: '测试台', authorized: true }], target: '测试台',
+  }) + '</data-json>'
+  const replies = [tap('搜索传感器'), check('search', 'disconnected'), tap('测试台'), check('select', 'hidden'),
+    tap('连接传感器'), check('connect', 'hidden'), '<planning>done</planning><complete success="true">ok</complete>',
+    '<observation>未连接</observation><data-json>{"result":false}</data-json>']
+  const queries = []
+  const options = platformModelOptions({ name: 'offline', family: 'qwen4' }, async body => {
+    queries.push(JSON.stringify(body.messages))
+    assert.ok(replies.length)
+    return { choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: replies.shift() } }] }
+  })
+  const agent = new ComputerAgent(device, { generateReport: false, ...options })
+  try {
+    const result = await executeDesktopCase(agent, '离线窗口', skillFixture(), () => {},
+      new AbortController().signal, { device })
+    assert.equal(result.outcome, 'blocked', result.actual)
+    assert.equal(commands.filter(c => c === 'tap').length, 3)
+    assert.ok(queries.every(q => q.includes('概览注入验证') && q.includes('编辑模块注入验证')))
+    assert.equal(replies.length, 0)
+  } finally { await agent.destroy() }
+})
+
 test('Midscene may prepare the approved target, then must verify it before formal steps', async () => {
   const item = sensorFixture()
   const { ip, condition } = item.policy.preparation.sensor

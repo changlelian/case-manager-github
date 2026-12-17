@@ -111,7 +111,7 @@ def inspect_item(plan, item, case, skills, detail, preparation=None):
         if state == 'ready':
             allowed_mode = snapshot['policy']['verification']
             snapshot, issues = prepared_snapshot(case, item, skills)
-        apply_preparation(snapshot, preparation, for_plan=True)
+        apply_preparation(snapshot, preparation, for_plan=True, issues=issues)
         if state == 'ready':
             if not issues:
                 row['midscene_yaml'] = build_yaml(snapshot)
