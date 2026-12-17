@@ -7,7 +7,17 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { nodeCommand } from '../src/views/automation/nodeCommand.js'
+import { buildRunnerConfig, nodeCommand } from '../src/views/automation/nodeCommand.js'
+
+test('downloaded runner settings keep the project and app without pinning a case version', () => {
+  const base = { platformUrl: 'http://localhost:5173', project: 47 }
+  const desktop = { ...base, engine: 'midscene-desktop', readyCondition: '页面已就绪' }
+  const windowsLaunch = { path: 'D:\\Demo.exe', arguments: [] }
+  const obsolete = { version: 85, softwareVersion: 'v1' }
+  assert.deepEqual(buildRunnerConfig({ ...desktop, windowsLaunch, ...obsolete }), { ...desktop, windowsLaunch })
+  assert.deepEqual(buildRunnerConfig({ ...desktop, targetName: ' Demo ' }), { ...desktop, targetName: 'Demo' })
+  assert.deepEqual(buildRunnerConfig({ ...base, ...obsolete, engine: 'simulator' }), { ...base, engine: 'simulator' })
+})
 
 const ticket = 'join_' + 'v'.repeat(43)
 const origin = 'https://qa.example.org:8080'

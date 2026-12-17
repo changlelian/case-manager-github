@@ -1,3 +1,13 @@
+export function buildRunnerConfig({ platformUrl, project, engine, windowsLaunch, targetName = '', readyCondition = '' }) {
+  const config = { platformUrl, project, engine }
+  if (engine === 'midscene-desktop') {
+    if (windowsLaunch) config.windowsLaunch = windowsLaunch
+    else config.targetName = targetName.trim()
+    if (readyCondition.trim()) config.readyCondition = readyCondition.trim()
+  }
+  return config
+}
+
 function windowsRunnerSetup(localDir, node) {
   const desktop = node.platform !== 'android'
   // Only pass the EXE path as data. Do not interpolate shell syntax or launch arguments.

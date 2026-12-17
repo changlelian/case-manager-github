@@ -787,6 +787,75 @@ class AutomationTaskTests(DjangoTestCase):
         self.worker.post(f"{self.worker_path}tasks/{legacy['id']}/", dict(lease=legacy['lease'], operation='finish'), format='json')
         self.assertIn('AI模型管理', self.claim_vision()['vision_model']['error'])
 
+    def test_desktop_claims_versions_in_queue_order_even_with_old_config(self):
+        launch = {'path': r'D:\Tracking\client.exe', 'arguments': [], 'wait_seconds': 10, 'close_after': False}
+        self.node.windows_launch = launch
+        self.node.windows_project = self.project
+        self.node.agent_version = 'automation-runner/1.30.0/midscene-desktop'
+        self.node.save()
+        self.target = dict(project=self.project.pk, windows_launch=launch, engine='midscene-desktop')
+        second = Version.objects.create(project=self.project, name='v2', category=Version.Category.DEV_LIBRARY)
+        queued = []
+        for version in (self.version, second):
+            queued.append(AutomationTask.objects.create(
+                project=self.project, version=version, version_name=version.name, node=self.node,
+                node_name=self.node.name, windows_launch=launch, name=version.name, case_count=1,
+                cases=[{'id': self.case.pk, 'title': version.name, 'skills': []}],
+            ))
+        # Omitting the version must not bypass the node's project or launch configuration.
+        self.target['windows_launch'] = dict(launch, path=r'D:\Other\client.exe')
+        self.assertEqual(self.claim(self.worker).status_code, 400)
+        self.target['windows_launch'] = launch
+        self.target['project'] = self.project.pk + 1
+        self.assertEqual(self.claim(self.worker).status_code, 400)
+        self.target['project'] = self.project.pk
+
+        # A legacy desktop runner sends v2 even though the oldest task belongs to v1.
+        self.target['version'] = second.pk
+        first = self.claim(self.worker)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.data['id'], queued[0].pk)
+        self.assertEqual(first.data['project'], self.project.pk)
+        self.assertEqual(first.data['version'], self.version.pk)
+        self.assertEqual(first.data['version_name'], 'v1')
+        self.assertEqual(first.data['cases'], queued[0].cases)
+        del self.target['version']
+        self.assertEqual(self.claim(self.worker).status_code, 204)
+        self.assertEqual(self.send_update(first.data, 'finish', message='测试结束').status_code, 200)
+        following = self.claim(self.worker)
+        self.assertEqual(following.status_code, 200)
+        self.assertEqual(following.data['id'], queued[1].pk)
+        self.assertEqual(following.data['version'], second.pk)
+        self.assertEqual(following.data['version_name'], 'v2')
+        self.assertEqual(following.data['windows_launch'], launch)
+        self.assertEqual(following.data['cases'], queued[1].cases)
+
+    def test_project_claim_excludes_other_nodes_projects_and_baselines(self):
+        other = Project.objects.create(name='other', owner=self.admin)
+        foreign = Version.objects.create(project=other, name='v1', category=Version.Category.DEV_LIBRARY)
+        baseline = Version.objects.create(project=self.project, name='base', category=Version.Category.TEST_LIBRARY)
+        for project, version, node in [
+            (other, foreign, self.node), (self.project, foreign, self.node),
+            (self.project, baseline, self.node), (self.project, self.version, self.other_node),
+        ]:
+            AutomationTask.objects.create(project=project, version=version, node=node, cases=[], case_count=0)
+        self.target = {'engine': 'midscene-desktop', 'project': self.project.pk}
+        self.assertEqual(self.claim(self.worker).status_code, 204)
+        self.assertEqual(AutomationTask.objects.filter(status='queued').count(), 4)
+        self.target.pop('project')
+        self.assertEqual(self.claim(self.worker).status_code, 400)
+
+    def test_new_simulator_accepts_task_version_while_legacy_simulator_stays_pinned(self):
+        task_id = self.create()
+        self.target.update(engine='simulator', version=self.version.pk + 1)
+        self.assertEqual(self.claim(self.worker).status_code, 204)
+        self.target.pop('version')
+        claimed = self.claim(self.worker)
+        self.assertEqual(claimed.status_code, 200)
+        self.assertEqual(claimed.data['id'], task_id)
+        self.assertEqual(claimed.data['version'], self.version.pk)
+        self.assertEqual(claimed.data['version_name'], self.version.name)
+
     def test_legacy_runner_device_does_not_filter_claims_or_cross_node_project_and_version(self):
         legacy_device = self.project.test_devices.create(name='旧设备')
         selected = self.project.test_devices.create(name='记录设备')

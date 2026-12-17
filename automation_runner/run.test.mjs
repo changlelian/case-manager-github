@@ -3,9 +3,42 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import sharp from 'sharp'
-import { platformApi, runTask } from './run.mjs'
+import { buildClaim, parseRunnerConfig, platformApi, runTask } from './run.mjs'
 import { executeDesktopCase } from './executors.mjs'
 import { nativeFormat } from './midscene-test.mjs'
+
+test('desktop runners accept old and new configs but only claim by project and target', () => {
+  const base = { platformUrl: 'http://localhost:5173', project: 47, engine: 'midscene-desktop', targetName: 'Demo' }
+  for (const raw of [base, { ...base, version: 85, softwareVersion: 'old', device: 3 }]) {
+    const config = parseRunnerConfig(raw)
+    const claim = buildClaim(config)
+    assert.equal(claim.project, 47)
+    assert.equal(claim.engine, 'midscene-desktop')
+    assert.equal(claim.midscene_test, nativeFormat)
+    assert.equal(claim.midscene_restart_retry, true)
+    assert.equal(claim.sensor_preparation, true)
+    assert.equal('version' in claim, false)
+    assert.equal('device' in claim, false)
+    assert.equal('softwareVersion' in config, false)
+  }
+  assert.throws(() => parseRunnerConfig({ ...base, project: undefined }), /项目/)
+  assert.throws(() => parseRunnerConfig({ ...base, targetName: '' }), /窗口/)
+  const windowsLaunch = { path: 'D:\\Tracking\\client.exe' }
+  assert.deepEqual(buildClaim({ ...base, windowsLaunch }).windows_launch, windowsLaunch)
+})
+
+test('simulator claims without a version and Android retains its bound target', () => {
+  for (const legacy of [{}, { version: 85, softwareVersion: 'v1' }]) {
+    const simulator = parseRunnerConfig({ platformUrl: 'http://localhost:5173', engine: 'simulator', project: 47, ...legacy })
+    assert.deepEqual(JSON.parse(JSON.stringify(buildClaim(simulator))), { engine: 'simulator', project: 47 })
+    assert.equal('softwareVersion' in simulator, false)
+  }
+  const target = { project: 47, serial: 'test-1', package: 'com.example.test' }
+  const android = buildClaim({ engine: 'midscene-android', target })
+  assert.deepEqual(android.target, target)
+  assert.equal(android.sensor_preparation, false)
+  assert.equal('version' in android, false)
+})
 
 test('runner uses the platform that issued the session even with an old local config', () => {
   const local = 'http://localhost:5173'

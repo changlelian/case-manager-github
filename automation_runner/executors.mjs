@@ -38,12 +38,12 @@ export async function createSimulator(config) {
   const page = await context.newPage()
   page.setDefaultTimeout(5000)
   const url = new URL('./port-simulator.html', import.meta.url)
-  url.searchParams.set('version', config.softwareVersion)
   const screenshot = () => page.screenshot({ type: 'jpeg', quality: 75 })
   return {
     screenshot,
     close: () => browser.close(),
     async verify(task) {
+      url.searchParams.set('version', task.version_name)
       await page.goto(url.href)
       if (await page.locator('#version').textContent() !== task.version_name) throw new Error('模拟器版本与任务版本不一致。')
     },

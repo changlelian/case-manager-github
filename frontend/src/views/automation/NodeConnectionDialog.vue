@@ -74,7 +74,7 @@
           <ol v-else>
             <li>安装 Node.js 22.12 或更高版本，在 <code>automation_runner</code> 目录运行 <code>npm ci</code>。</li>
             <li v-if="android">运行 <code>adb devices</code>，确认 <code>{{ node.android_serial }}</code> 状态为 <code>device</code>，并已安装 <code>{{ node.android_package }}</code>。</li>
-            <li v-else>在「自动执行 → 新建任务」选择项目、执行库版本和节点，下载 <code>automation-node.json</code> 到上述目录。配置变更后请重新下载并重启执行器。</li>
+            <li v-else>在「自动执行 → 新建任务」选择项目和节点，下载 <code>automation-node.json</code> 到上述目录。切换用例版本无需重新下载。</li>
             <li>复制命令，粘贴到测试主机的对应终端运行。若找不到执行器，请进入上述目录或设置 <code>AUTOMATION_RUNNER_DIR</code>。</li>
           </ol>
           <p v-if="!heartbeat">模型由「系统设置 → AI 模型管理」统一配置，切换后下次领取任务时生效。</p>

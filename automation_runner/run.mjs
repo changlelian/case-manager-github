@@ -40,11 +40,14 @@ async function loadConfig() {
   }
   if (!configPath || !token) throw new Error('请指定节点配置文件，并设置 AUTOMATION_NODE_TOKEN。')
   const config = JSON.parse((await readFile(configPath, 'utf8')).replace(/^\uFEFF/, ''))
-  if (!requiredId(config.project) || !requiredId(config.version)) {
-    throw new Error('配置中需指定项目 ID 和执行库版本 ID。')
-  }
+  return parseRunnerConfig(config, commandUrl)
+}
+
+export function parseRunnerConfig(raw, commandUrl) {
+  // v1.30 and earlier saved the case version locally. Each claim now supplies its own.
+  const { version, softwareVersion, ...config } = raw
+  if (!requiredId(config.project)) throw new Error('配置中需指定项目 ID。')
   if (!['simulator', 'midscene-desktop'].includes(config.engine)) throw new Error('请选择 simulator 或 midscene-desktop 执行模式。')
-  if (config.engine === 'simulator' && !config.softwareVersion) throw new Error('端口模拟器需要配置模拟版本。')
   if (config.engine === 'midscene-desktop' && !config.windowsLaunch && !config.targetName?.trim()) {
     throw new Error('手动启动模式需配置目标窗口名称。')
   }
@@ -216,7 +219,7 @@ export async function runTask(config, task, services = {}) {
         await (services.createDesktop ?? createDesktop)(config, modelOptions)
       await executor.verify(task)
       if (!restarting) {
-        const target = config.engine === 'simulator' ? `模拟器 · ${config.softwareVersion}` : config.windowsLaunch?.path || config.targetName
+        const target = config.engine === 'simulator' ? `模拟器 · ${task.version_name}` : config.windowsLaunch?.path || config.targetName
         await event({ step: '检查软件与环境', actual: `已连接 ${target}，界面已就绪`, screenshot: await screenshot() })
       }
     }
@@ -386,6 +389,25 @@ export async function runTask(config, task, services = {}) {
   }
 }
 
+export function buildClaim(config) {
+  const android = config.engine === 'midscene-android'
+  const claim = android ? { engine: config.engine, target: config.target }
+    : { project: config.project, engine: config.engine, windows_launch: config.windowsLaunch }
+  if (config.engine !== 'simulator') {
+    claim.model_source = 'platform'
+    claim.skill_catalog = true
+    claim.platform_skill = true
+    claim.module_exploration = true
+    claim.exploration_rounds = true
+    claim.midscene_yaml = true
+    claim.midscene_test = nativeFormat
+    claim.case_failure_strategy = true
+    claim.midscene_restart_retry = true
+    claim.sensor_preparation = config.engine === 'midscene-desktop'
+  }
+  return claim
+}
+
 async function main() {
   process.on('SIGINT', () => exit.abort())
   process.on('SIGTERM', () => exit.abort())
@@ -421,21 +443,7 @@ async function main() {
         await sleep(3000, undefined, { signal: exit.signal }).catch(() => {})
         continue
       }
-      const claim = android ? { engine: config.engine, target: config.target }
-        : { project: config.project, version: config.version, engine: config.engine,
-            windows_launch: config.windowsLaunch }
-      if (config.engine !== 'simulator') {
-        claim.model_source = 'platform'
-        claim.skill_catalog = true
-        claim.platform_skill = true
-        claim.module_exploration = true
-        claim.exploration_rounds = true
-        claim.midscene_yaml = true
-        claim.midscene_test = nativeFormat
-        claim.case_failure_strategy = true
-        claim.midscene_restart_retry = true
-        claim.sensor_preparation = config.engine === 'midscene-desktop'
-      }
+      const claim = buildClaim(config)
       const task = await request(config, 'worker/claim/', claim).catch(error => {
         if ([401, 403].includes(error.status)) throw error
         console.error('领单失败：', error.message)

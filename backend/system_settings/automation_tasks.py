@@ -529,7 +529,7 @@ class AutomationTaskViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
 
 class WorkerClaimInput(serializers.Serializer):
     project = serializers.IntegerField(min_value=1)
-    version = serializers.IntegerField(min_value=1)
+    version = serializers.IntegerField(min_value=1, required=False)
     engine = serializers.ChoiceField(choices=['midscene-desktop', 'simulator'], required=False)
 
 
@@ -579,9 +579,11 @@ class WorkerClaimView(WorkerView):
                 or not is_online(node)
             )):
                 raise ValidationError({'node': 'Windows 启动配置不匹配或已离线，请检查桌面执行器。'})
-            # Older runners still send device. It is a report label, never a routing key.
-            scope = {'project_id': target['project'], 'version__project_id': target['project'],
-                     'version_id': target['version']}
+            scope = {'project_id': target['project'], 'version__project_id': target['project']}
+            # Old desktop configs can carry a stale case version. Only legacy simulators
+            # (including untyped runners) need their locally configured demo version.
+            if target.get('engine') != 'midscene-desktop' and 'version' in target:
+                scope['version_id'] = target['version']
         tasks = AutomationTask.objects.filter(node=node)
         expire_leases(tasks)
         if tasks.filter(status__in=ACTIVE).exists():
@@ -650,7 +652,8 @@ class WorkerClaimView(WorkerView):
             return Response(status=status.HTTP_204_NO_CONTENT)
         payload = (worker_case_payload(task.cases) if request.data.get('skill_catalog') is True
                    else {'cases': task.cases})
-        return Response({'id': task.pk, 'lease': lease, 'version_name': task.version_name,
+        return Response({'id': task.pk, 'lease': lease, 'project': task.project_id,
+                         'version': task.version_id, 'version_name': task.version_name,
                          'failure_strategy': task.failure_strategy,
                          'vision_model': public_model(vision_model),
                          'android_target': task.android_target, 'windows_launch': task.windows_launch,

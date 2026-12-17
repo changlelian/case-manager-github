@@ -61,10 +61,10 @@
           </h3>
           <div class="node-actions">
             <el-button link type="primary" :icon="Refresh" :loading="refreshingNodes" @click="$emit('refresh-nodes')">刷新节点</el-button>
-            <el-button v-if="!parallel && !isAndroid" link type="primary" :icon="Download" :disabled="!form.version"
+            <el-button v-if="!parallel && !isAndroid" link type="primary" :icon="Download" :disabled="!form.project"
               @click="openConfig(selectedNode)">下载执行器配置</el-button>
-            <el-dropdown v-else-if="!isAndroid" trigger="click" :disabled="!form.version || saving" @command="openConfig">
-              <el-button link type="primary" :icon="Download" :disabled="!form.version">
+            <el-dropdown v-else-if="!isAndroid" trigger="click" :disabled="!form.project || saving" @command="openConfig">
+              <el-button link type="primary" :icon="Download" :disabled="!form.project">
                 下载执行器配置<el-icon class="el-icon--right"><ArrowDown /></el-icon>
               </el-button>
               <template #dropdown>
@@ -215,6 +215,7 @@
           <span class="node-hint">视觉模型由「系统设置 → AI模型管理」统一配置。保存文件后，复制执行节点的桌面执行器命令启动。</span>
         </template>
         <span v-else class="node-hint">仅运行内置端口示例，不执行桌面检查。</span>
+        <div class="node-hint">平台随任务下发用例版本。同一项目切换用例版本时，无需重新下载配置。</div>
       </el-form>
       <template #footer>
         <el-button @click="configOpen = false">取消</el-button>
@@ -245,6 +246,7 @@ import { ElMessage } from 'element-plus'
 import { canAccessRoute, executionNodeAccess } from '@/router/permissions'
 import { verificationLabels } from './skillRules'
 import { failureStrategies } from './planUi'
+import { buildRunnerConfig } from './nodeCommand'
 import MidsceneYaml from './MidsceneYaml.vue'
 import { defaultGoal, explorationError, explorationRows, explorationSpecs } from './moduleExploration'
 import { createAutomationTask, getAutomationModules, previewAutomationTask } from '@/api/automationTasks'
@@ -518,17 +520,13 @@ function openConfig(node) {
 }
 
 function downloadConfig() {
-  const version = versions.value.find(item => item.id === form.version)
-  if (!version) return
-  const blob = new Blob([JSON.stringify({
-    platformUrl: window.location.origin, project: form.project, version: version.id,
-    engine: engine.value,
-    ...(engine.value === 'midscene-desktop' ? {
-      windowsLaunch: configNode.value?.windows_launch ?? undefined,
-      targetName: configNode.value?.windows_launch ? undefined : desktop.targetName.trim(),
-      readyCondition: desktop.readyCondition.trim() || undefined,
-    } : { softwareVersion: version.name }),
-  }, null, 2)], { type: 'application/json' })
+  if (!form.project) return
+  const config = buildRunnerConfig({
+    platformUrl: window.location.origin, project: form.project, engine: engine.value,
+    windowsLaunch: configNode.value?.windows_launch, targetName: desktop.targetName,
+    readyCondition: desktop.readyCondition,
+  })
+  const blob = new Blob([JSON.stringify(config, null, 2)], { type: 'application/json' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
