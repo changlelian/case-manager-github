@@ -1,11 +1,13 @@
 """Build x64 hosts with pinned Electron and Node runtimes. No node keys in the output."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 import shutil
 import subprocess
 import tarfile
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -26,6 +28,68 @@ CHECKSUMS = {
 def digest(file):
     with file.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def payload_files():
+    yield ROOT.parent/'frontend/public/favicon-aotai.png', 'runner/desktop/icon.png'
+    for folder, extensions in ((ROOT, ('.mjs', '.cs', '.html')),
+                               (DESKTOP, ('.mjs', '.cjs', '.html', '.css', '.js', '.png'))):
+        for file in sorted(folder.iterdir()):
+            if file.is_file() and not file.name.endswith('.test.mjs') and (
+                    file.suffix in extensions or file == ROOT/'package.json'):
+                yield file, 'runner/' + file.relative_to(ROOT).as_posix()
+
+
+def source_digest():
+    files = [file for file, _ in payload_files()]
+    files.extend([ROOT/'package-lock.json', DESKTOP/'build.py', DESKTOP/'verify.py'])
+    files.extend(sorted((DESKTOP/'launcher').glob('*.go')))
+    result = hashlib.sha256()
+    for file in files:
+        result.update(file.relative_to(ROOT.parent).as_posix().encode() + b'\0')
+        result.update(hashlib.sha256(file.read_bytes()).digest())
+    return result.hexdigest()
+
+
+def current(output, fingerprint):
+    try:
+        info = json.loads(output.with_suffix('.json').read_bytes())
+        return (info['source'] == fingerprint and output.stat().st_size == info['size']
+                and digest(output) == info['sha256'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+@contextmanager
+def build_lock(cache):
+    # The development server and a manual build can share the runtime cache.
+    with (cache/'runner-build.lock').open('a+b') as lock:
+        if os.name == 'nt':
+            import msvcrt
+            lock.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except PermissionError:
+                    time.sleep(0.5)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def publish(staging, output):
+    # Windows can hold the previous bundle open for an in-progress download.
+    deadline = time.monotonic() + 20
+    while True:
+        try:
+            staging.replace(output)
+            return
+        except PermissionError:
+            if os.name != 'nt' or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5)
 
 
 def download(file, url):
@@ -77,7 +141,9 @@ def runtime(cache, target):
     return archive
 
 
-def build(target, cache, dist):
+def build(target, cache, dist, fingerprint):
+    from verify import inspect_bundle
+
     print('Building', target, flush=True)
     archive = cache / f'{target}-runtime.zip'
     shutil.copyfile(runtime(cache, target), archive)
@@ -90,13 +156,8 @@ def build(target, cache, dist):
                 info = bundle.getinfo(program)
                 info.create_system = 3
                 info.external_attr = 0o100755 << 16
-        bundle.write(ROOT.parent/'frontend/public/favicon-aotai.png', 'runner/desktop/icon.png')
-        for file in ROOT.iterdir():
-            if (file.suffix in ('.mjs', '.cs', '.html') and not file.name.endswith('.test.mjs')) or file.name == 'package.json':
-                bundle.write(file, 'runner/' + file.name)
-        for file in DESKTOP.iterdir():
-            if file.suffix in ('.mjs', '.cjs', '.html', '.css', '.js', '.png') and not file.name.endswith('.test.mjs'):
-                bundle.write(file, 'runner/desktop/' + file.name)
+        for file, name in payload_files():
+            bundle.write(file, name)
         bundle.writestr('resources/app/package.json', json.dumps({
             'name': 'case-runner', 'version': json.loads((ROOT/'package.json').read_text())['version'],
             'main': 'main.cjs',
@@ -109,24 +170,48 @@ def build(target, cache, dist):
         flags += ' -H=windowsgui'
     output = dist / f'{target}-x64.bin'
     part = cache / f'{target}.bin'
-    subprocess.run(['go', 'build', '-trimpath', '-ldflags', flags, '-o', str(part), '.'],
+    go = shutil.which('go') or cache/'go'/'bin'/('go.exe' if os.name == 'nt' else 'go')
+    subprocess.run([go, 'build', '-trimpath', '-ldflags', flags, '-o', str(part), '.'],
                    cwd=DESKTOP/'launcher', env=env, check=True)
     with part.open('ab') as dest, archive.open('rb') as src:
         shutil.copyfileobj(src, dest)
     # Publish only a completed archive, including on servers with the cache on a separate volume.
     staging = output.with_suffix('.part')
     shutil.move(part, staging)
-    staging.replace(output)
-    print(output, digest(output), flush=True)
+    try:
+        inspect_bundle(staging, target)
+        info = {'source': fingerprint, 'size': staging.stat().st_size, 'sha256': digest(staging),
+                'version': json.loads((ROOT/'package.json').read_bytes())['version']}
+        if source_digest() != fingerprint:
+            raise RuntimeError('Sources changed during packaging. Rebuild required.')
+        metadata = output.with_suffix('.json.part')
+        metadata.write_text(json.dumps(info), encoding='utf-8')
+        publish(staging, output)
+        metadata.replace(output.with_suffix('.json'))
+        print(output, info['sha256'], flush=True)
+    finally:
+        staging.unlink(missing_ok=True)
+
+
+def package(targets, cache, dist, ensure=False):
+    with build_lock(cache):
+        fingerprint = source_digest()
+        for target in targets:
+            output = dist / f'{target}-x64.bin'
+            if ensure and current(output, fingerprint):
+                print('Up to date:', target, flush=True)
+                continue
+            build(target, cache, dist, fingerprint)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--cache', type=Path, default=ROOT/'build')
+    parser.add_argument('--cache', type=Path, default=os.getenv('AUTOMATION_RUNNER_CACHE') or ROOT/'build')
     parser.add_argument('--dist', type=Path, default=ROOT/'dist')
     parser.add_argument('--target', choices=['windows', 'linux', 'all'], default='all')
+    parser.add_argument('--ensure', action='store_true', help='Only rebuild missing, outdated or damaged bundles')
     args = parser.parse_args()
     for folder in [args.cache, args.dist]:
         folder.mkdir(exist_ok=True, parents=True)
-    for os_name in (['windows', 'linux'] if args.target == 'all' else [args.target]):
-        build(os_name, args.cache.resolve(), args.dist.resolve())
+    targets = ['windows', 'linux'] if args.target == 'all' else [args.target]
+    package(targets, args.cache.resolve(), args.dist.resolve(), args.ensure)

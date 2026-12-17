@@ -1,9 +1,11 @@
 import hashlib
+import json
 import re
 import secrets
 from datetime import timedelta
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from django.db.models import Exists, OuterRef, Q
 from django.http import HttpResponse
@@ -13,6 +15,7 @@ from rest_framework.authentication import BaseAuthentication, get_authorization_
 from rest_framework.decorators import action
 from rest_framework.exceptions import AuthenticationFailed, NotFound
 from rest_framework.response import Response
+from rest_framework.settings import api_settings
 from rest_framework.views import APIView
 
 from accounts.permissions import IsPasswordChangeDone
@@ -53,6 +56,37 @@ def hash_credential(credential):
 def issue_credential(prefix='node_'):
     credential = prefix + secrets.token_urlsafe(32)
     return credential, hash_credential(credential.encode('ascii'))
+
+
+def download_digest(user, node_id, host, origin, code):
+    scope = ['runner-download', user.pk, str(user.jwt_version), str(node_id), host, origin, code]
+    return hash_credential(json.dumps(scope, separators=(',', ':')).encode())
+
+
+class RunnerDownloadAuthentication(BaseAuthentication):
+    """A browser form can stream an attachment without exposing a login token in the URL."""
+    def authenticate(self, request):
+        if request.method != 'POST':
+            return None
+        code = request.data.get('download_code') if hasattr(request.data, 'get') else None
+        if not code:
+            return None
+        invalid = AuthenticationFailed('下载授权已失效，请重新点击下载。')
+        match = re.fullmatch(r'([1-9]\d{0,17})\.[A-Za-z0-9_-]{43}', str(code))
+        node_id = request.parser_context['kwargs']['pk']
+        host = request.data.get('host')
+        if not match or not re.fullmatch(r'[1-9]\d{0,17}', str(node_id)) or host not in ('windows', 'linux'):
+            raise invalid
+        user = get_user_model().objects.filter(pk=match[1], is_active=True).first()
+        if not user:
+            raise invalid
+        digest = download_digest(user, node_id, host, platform_origin(request), code)
+        count, _ = ExecutionNodeAccess.objects.filter(
+            node_id=node_id, token_hash=digest, expires_at__gt=timezone.now()
+        ).delete()
+        if count != 1:
+            raise invalid
+        return user, None
 
 
 class WindowsLaunchSerializer(serializers.Serializer):
@@ -203,7 +237,20 @@ class ExecutionNodeViewSet(mixins.ListModelMixin, mixins.UpdateModelMixin, views
         nodes.delete()
         return Response({'deleted': len(ids)})
 
-    @action(detail=True, methods=['post'], url_path='download')
+    @action(detail=True, methods=['post'], url_path='prepare-download')
+    def prepare_download(self, request, pk=None):
+        node = self.get_object()
+        host = request.data.get('host')
+        package_source(node, host)
+        code = f'{request.user.pk}.{secrets.token_urlsafe(32)}'
+        digest = download_digest(request.user, node.pk, host, platform_origin(request), code)
+        now = timezone.now()
+        ExecutionNodeAccess.objects.filter(expires_at__lte=now).delete()
+        node.command_access.create(token_hash=digest, expires_at=now + timedelta(minutes=1))
+        return Response({'download_code': code}, headers={'Cache-Control': 'private, no-store'})
+
+    @action(detail=True, methods=['post'], url_path='download',
+            authentication_classes=[*api_settings.DEFAULT_AUTHENTICATION_CLASSES, RunnerDownloadAuthentication])
     def download(self, request, pk=None):
         node = self.get_object()
         host = request.data.get('host')

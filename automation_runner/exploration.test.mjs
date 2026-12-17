@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import sharp from 'sharp'
+import { ComputerAgent } from '@midscene/computer'
+import { platformModelOptions } from './platform-model.mjs'
+import { WindowDevice } from './window-device.mjs'
 import { applySkillContext } from './skill-context.mjs'
 import { explorationSchedule, exploreModule } from './exploration.mjs'
 
@@ -11,7 +14,6 @@ const item = { id: 9977, module, skills: [
 ] }
 const spec = { module, goal: '确认长名称的显示', targets: ['当前工件库', '详情面板'], rounds: 1 }
 const observation = { observation: '列表已收起', concern: '', next: 1 }
-const gate = { inModule: true, safe: true, exact: true }
 const restored = { observation: '展开后名称截断，收起后选中项一致', concern: '请核对长名称', opened: true, restored: true }
 
 test('only the last case in each enabled module triggers exploration, even for interleaved modules', () => {
@@ -35,12 +37,16 @@ function fixture(replies) {
     async resetDump() { this.reset = true },
     createInsight: () => ({ aiQuery: async () => replies.shift() }),
     aiQuery: async () => replies.shift(),
-    aiLocate: async () => ({ center: [100, 45] }),
+    async aiTap(prompt, { abortSignal }) {
+      assert.equal(abortSignal, controller.signal)
+      await device.guardAction('Tap', { locate: { description: prompt } })
+      taps.push(prompt.match(/「(.+?)」/)[1])
+    },
     aiAct: () => assert.fail('exploration must never run free-form instructions'),
   }
   const device = {
     screenshotBase64: async () => image.toString('base64'),
-    actionSpace: () => [{ name: 'Tap', call: async ({ locate }) => taps.push(locate.description) }],
+    actionSpace: () => assert.fail('only Midscene dispatches taps'),
   }
   const env = { agent, device, signal: controller.signal, capture: async () => image, check: async () => {}, checkControl: async () => {} }
   applySkillContext(agent, '测试窗口', false, item)
@@ -85,14 +91,14 @@ test('a refusal never becomes a click on a later round and cancellation stops ne
 })
 
 test('a consumed control is never clicked twice in later rounds', async () => {
-  const f = fixture([observation, gate, gate, restored, observation, observation])
+  const f = fixture([observation, restored, observation, observation])
   assert.equal(await f.run({ ...spec, targets: ['当前工件库'], rounds: 3 }), 3)
   assert.deepEqual(f.taps, ['当前工件库', '当前工件库'])
   assert.equal(f.events.filter(event => event.step.startsWith('观察界面')).length, 3)
 })
 
 test('a round expands and collapses exactly one chosen control, evidence is never a case verdict', async () => {
-  const { run, taps, events } = fixture([observation, gate, gate, restored, observation])
+  const { run, taps, events } = fixture([observation, restored, observation])
   await run()
   assert.deepEqual(taps, ['当前工件库', '当前工件库'])
   assert.equal(events.length, 3)
@@ -100,9 +106,41 @@ test('a round expands and collapses exactly one chosen control, evidence is neve
   assert.ok(events.every(e => e.screenshot && !e.is_result && !e.elements))
 })
 
+test('real ComputerAgent dispatches both exploratory taps without a marked screenshot or a manual click', async () => {
+  const commands = []
+  const device = new WindowDevice({}, {
+    async request({ op }) {
+      commands.push(op)
+      return { width: 240, height: 120, image: image.toString('base64') }
+    },
+    close() {},
+  })
+  const data = reply => '<data-json>' + JSON.stringify(reply) + '</data-json>'
+  const locate = '{"point":[417,375]}'
+  const replies = [data(observation), locate, locate, data(restored)]
+  const requests = []
+  const options = platformModelOptions({ name: 'offline', family: 'qwen4' }, async body => {
+    requests.push(JSON.stringify(body.messages))
+    assert.ok(replies.length)
+    return { choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: replies.shift() } }] }
+  })
+  const agent = new ComputerAgent(device, { generateReport: false, ...options })
+  try {
+    const { env } = fixture([])
+    applySkillContext(agent, '测试窗口', false, item)
+    await exploreModule({ ...env, agent, device, capture: () => device.evidence() }, item, spec, async () => {})
+    assert.equal(requests.length, 4)
+    assert.match(requests[1], /当前工件库.*展开箭头/)
+    assert.match(requests[2], /当前工件库.*收起箭头/)
+    assert.ok(requests.every(q => !q.includes('红圈')))
+    assert.equal(commands.filter(op => op === 'tap').length, 2)
+    assert.equal(device.guardAction, undefined)
+  } finally { await agent.destroy() }
+})
+
 test('rejects out-of-range choices, unsafe targets, mismatched modules, uncertain and forbidden actions', async () => {
   for (const [answers, config, current] of [
-    [[{ ...observation, next: 3 }]], [[observation, { ...gate, safe: false }]], [[observation, { ...gate, exact: false }]],
+    [[{ ...observation, next: 3 }]],
     [[], { ...spec, targets: ['启动激光'] }], [[], { ...spec, module: '其他' }],
     [[observation, { checks: [{ id: 1, status: 'violation', reason: '禁止展开' }] }], spec,
       { ...item, policy: { forbidden_actions: ['禁止展开'] } }],
@@ -114,18 +152,24 @@ test('rejects out-of-range choices, unsafe targets, mismatched modules, uncertai
 })
 
 test('a cancelled or changed screen is not clicked and a missing restore never triggers a blind retry', async () => {
-  const stopped = fixture([observation, gate])
+  const stopped = fixture([observation])
   stopped.env.checkControl = async () => stopped.controller.abort()
   await assert.rejects(stopped.run(), { name: 'AbortError' })
   assert.equal(stopped.taps.length, 0)
-  const changed = fixture([observation, gate])
+  const changed = fixture([observation])
   const blank = await sharp(image).negate().toBuffer()
-  const images = [image, blank]
+  const images = [blank]
   changed.env.device.screenshotBase64 = async () => images.shift().toString('base64')
   await assert.rejects(changed.run(), /已变化/)
   assert.equal(changed.taps.length, 0)
-  const lost = fixture([observation, gate, { ...gate, inModule: false }])
+  const lost = fixture([observation])
+  const tap = lost.env.agent.aiTap
+  lost.env.agent.aiTap = async (...args) => {
+    if (lost.taps.length) throw new Error('未找到收起箭头')
+    return tap(...args)
+  }
   await assert.rejects(lost.run(), error => error.unsettled === true)
   assert.equal(lost.taps.length, 1)
+  assert.equal(lost.env.device.guardAction, undefined)
   assert.equal(lost.contexts.at(-1), lost.contexts[0])
 })

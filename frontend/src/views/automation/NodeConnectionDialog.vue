@@ -34,7 +34,7 @@
             下载 {{ host === 'linux' ? 'Linux' : 'Windows' }} 版
           </el-button>
         </div>
-        <el-progress v-if="downloading" :percentage="progress" :stroke-width="5" />
+        <p v-if="downloading || downloadHint" role="status">{{ downloading ? '正在准备执行器…' : downloadHint }}</p>
         <p v-if="hosts.includes('linux')">Linux 版请先解压 .tar 文件，再运行其中的程序。</p>
         <p class="download-note">适用于 x64。请在 30 分钟内首次启动，文件仅供本节点使用，请勿转发。</p>
         <p v-if="localPlatform" class="warning">其他电脑使用时，请先通过平台的局域网地址打开本页再下载。</p>
@@ -106,7 +106,8 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, Check, CopyDocument, Download, Hide, View } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { createExecutionNodeTicket, downloadNodeRunner } from '@/api/executionNodes'
+import { createExecutionNodeTicket, prepareNodeRunner } from '@/api/executionNodes'
+import { runnerDownloadError, startRunnerDownload } from './runnerDownload'
 import { nodeCommand } from './nodeCommand'
 import { commandOptions, isHeartbeatCommand, nodeVersion } from './nodeConnection'
 
@@ -126,7 +127,7 @@ const copied = ref('')
 const expanded = ref(false)
 const reveal = ref(false)
 const downloading = ref('')
-const progress = ref(0)
+const downloadHint = ref('')
 const busy = computed(() => props.rotating || !!copying.value || !!downloading.value)
 const hosts = computed(() => props.node.platform === 'android' ? ['windows', 'linux'] : [props.node.platform])
 
@@ -134,22 +135,16 @@ async function download(host) {
   if (busy.value) return
   const id = props.node.id
   downloading.value = host
-  progress.value = 0
+  downloadHint.value = ''
   try {
-    const file = await downloadNodeRunner(id, host, event => {
-      if (event.total) progress.value = Math.round(event.loaded * 100 / event.total)
+    const { download_code } = await prepareNodeRunner(id, host)
+    startRunnerDownload(id, host, download_code, message => {
+      downloadHint.value = ''
+      ElMessage.error(message)
     })
-    if (!file.size || file.type !== 'application/octet-stream') throw new Error()
-    const link = document.createElement('a')
-    link.href = URL.createObjectURL(file)
-    link.download = 'case-runner-' + id + (host === 'linux' ? '.tar' : '.exe')
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(link.href), 60000)
+    downloadHint.value = '已向浏览器请求下载，可按 Ctrl+J 查看进度。'
   } catch (error) {
-    const body = await error.response?.data?.text?.().catch(() => '')
-    let detail
-    try { detail = JSON.parse(body) } catch { /* Network or non-JSON response */ }
-    ElMessage.error(detail?.detail || (Array.isArray(detail) && detail[0]) || '执行器下载失败，请检查平台连接和部署版本。')
+    if (error.response?.status !== 401) ElMessage.error(runnerDownloadError(error))
   } finally { downloading.value = '' }
 }
 const android = computed(() => props.node.platform === 'android')

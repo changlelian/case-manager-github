@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
-import { desktopTarget, startWindowsApp, validateWindowsLaunch } from './windows.mjs'
+import { appEnvironment, desktopTarget, startWindowsApp, validateWindowsLaunch } from './windows.mjs'
 import { verifyDesktop } from './executors.mjs'
 
 const launch = {
@@ -9,6 +9,15 @@ const launch = {
 }
 const config = { engine: 'midscene-desktop', windowsLaunch: launch }
 const task = { windows_launch: structuredClone(launch) }
+
+test('Windows clients do not inherit the desktop worker’s Electron Node mode or enrollment path', () => {
+  const env = {
+    ELECTRON_RUN_AS_NODE: '1', Electron_Run_As_Node: '1', CASE_RUNNER_FILE: 'local.exe',
+    AUTOMATION_NODE_TOKEN: 'private', MIDSCENE_MODEL_API_KEY: 'private', Path: 'C:\\Windows', TEMP: 'temp',
+  }
+  assert.deepEqual(appEnvironment(env), { Path: 'C:\\Windows', TEMP: 'temp' })
+  assert.equal(env.ELECTRON_RUN_AS_NODE, '1')
+})
 
 test('desktop preflight uses the configured EXE even with obsolete names and versions', async () => {
   const legacy = { ...config, targetName: 'OldClient', installedVersion: '5.0.1.14', softwareVersion: 'v5.0.0' }
@@ -127,8 +136,21 @@ test('cancel during startup still closes this run’s child, and early exit fail
     other.child.emit('exit', 1)
     signal.throwIfAborted()
   }
-  await assert.rejects(other.start(), /等待期间退出/)
+  await assert.rejects(other.start(), /等待期间退出.*退出码 1/)
   assert.equal(other.calls.length, 2)
+})
+
+test('early exit code zero is reported even when the process exits before the wait begins', async () => {
+  const { services, child, start } = fixture()
+  services.spawn = () => {
+    queueMicrotask(() => {
+      child.emit('spawn')
+      child.exitCode = 0
+      child.emit('exit', 0)
+    })
+    return child
+  }
+  await assert.rejects(start(), err => err.message.includes('退出码 0') && !err.message.includes('A & B'))
 })
 
 test('spawn error reports the missing executable without logging arguments', async () => {

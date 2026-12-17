@@ -22,8 +22,11 @@ export function validateWindowsLaunch(config) {
   }
 }
 
-export function appEnvironment() {
-  return Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(AUTOMATION_|MIDSCENE_)/i.test(key)))
+export function appEnvironment(env = process.env) {
+  // Electron's fork() sets ELECTRON_RUN_AS_NODE again after the parent filters its env.
+  // Passing it to another Electron EXE runs Node instead of opening the client.
+  return Object.fromEntries(Object.entries(env).filter(([key]) =>
+    !/^(AUTOMATION_|MIDSCENE_|ELECTRON_|CASE_RUNNER_)/i.test(key)))
 }
 
 // Read only the client window's established sensor sockets. No device requests.
@@ -59,8 +62,11 @@ async function queryProcess(path, pid, { capture = false, started = '' } = {}) {
       })
       if ($apps.Count) {
         if ($env:APP_CAPTURE) {
-          if ($apps.Count -ne 1) { return 'multiple' }
-          @{ pid = $apps[0].Id; started = $apps[0].StartTime.ToUniversalTime().Ticks.ToString() } | ConvertTo-Json -Compress
+          # Electron renderer, GPU and utility processes share the executable path.
+          $owners = @($apps | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero })
+          if (!$owners.Count) { return 'no-window' }
+          if ($owners.Count -ne 1) { return 'multiple' }
+          @{ pid = $owners[0].Id; started = $owners[0].StartTime.ToUniversalTime().Ticks.ToString() } | ConvertTo-Json -Compress
           return
         }
         $title = $apps.MainWindowTitle | Where-Object { $_ } | Select-Object -First 1
@@ -73,7 +79,8 @@ async function queryProcess(path, pid, { capture = false, started = '' } = {}) {
     windowsHide: true, timeout: 12000,
   })
   const value = stdout.trim()
-  if (capture && value === 'multiple') throw new Error('启动路径对应多个进程，无法确定重启目标，请只保留一个测试实例。')
+  if (capture && value === 'no-window') throw new Error('软件进程已存在，但未找到主窗口。请打开主窗口后重试。')
+  if (capture && value === 'multiple') throw new Error('启动路径对应多个主窗口，无法确定重启目标，请只保留一个测试实例。')
   return capture && value ? JSON.parse(value) : value
 }
 
@@ -130,6 +137,7 @@ export async function startWindowsApp(config, task, signal, services = { checkPr
   const ended = new AbortController()
   const onExit = () => ended.abort()
   child.once('exit', onExit)
+  if (child.exitCode != null || child.signalCode != null) onExit()
   const closeChild = async () => {
     if (child.exitCode !== null || child.signalCode !== null) return
     try {
@@ -140,12 +148,16 @@ export async function startWindowsApp(config, task, signal, services = { checkPr
   }
   const close = async () => { if (launch.close_after) await closeChild() }
   try {
+    ended.signal.throwIfAborted()
     await services.sleep(launch.wait_seconds * 1000, undefined, { signal: AbortSignal.any([signal, ended.signal]) })
     return { reused: false, close, closeForRestart: closeChild }
   } catch (error) {
     await close()
     signal.throwIfAborted()
-    if (ended.signal.aborted) throw new Error('软件在启动等待期间退出，请检查启动参数和运行环境。')
+    if (ended.signal.aborted) {
+      const exit = child.signalCode ? '信号 ' + child.signalCode : '退出码 ' + (child.exitCode ?? '未知')
+      throw new Error('软件在启动等待期间退出（' + exit + '，等待设置 ' + launch.wait_seconds + ' 秒）。请检查启动参数和运行环境。')
+    }
     throw error
   } finally {
     child.off('exit', onExit)

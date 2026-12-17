@@ -8,7 +8,7 @@ export function nativeActions(item, readPeers, env) {
   const { document, android } = item.native
   const config = item.policy.preparation
   const sensor = config?.sensor
-  let sensorIndex = -1, visual
+  let sensorIndex = -1, connection
   if (sensor) {
     const grants = item.skills.filter(s => s.kind === 'overview').map(s => s.rules)
       .filter(r => r?.prepare_sensor || r?.reuse_sensor_ip)
@@ -23,7 +23,7 @@ export function nativeActions(item, readPeers, env) {
     if (android || !approved || !supported || sensorIndex < 0 || (sensor.ip && !isIPv4(sensor.ip))) {
       throw new Error('传感器准备缺少匹配的 Windows 目标、应用概览授权或前置断言。')
     }
-    if (bySkill) visual = skillConnection(env, sensor)
+    if (bySkill) connection = skillConnection(env, sensor)
   }
   let count = 0, selected = false, connected = false
 
@@ -61,10 +61,6 @@ export function nativeActions(item, readPeers, env) {
           /新增|新建|启动|启用|停止|切换设备|断开|重连|重启|关机|开启|激光开关|打开激光|关闭激光|disconnect|reconnect|restart|power off|create|shutdown/i.test(target)) {
         throw new Error('前置准备禁止此操作：' + (target || type))
       }
-      if (visual && preIndex === sensorIndex) {
-        if (type !== 'Tap') throw new Error('连接准备仅允许点击已核对的应用内控件。')
-        return visual.before(args.locate, signal)
-      }
       if (type !== 'Tap') return
       if (!target.trim()) throw new Error('准备操作缺少明确目标。')
       // A device row can include a status like “未连接” next to its IP.
@@ -73,6 +69,7 @@ export function nativeActions(item, readPeers, env) {
         if (connect) throw new Error('当前准备目标未授权连接设备。')
         return
       }
+      if (connection) return connection.before(target, connect, signal)
       if (connected) throw new Error('本次已发起连接，请等待结果，不重复操作。')
       const addresses = target.match(/(?:\d{1,3}\.){3}\d{1,3}/g) ?? []
       if (addresses.some(ip => ip !== sensor.ip)) throw new Error('操作目标与授权的传感器 IP 不一致。')
@@ -83,7 +80,7 @@ export function nativeActions(item, readPeers, env) {
     },
     async after(step) {
       if (sensor && step.preIndex === sensorIndex + 1) {
-        if (visual) await visual.after(step.signal)
+        if (connection) await connection.after(step.signal)
         else await checkPeer(step.signal, true)
       }
     },

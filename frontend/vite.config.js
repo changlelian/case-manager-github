@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import path from 'path'
+import { runnerBuild } from './runnerBuild.js'
 
 const buildDate = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Shanghai',
@@ -25,7 +26,7 @@ const reportTemplate = {
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [vue(), reportTemplate],
+  plugins: [vue(), reportTemplate, runnerBuild(__dirname)],
   define: {
     __BUILD_DATE__: JSON.stringify(buildDate),
   },

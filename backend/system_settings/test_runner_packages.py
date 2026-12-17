@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from projects.models import Project
@@ -64,6 +65,51 @@ class PortableRunnerTests(TestCase):
 
     def connect(self, ticket):
         return APIClient().post(self.base+'worker/connect/', HTTP_AUTHORIZATION='Bearer '+ticket)
+
+    def prepare(self, host='windows'):
+        res = self.admin.post(self.path+'prepare-download/', {'host': host}, format='json',
+                              HTTP_ORIGIN='http://testserver:5173')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertIn('no-store', res['Cache-Control'])
+        return res.data['download_code']
+
+    def form_download(self, code, host='windows', origin='http://testserver:5173'):
+        return self.worker.post(self.path+'download/', f'host={host}&download_code={code}',
+                                content_type='application/x-www-form-urlencoded', HTTP_ORIGIN=origin)
+
+    def test_browser_download_is_single_use_and_bound_to_host_node_and_origin(self):
+        node = self.register()
+        first = self.path
+        code = self.prepare()
+        self.assertNotIn(code, ExecutionNodeAccess.objects.get().token_hash)
+        self.assertEqual(self.connect(code).status_code, 401)
+        self.assertEqual(self.form_download(code, host='linux').status_code, 401)
+        self.assertEqual(self.form_download(code, origin='http://testserver:8080').status_code, 401)
+        self.register(dict(self.data, name='second'))
+        self.assertEqual(self.form_download(code).status_code, 401)
+        self.path = first
+        response = self.form_download(code)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(f'case-runner-{node["id"]}.exe', response['Content-Disposition'])
+        content = b''.join(response.streaming_content)
+        self.assertEqual(len(content), int(response['Content-Length']))
+        self.assertNotIn(code.encode(), content)
+        self.assertEqual(self.form_download(code).status_code, 401)
+        self.assertEqual(self.connect(json.loads(content[12:-12])['ticket']).status_code, 200)
+
+    def test_browser_download_rechecks_login_authorization_and_expiry(self):
+        self.register()
+        self.assertEqual(self.worker.post(self.path+'prepare-download/', {'host': 'windows'}).status_code, 401)
+        code = self.prepare()
+        ExecutionNodeAccess.objects.update(expires_at=timezone.now())
+        self.assertEqual(self.form_download(code).status_code, 401)
+        code = self.prepare()
+        self.admin.post(self.path+'rotate-credential/')
+        self.assertEqual(self.form_download(code).status_code, 401)
+        code = self.prepare()
+        get_user_model().objects.filter(username='manager1').update(role='member')
+        self.assertEqual(self.form_download(code).status_code, 403)
+        self.assertFalse(ExecutionNodeAccess.objects.exists())
 
     def bind(self):
         config = self.unpack()
