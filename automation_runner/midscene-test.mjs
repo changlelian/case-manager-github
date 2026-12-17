@@ -91,16 +91,15 @@ export async function readNativeCase(item, android) {
 
 export async function runNativeCase(agent, targetName, item, record, signal, options) {
   const { document, agentClass, positions, android } = item.native
-  const { device, onPreparation } = options
+  const { onPreparation, retry } = options
+  let { device } = options
   signal.throwIfAborted()
-  const mode = applySkillContext(agent, targetName, android, item)
-  console.info('用例 #' + item.id + ' · Midscene Test · Skill 上下文' + mode)
   const config = item.policy.preparation
   if (config && (!Number.isInteger(config.max_actions) || config.max_actions < 1 || config.max_actions > 10 ||
       !Number.isInteger(config.timeout_seconds) || config.timeout_seconds < 1 || config.timeout_seconds > 600)) {
     throw new Error('前置准备次数或时限无效。')
   }
-  const actions = nativeActions(item, options.readPeers)
+  let actions
   const timeout = new AbortController()
   const execution = AbortSignal.any([signal, timeout.signal])
   let timer, current, failure, stopped
@@ -117,7 +116,11 @@ export async function runNativeCase(agent, targetName, item, record, signal, opt
     current.signal = AbortSignal.any([execution, ctx.signal])
     return agent
   })
-  if (device) {
+  function bindAttempt(readPeers) {
+    const mode = applySkillContext(agent, targetName, android, item)
+    console.info('用例 #' + item.id + ' · Midscene Test · Skill 上下文' + mode)
+    actions = nativeActions(item, readPeers)
+    if (!device) return
     device.guardAction = async (type, args) => {
       assertActive()
       try { await actions.before(current, type, args) } catch (err) { stopped = err; throw err }
@@ -125,8 +128,26 @@ export async function runNativeCase(agent, targetName, item, record, signal, opt
     }
   }
   try {
+    bindAttempt(options.readPeers)
     const run = await runWorkflowDocument(document, {
       resolveNode, signal: execution,
+      retry: retry ? 1 : 0,
+      // Midscene decides whether a failed attempt can be repeated. Never
+      // replay a guard rejection, a transport failure or an interrupted action.
+      isFatalError: () => Boolean(stopped || (retry && !retry.allowed())),
+      async onCaseResult(attempt) {
+        if (attempt.retryDecision?.decision !== 'retry') return
+        endPreparation()
+        assertActive()
+        if (device) delete device.guardAction
+        const next = await retry.restart(failure)
+        assertActive()
+        agent = next.agent
+        targetName = next.targetName
+        device = next.device
+        current = failure = undefined
+        bindAttempt(next.readPeers)
+      },
       onStepStart({ case: info }) {
         assertActive()
         const pre = info.phase === 'beforeEach'
@@ -138,7 +159,8 @@ export async function runNativeCase(agent, targetName, item, record, signal, opt
         const step = (pre ? document.lifecycle.beforeEach : document.cases[0].definition.steps)[info.stepIndex]
         const index = pre ? undefined : positions[info.stepIndex]
         const label = pre ? '前置条件 ' + (info.stepIndex + 1) : index == null ? '结束检查' : '步骤 ' + (index + 1)
-        current = { ...step, label, action: item.actions[index], effects: new Set(), preIndex: pre ? info.stepIndex : null }
+        const prefix = retry ? (info.attemptIndex ? '重试 · ' : '首次 · ') : ''
+        current = { ...step, label: prefix + label, action: item.actions[index], effects: new Set(), preIndex: pre ? info.stepIndex : null }
       },
       async onStepResult(_, step) {
         if (step.status === 'not-run') return
@@ -174,7 +196,7 @@ export async function runNativeCase(agent, targetName, item, record, signal, opt
     if (run.document.status !== 'success' || result?.status !== 'success') {
       throw new Error(result?.run?.executionErrors?.[0]?.message || result?.notRunReason || 'Midscene Test 执行异常。')
     }
-    return { passed: true, actual: 'Midscene Test 全部步骤通过。', expected: item.expected }
+    return { passed: true, actual: result.attempts?.length > 1 ? '重启后从头重试通过。' : 'Midscene Test 全部步骤通过。', expected: item.expected }
   } finally {
     endPreparation()
     if (device) delete device.guardAction

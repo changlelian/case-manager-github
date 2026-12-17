@@ -371,12 +371,14 @@ export async function createDesktop(config, modelOptions = {}) {
       return exploreModule({ agent, device, checkControl, signal, check: () => device.checkWindow(),
         capture: () => device.evidence() }, testCase, spec, record)
     },
-    async execute(testCase, record, signal, onPreparation) {
+    nativeSession(signal) {
       device.signal = signal
+      return { agent, device, targetName, readPeers: async (active = signal) => sensorPeers(await device.processId(), active) }
+    },
+    async execute(testCase, record, signal, onPreparation, retry) {
       return executeDesktopCase(agent, targetName, testCase, record, signal, {
-        capture: () => device.evidence(), device, onPreparation,
+        ...this.nativeSession(signal), capture: () => device.evidence(), onPreparation, retry,
         checkWindow: () => device.checkWindow(),
-        readPeers: async (active = signal) => sensorPeers(await device.processId(), active),
       })
     },
   }

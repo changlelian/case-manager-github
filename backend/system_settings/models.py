@@ -102,6 +102,7 @@ class ApplicationSkill(models.Model):
 class FailureStrategy(models.TextChoices):
     CONTINUE = 'continue', '保留当前环境'
     RESTART = 'restart', '重启软件后继续'
+    RETRY = 'retry', '重启后重试本条'
     STOP = 'stop', '停止执行任务'
 
 
@@ -231,9 +232,9 @@ class AutomationEvent(models.Model):
         ]
 
 
-class AutomationPage(models.Model):
 # Retain the two legacy tables and their foreign keys for existing installations.
 # Execution no longer reads or updates the stored pages and locators.
+class AutomationPage(models.Model):
     STATES = [('new', '新发现'), ('pending', '待验证'), ('verified', '已验证'),
               ('conflict', '存在冲突'), ('invalid', '已失效')]
     project = models.ForeignKey('projects.Project', on_delete=models.CASCADE)

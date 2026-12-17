@@ -113,6 +113,44 @@ class AutomationPlanTests(DjangoTestCase):
         self.assertEqual(retry.status_code, 201, retry.data)
         self.assertEqual(retry.data['failure_strategy'], 'restart')
 
+    def test_midscene_retry_requires_a_capable_node_and_preserves_one_approved_case(self):
+        self.node.windows_project = self.project
+        self.node.windows_launch = {'path': r'D:\Test\App.exe', 'wait_seconds': 5, 'arguments': [], 'close_after': False}
+        self.node.agent_version = 'automation-runner/1.29.0/midscene-desktop'
+        self.node.save()
+        self.body['failure_strategy'] = 'retry'
+        self.create()
+        self.parse()
+        self.post('approve')
+        preview = self.client.post(self.tasks + 'preview/', self.task(), format='json')
+        self.assertIn('1.30.0', str(preview.data['issues']))
+        self.assertEqual(self.client.post(self.tasks, self.task(), format='json').status_code, 400)
+        self.node.agent_version = 'automation-runner/1.30.0/midscene-desktop'
+        self.node.save()
+        created = self.client.post(self.tasks, self.task(), format='json')
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.data['failure_strategy'], 'retry')
+        claim = '/api/automation/worker/claim/'
+        payload = dict(self.scope, engine='midscene-desktop', model_source='platform', midscene_yaml=True,
+                       midscene_test='midscene-test/v1', windows_launch=self.node.windows_launch, case_failure_strategy=True)
+        self.assertEqual(self.worker.post(claim, payload, format='json').status_code, 409)
+        job = self.worker.post(claim, dict(payload, midscene_restart_retry=True), format='json')
+        self.assertEqual(job.status_code, 200, job.data)
+        self.assertEqual(job.data['failure_strategy'], 'retry')
+        self.assertEqual([case['id'] for case in job.data['cases']], [self.case.pk])
+        url = f"/api/automation/worker/tasks/{job.data['id']}/"
+        lease = job.data['lease']
+        self.assertEqual(self.worker.post(url, dict(lease=lease, operation='start_case', case_id=self.case.pk),
+                                          format='json').status_code, 200)
+        for seq, outcome in enumerate(['failed', 'passed'], 1):
+            event = dict(sequence=seq, case_id=self.case.pk, outcome=outcome, is_result=seq == 2,
+                         step='首次执行结果' if seq == 1 else '用例结果')
+            response = self.worker.post(url, dict(lease=lease, operation='event', event=event), format='json')
+            self.assertEqual(response.status_code, 200, response.data)
+            task = AutomationTask.objects.get(pk=job.data['id'])
+            self.assertEqual(task.current_case_id, self.case.pk if seq == 1 else None)
+        self.assertEqual(list(task.events.filter(is_result=True).values_list('outcome', flat=True)), ['passed'])
+
     def test_stop_strategy_allows_android_and_cannot_be_claimed_by_legacy_worker(self):
         self.node.platform = 'android'
         self.node.android_project = self.project

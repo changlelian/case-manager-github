@@ -98,11 +98,12 @@ def skill_runner_issue(node, cases):
 def strategy_issue(node, strategy):
     if strategy == FailureStrategy.CONTINUE:
         return
-    if strategy == FailureStrategy.RESTART and not (node.android_target or node.windows_launch):
+    if strategy in (FailureStrategy.RESTART, FailureStrategy.RETRY) and not (node.android_target or node.windows_launch):
         return f'「{node.name}」重启软件需要配置 Windows 软件启动路径或 Android 应用。'
     version = re.fullmatch(r'automation-runner/(\d+)\.(\d+)(?:\.\d+)?/midscene-(?:desktop|android)', node.agent_version)
-    if not version or tuple(map(int, version.groups())) < (1, 29):
-        return f'「{node.name}」用例失败处理策略需要 Midscene 执行器 v1.29.0 或更高版本，请升级并重启执行器。'
+    minor = 30 if strategy == FailureStrategy.RETRY else 29
+    if not version or tuple(map(int, version.groups())) < (1, minor):
+        return f'「{node.name}」用例失败处理策略需要 Midscene 执行器 v1.{minor}.0 或更高版本，请升级并重启执行器。'
 
 
 def can_run(node):
@@ -602,6 +603,8 @@ class WorkerClaimView(WorkerView):
             'midscene-desktop', 'midscene-android',
         )
         native = yaml_worker and platform_model and request.data.get('midscene_test') == NATIVE_FORMAT
+        if task.failure_strategy == FailureStrategy.RETRY and request.data.get('midscene_restart_retry') is not True:
+            raise TaskConflict('重启后重试本条需要 Midscene 执行器 v1.30.0 或更高版本。')
         if task.failure_strategy != FailureStrategy.CONTINUE and (
                 not native or request.data.get('case_failure_strategy') is not True):
             raise TaskConflict('该任务配置了用例失败处理策略，请使用 v1.29.0 或更高版本的 Midscene 执行器。')

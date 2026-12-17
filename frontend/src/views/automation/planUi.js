@@ -1,6 +1,7 @@
 export const failureStrategies = {
   continue: '保留当前环境',
   restart: '重启软件后继续',
+  retry: '重启后重试本条',
   stop: '停止执行任务',
 }
 

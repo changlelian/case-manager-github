@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { gzipSync, gunzipSync } from 'node:zlib'
+import sharp from 'sharp'
 import { platformApi, runTask } from './run.mjs'
 import { executeDesktopCase } from './executors.mjs'
 import { nativeFormat } from './midscene-test.mjs'
@@ -35,12 +37,14 @@ function sample(id) {
 
 // Exercise the real claim-to-report loop and YAML parser with no network or device.
 async function run({ strategy = 'restart', android, outcome, closeFailure, verifyFailure, cancelled, manual,
-  modelError, preparationTimeout } = {}) {
+  modelError, preparationTimeout, single, alwaysFail, blockedFirst, stopRetry } = {}) {
   const log = []
+  const events = [], reports = []
+  const image = await sharp({ create: { width: 60, height: 40, channels: 3, background: 'white' } }).jpeg().toBuffer()
   let finish, generation = 0
   const config = android ? { engine: 'midscene-android', target: { package: 'com.example.app' } }
     : { engine: 'midscene-desktop', windowsLaunch: { path: 'client.exe' } }
-  const task = { id: 1, cases: [sample(1), sample(2)], failure_strategy: strategy,
+  const task = { id: 1, cases: single ? [sample(1)] : [sample(1), sample(2)], failure_strategy: strategy,
     vision_model: { name: 'offline', family: 'qwen3' } }
   const create = async (target, options) => {
     const current = ++generation
@@ -48,9 +52,9 @@ async function run({ strategy = 'restart', android, outcome, closeFailure, verif
       setAIContext() { log.push('context' + current) },
       async aiAssert(prompt) {
         log.push(prompt + current)
-        return { pass: prompt === '页面就绪' || current === 2 }
+        return { pass: prompt === '页面就绪' ? !(blockedFirst && current === 1) : !alwaysFail && current >= 2 }
       },
-      async aiTap() {},
+      async aiTap() { log.push('tap' + current) },
     }
     return {
       async verify() {
@@ -59,9 +63,12 @@ async function run({ strategy = 'restart', android, outcome, closeFailure, verif
       },
       async closeForRestart() { log.push('terminate') },
       async close() { log.push('release' + current) },
-      async screenshot() { return Buffer.from('offline') },
-      async takeReport(result) { return result && Buffer.from('report') },
-      async execute(item, record, signal, onPreparation) {
+      async screenshot() { return image },
+      async takeReport(result) {
+        return result && gzipSync(JSON.stringify({ sdkVersion: '1.19.2', executions: [{ name: result.outcome, tasks: [] }] }))
+      },
+      nativeSession() { return { agent, targetName: '离线窗口' } },
+      async execute(item, record, signal, onPreparation, retry) {
         log.push('case' + item.id)
         if (preparationTimeout && item.id === 1) {
           onPreparation(signal)
@@ -74,7 +81,7 @@ async function run({ strategy = 'restart', android, outcome, closeFailure, verif
         if (modelError) await options.createOpenAIClient(null, { timeout: 1000 }).chat.completions.create({})
         if (outcome) return item.id === 1 ? { outcome, unsettled: outcome === 'pending', actual: '操作已暂停' }
           : { outcome: 'passed' }
-        return executeDesktopCase(agent, '离线窗口', item, record, signal)
+        return executeDesktopCase(agent, '离线窗口', item, record, signal, { retry, onPreparation })
       },
     }
   }
@@ -90,9 +97,14 @@ async function run({ strategy = 'restart', android, outcome, closeFailure, verif
     },
     async request(config, path, data) {
       if (path.endsWith('/vision/')) throw new Error(preparationTimeout ? '单次请求超时' : '模型离线')
-      if (path.includes('/report/')) log.push('report' + path.split('/').at(-2))
+      if (path.includes('/report/')) {
+        log.push('report' + path.split('/').at(-2))
+        reports.push(JSON.parse(gunzipSync(data)))
+      }
       if (data.operation === 'finish') finish = data
       if (data.event) {
+        events.push(data.event)
+        if (stopRetry && data.event.step === '首次执行结果') return { stop_case_id: data.event.case_id }
         log.push(data.event.is_result ? 'result:' + data.event.outcome : data.event.step)
         if (cancelled && data.event.step === '准备重启软件') return { status: 'cancelling' }
         if (manual && data.event.is_result) return { case_outcome: 'stopped' }
@@ -100,8 +112,53 @@ async function run({ strategy = 'restart', android, outcome, closeFailure, verif
       return { status: data.operation === 'finish' ? 'completed' : 'running' }
     },
   })
-  return { log, finish }
+  return { log, finish, events, reports }
 }
+
+test('native retry on the last case restarts, rebinds Skill and runs beforeEach and step one again', async () => {
+  for (const android of [false, true]) {
+    const { log, events, reports, finish } = await run({ strategy: 'retry', single: true, android })
+    assert.equal(finish.message, '')
+    assert.deepEqual(log.filter(s => /^(case|ready|context|页面|tap|result:|report)/.test(s)), [
+      'ready1', 'case1', 'context1', '页面就绪1', 'tap1', 'ready2', 'context2', '页面就绪2', 'tap2', 'result:passed', 'report1',
+    ])
+    assert.equal(events.find(e => e.step === '首次执行结果').outcome, 'failed')
+    assert.match(events.find(e => e.step === '重启软件完成').actual, android ? /terminate → launch/ : /CloseBoundWindow → LaunchBoundWindow/)
+    assert.equal(events.filter(e => e.is_result).length, 1)
+    assert.deepEqual(reports[0].executions.map(e => e.name), ['首次 · failed', '重试 · passed'])
+    assert.ok(events.some(e => e.step === '重试 · 步骤 1 · aiTap'))
+  }
+})
+
+test('a second failure is final and a blocked prerequisite is retried from the start', async () => {
+  const failed = await run({ strategy: 'retry', single: true, alwaysFail: true })
+  assert.deepEqual(failed.log.filter(s => s.startsWith('result:')), ['result:failed'])
+  assert.equal(failed.log.filter(s => s === 'start').length, 2)
+  const blocked = await run({ strategy: 'retry', blockedFirst: true })
+  assert.ok(!blocked.log.includes('tap1'))
+  assert.ok(blocked.log.indexOf('页面就绪2') < blocked.log.indexOf('tap2'))
+  assert.deepEqual(blocked.log.filter(s => s.startsWith('result:')), ['result:passed', 'result:passed'])
+})
+
+test('a stop prevents retry, and failed app restart never runs another attempt or case', async () => {
+  const stopped = await run({ strategy: 'retry', single: true, stopRetry: true })
+  assert.ok(stopped.log.includes('result:stopped'))
+  assert.ok(!stopped.log.includes('close'))
+  for (const options of [{ closeFailure: true }, { verifyFailure: true }]) {
+    const { log, finish } = await run({ strategy: 'retry', ...options })
+    assert.equal(finish.requires_review, true)
+    assert.equal(log.includes('case2'), false)
+    assert.equal(log.includes('tap2'), false)
+  }
+})
+
+test('each case has an independent budget and a failed retry leaves the next case a new session', async () => {
+  const { log, events, reports } = await run({ strategy: 'retry', alwaysFail: true })
+  assert.deepEqual(log.filter(s => s.startsWith('tap')), ['tap1', 'tap2', 'tap3', 'tap4'])
+  assert.deepEqual(events.filter(e => e.is_result).map(e => [e.case_id, e.outcome]), [[1, 'failed'], [2, 'failed']])
+  assert.equal(reports.length, 2)
+  assert.ok(reports.every(report => report.executions.length === 2))
+})
 
 test('save failure and report before restart, then run a fresh Agent and beforeEach', async () => {
   const { log, finish } = await run()

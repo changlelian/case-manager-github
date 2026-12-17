@@ -95,7 +95,7 @@ export async function startWindowsApp(config, task, signal, services = { checkPr
   if (!launch) return null
   validateWindowsLaunch(config)
   signal.throwIfAborted()
-  const restart = task.failure_strategy === 'restart'
+  const restart = ['restart', 'retry'].includes(task.failure_strategy)
   const running = await services.checkProcess(launch.path, undefined, { capture: restart })
   signal.throwIfAborted()
   if (running && restart) {

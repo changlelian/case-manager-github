@@ -5,6 +5,8 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { createDesktop, createSimulator, StepTimeoutError } from './executors.mjs'
 import { taskCases } from './skill-context.mjs'
 import { nativeFormat, readNativeCase } from './midscene-test.mjs'
+import { restartWithMidscene } from './midscene-restart.mjs'
+import { joinAttempts } from './report.mjs'
 import { explorationSchedule } from './exploration.mjs'
 import { platformModelOptions } from './platform-model.mjs'
 import { startWindowsApp, validateWindowsLaunch } from './windows.mjs'
@@ -87,6 +89,7 @@ export async function runTask(config, task, services = {}) {
   const send = services.request ?? request
   const strategy = task.failure_strategy ?? 'continue'
   const android = config.engine === 'midscene-android'
+  const androidTarget = config.target
   let executor
   let app
   let sequence = 0
@@ -122,10 +125,16 @@ export async function runTask(config, task, services = {}) {
     applyControl(result)
     return result
   }
-  const screenshot = () => executor?.screenshot().catch(() => undefined)
+  let lastFrame
+  const screenshot = async () => {
+    const image = await executor?.screenshot().catch(() => undefined)
+    if (image?.length) lastFrame = image
+    return image
+  }
   const saveReport = async (caseId, result, image) => {
     try {
-      const data = await executor?.takeReport?.(result, image)
+      const last = await executor?.takeReport?.(result, image)
+      const data = await joinAttempts(activeCase?.firstReport, last)
       if (!data) return
       const upload = () => send(config, `worker/tasks/${task.id}/report/${caseId}/`, data,
         { timeoutMs: 30000, reportLease: task.lease, signal: exit.signal })
@@ -143,8 +152,8 @@ export async function runTask(config, task, services = {}) {
   let preparationModelTimeout = false
   try {
     await checkControl()
-    if (!['continue', 'restart', 'stop'].includes(strategy)) throw new Error('无法识别用例失败处理策略。')
-    if (strategy === 'restart' && !android && !config.windowsLaunch) throw new Error('重启软件需要配置 Windows 软件启动路径。')
+    if (!['continue', 'restart', 'retry', 'stop'].includes(strategy)) throw new Error('无法识别用例失败处理策略。')
+    if (['restart', 'retry'].includes(strategy) && !android && !config.windowsLaunch) throw new Error('重启软件需要配置 Windows 软件启动路径。')
     const snapshots = taskCases(task)
     const cases = []
     for (const snapshot of snapshots) {
@@ -185,27 +194,67 @@ export async function runTask(config, task, services = {}) {
       })
       await event({ step: '加载平台模型', actual: `${task.vision_model.name} · ${task.vision_model.family}` })
     }
-    async function openSession(restarting = false) {
+    async function openSession(restarting = false, sessionSignal = signal) {
       await checkControl()
+      sessionSignal.throwIfAborted()
+      lastFrame = undefined
       if (android) {
         const createAndroid = services.createAndroid ?? (await import('./android.mjs')).createAndroid
-        executor = await createAndroid(config.target, undefined, modelOptions)
-        await executor.verify(task, signal)
-        if (!restarting) await event({ step: '启动 Android App', actual: `${config.target.package} 已进入前台`, screenshot: await screenshot() })
+        executor = await createAndroid(androidTarget, undefined, modelOptions)
+        await executor.verify(task, sessionSignal)
+        if (!restarting) await event({ step: '启动 Android App', actual: `${androidTarget.package} 已进入前台`, screenshot: await screenshot() })
         return
       }
-      app = await (services.startWindowsApp ?? startWindowsApp)(config, task, signal)
+      app = await (services.startWindowsApp ?? startWindowsApp)(config, task, sessionSignal)
       if (restarting && app?.reused) throw new Error('检测到另一个运行实例，未能确认软件已重新启动。')
       if (app && !restarting) {
         await event({ step: app.reused ? '复用已运行的软件' : '启动 Windows 软件', actual: config.windowsLaunch.path })
       }
       await checkControl()
+      sessionSignal.throwIfAborted()
       executor = config.engine === 'simulator' ? await createSimulator(config) :
         await (services.createDesktop ?? createDesktop)(config, modelOptions)
       await executor.verify(task)
       if (!restarting) {
         const target = config.engine === 'simulator' ? `模拟器 · ${config.softwareVersion}` : config.windowsLaunch?.path || config.targetName
         await event({ step: '检查软件与环境', actual: `已连接 ${target}，界面已就绪`, screenshot: await screenshot() })
+      }
+    }
+    async function restartFor(item, next, image, restartSignal) {
+      const reason = item.id === next.id ? '从前置条件和第 1 步重试本条用例' : `执行 #${next.id} 的前置条件`
+      await event({ step: '准备重启软件', actual: `Midscene 重启后将${reason}。` }, item.id)
+      restartSignal.throwIfAborted()
+      try {
+        const steps = await restartWithMidscene({
+          packageName: android ? androidTarget.package : undefined, image: image ?? lastFrame, signal: restartSignal,
+          async close() {
+            await checkControl()
+            restartSignal.throwIfAborted()
+            if (android) await executor.closeForRestart(restartSignal)
+            const old = executor
+            executor = undefined
+            await old.close()
+            if (!android) {
+              await checkControl()
+              restartSignal.throwIfAborted()
+              await app.closeForRestart()
+              app = undefined
+            }
+          },
+          launch: () => openSession(true, restartSignal),
+        })
+        await checkControl()
+        restartSignal.throwIfAborted()
+        const session = item.id === next.id ? await executor.nativeSession(restartSignal) : undefined
+        await event({ step: '重启软件完成', actual: `Midscene ${steps.join(' → ')}，应用已就绪，即将${reason}。`,
+          screenshot: await screenshot() }, item.id)
+        return session
+      } catch (error) {
+        signal.throwIfAborted()
+        requiresReview = true
+        message = '软件重启失败，已停止后续执行。' + error.message
+        await event({ step: '重启软件失败', outcome: 'error', actual: message }, item.id)
+        throw error
       }
     }
     await openSession()
@@ -217,13 +266,30 @@ export async function runTask(config, task, services = {}) {
       activeCase = { id: testCase.id, controller, signal: caseSignal }
       applyControl(await update('start_case', { case_id: testCase.id }))
       let result
+      const retry = strategy === 'retry' ? {
+        allowed: () => !modelFailure && !preparationModelTimeout && !caseSignal.aborted,
+        async restart(failure) {
+          await checkControl()
+          caseSignal.throwIfAborted()
+          const image = await screenshot()
+          const first = { ...failure, outcome: failure?.outcome ?? 'error' }
+          await event({ ...first, step: '首次执行结果', screenshot: image }, testCase.id)
+          caseSignal.throwIfAborted()
+          try {
+            activeCase.firstReport = await executor.takeReport?.(first, image)
+          } catch (error) {
+            console.warn('首次执行报告生成失败，保留执行日志。', error.message)
+          }
+          return restartFor(testCase, testCase, image, caseSignal)
+        },
+      } : undefined
       try {
         caseSignal.throwIfAborted()
         const checked = await executor.execute(testCase, async data => {
           caseSignal.throwIfAborted()
           await event({ ...data, screenshot: data.screenshot ?? await screenshot() }, testCase.id)
           caseSignal.throwIfAborted()
-        }, caseSignal, value => { preparationSignal = value })
+        }, caseSignal, value => { preparationSignal = value }, retry)
         caseSignal.throwIfAborted()
         result = { ...checked, outcome: checked.outcome ?? (checked.passed ? 'passed' : 'failed') }
       } catch (error) {
@@ -232,7 +298,7 @@ export async function runTask(config, task, services = {}) {
         if (modelFailure) throw modelFailure
         result = controller.signal.aborted
           ? { outcome: 'stopped', actual: '已手动停止当前用例' }
-          : { outcome: 'error', actual: error.message, expected: testCase.expected }
+          : { outcome: 'error', actual: message || error.message, expected: testCase.expected }
       }
       const image = caseSignal.aborted ? undefined : result.screenshot ?? await screenshot()
       const { unsettled, ...verdict } = result
@@ -242,6 +308,7 @@ export async function runTask(config, task, services = {}) {
       await saveReport(testCase.id, outcome === 'stopped' ? { outcome, actual: '已手动停止当前用例' } : result,
         outcome === 'stopped' ? undefined : image)
       activeCase = undefined
+      if (requiresReview) break
       if (unsettled) {
         requiresReview = true
         message = '用例 #' + testCase.id + ' 已停止后续操作，请核对现场后重跑。' +
@@ -260,29 +327,12 @@ export async function runTask(config, task, services = {}) {
         if (next && preparationModelTimeout) {
           await event({ step: '跳过重启', actual: '前置准备的模型请求超时，保留应用环境继续下一条用例。' }, testCase.id)
         } else if (next) {
-          await event({ step: '准备重启软件', actual: `已记录用例 #${testCase.id} 的结果，重启后执行 #${next.id}。` }, testCase.id)
           try {
-            await checkControl()
-            if (android) await executor.closeForRestart(signal)
-            const old = executor
-            executor = undefined
-            await old.close()
-            if (!android) {
-              await checkControl()
-              await app.closeForRestart()
-              app = undefined
-            }
-            await openSession(true)
-            await checkControl()
+            await restartFor(testCase, next, image, signal)
           } catch (error) {
-            signal.throwIfAborted()
-            requiresReview = true
-            message = `软件重启失败，未执行用例 #${next.id}。${error.message}`
-            await event({ step: '重启软件失败', outcome: 'error', actual: message }, testCase.id)
+            if (!requiresReview) throw error
             break
           }
-          await event({ step: '重启软件完成', actual: `应用已就绪，即将执行 #${next.id} 的前置条件。`,
-            screenshot: await screenshot() }, testCase.id)
         }
       }
       const group = moduleFinished(testCase, outcome)
@@ -383,6 +433,7 @@ async function main() {
         claim.midscene_yaml = true
         claim.midscene_test = nativeFormat
         claim.case_failure_strategy = true
+        claim.midscene_restart_retry = true
         claim.sensor_preparation = config.engine === 'midscene-desktop'
       }
       const task = await request(config, 'worker/claim/', claim).catch(error => {

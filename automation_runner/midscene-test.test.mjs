@@ -104,6 +104,48 @@ test('Midscene Test uses beforeEach, actual ComputerAgent and an entirely offlin
   } finally { await agent.destroy() }
 })
 
+test('real Midscene Test retry runs beforeEach and every approved step with fresh ComputerAgent and guards', { timeout: 30000 }, async t => {
+  const image = (await sharp({ create: { width: 400, height: 300, channels: 3, background: 'white' } })
+    .jpeg().toBuffer()).toString('base64')
+  const runs = []
+  function session(pass) {
+    const commands = []
+    runs.push(commands)
+    const device = new WindowDevice({}, {
+      async request(command) { commands.push(command.op); return { width: 400, height: 300, image } },
+      close() {},
+    })
+    const options = platformModelOptions({ name: 'offline', family: 'qwen3' }, async body => {
+      assert.match(JSON.stringify(body), /概览注入验证/)
+      const content = commands.includes('tap')
+        ? '<observation>检查</observation><data-json>{"result":' + pass + '}</data-json>'
+        : commands.includes('pre') ? '{"bbox_2d":[20,200,100,460]}'
+          : '<observation>就绪</observation><data-json>{"result":true}</data-json>'
+      commands.push('pre')
+      return { choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content } }] }
+    })
+    const agent = new ComputerAgent(device, { generateReport: false, ...options })
+    t.after(() => agent.destroy())
+    return { agent, device, targetName: '离线窗口' }
+  }
+  const item = sign({ ...fixture(), actions: ['点击取消'], assertions: ['窗口关闭'], expected: '窗口关闭',
+    preconditions: '页面就绪', yaml_step_sizes: [2],
+    midscene_yaml: 'beforeEach:\n  - aiAssert: 页面就绪\ncases:\n  - name: "#1 · 连续空格"\n    steps:\n      - aiTap: 取消\n      - aiAssert: 窗口关闭' })
+  const first = session(false)
+  const events = []
+  const retry = { allowed: () => true, async restart(failure) {
+    assert.equal(failure.outcome, 'failed')
+    assert.equal(first.device.guardAction, undefined)
+    await first.agent.destroy()
+    return session(true)
+  } }
+  const result = await executeDesktopCase(first.agent, first.targetName, item, e => events.push(e),
+    new AbortController().signal, { device: first.device, retry })
+  assert.ok(result.passed, result.actual)
+  assert.deepEqual(runs.map(commands => commands.filter(op => op === 'tap').length), [1, 1])
+  assert.deepEqual(events.map(e => e.outcome), ['passed', 'passed', 'failed', 'passed', 'passed', 'passed'])
+})
+
 test('precondition failure blocks all formal operations on Windows and Android', async () => {
   for (const android of [false, true]) {
     const f = simulate(fixture(), { aiAssert: async () => ({ pass: false, thought: '同名记录已存在' }) },
@@ -227,6 +269,19 @@ test('negative formal assertion stops the case, transport exceptions stay errors
   const g = simulate(fixture(), { aiAct: async () => { throw new Error('test timeout') } })
   assert.equal((await g.run()).outcome, 'error')
   assert.equal(g.events.length, 1)
+})
+
+test('a rejected action or transport error cannot trigger a retry or open a new session', async () => {
+  let restarts = 0
+  const retry = { allowed: () => true, restart() { restarts++; throw new Error('unexpected restart') } }
+  const f = simulate(fixture(), { async aiAct() {
+    await f.device.guardAction('Tap', { locate: { prompt: '删除' } })
+  } }, { retry })
+  assert.equal((await f.run()).outcome, 'uncertain')
+  const g = simulate(fixture(), { async aiAct() { throw new Error('model service offline') } },
+    { retry: { ...retry, allowed: () => false } })
+  assert.equal((await g.run()).outcome, 'error')
+  assert.equal(restarts, 0)
 })
 
 test('literal dollar references survive SDK parsing without access to the host environment', async () => {

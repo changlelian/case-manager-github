@@ -308,8 +308,10 @@ const runnerWarnings = computed(() => selectedNodes.value.flatMap(node => {
   if (!match) return []
   const minor = Number(match[1])
   const issues = []
-  if (['restart', 'stop'].includes(props.initial?.plan?.failure_strategy) && (minor < 29 || !match[2].startsWith('midscene-'))) {
-    issues.push('该失败处理策略需要 Midscene 执行器 v1.29.0 或更高版本')
+  const strategy = props.initial?.plan?.failure_strategy
+  const strategyMinor = strategy === 'retry' ? 30 : 29
+  if (['restart', 'retry', 'stop'].includes(strategy) && (minor < strategyMinor || !match[2].startsWith('midscene-'))) {
+    issues.push(`该失败处理策略需要 Midscene 执行器 v1.${strategyMinor}.0 或更高版本`)
   }
   const minimum = specs.value.some(row => row.rounds > 1) ? 15 : 14
   if (specs.value.length && (minor < minimum || !match[2].startsWith('midscene-'))) issues.push('模块自主探索需要 Midscene 执行器 1.' + minimum + ' 或更高版本')

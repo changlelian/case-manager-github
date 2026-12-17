@@ -111,10 +111,14 @@ export async function createAndroid(target, open = connect, modelOptions = {}) {
       return exploreModule({ agent, device, checkControl, signal, check: checkApp,
         capture: () => this.screenshot() }, testCase, spec, record)
     },
-    async execute(testCase, record, signal, onPreparation) {
+    async nativeSession() {
+      await checkApp()
+      return { agent, device, targetName: target.package }
+    },
+    async execute(testCase, record, signal, onPreparation, retry) {
       await checkApp()
       return executeDesktopCase(agent, target.package, testCase, record, signal, {
-        checkAndroidApp: checkApp, capture: () => this.screenshot(), device, onPreparation,
+        checkAndroidApp: checkApp, capture: () => this.screenshot(), device, onPreparation, retry,
       })
     },
     close: () => agent.destroy(),
