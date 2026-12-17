@@ -242,6 +242,7 @@ import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { ArrowDown, CircleCheckFilled, Download, InfoFilled, Refresh, WarningFilled } from '@element-plus/icons-vue'
 import HelpHint from '@/components/HelpHint.vue'
 import { ElMessage } from 'element-plus'
+import { canAccessRoute, executionNodeAccess } from '@/router/permissions'
 import { verificationLabels } from './skillRules'
 import { failureStrategies } from './planUi'
 import MidsceneYaml from './MidsceneYaml.vue'
@@ -331,7 +332,7 @@ const needsDevice = computed(() => form.device || deviceRequired.value ||
   preview.value?.issues.some(issue => issue.includes('测试设备')))
 const selectedNodeAvailable = computed(() => form.nodes.length && form.nodes.length === selectedNodes.value.length
   && selectedNodes.value.every(node => node.selectable))
-const canManageNodes = localStorage.getItem('user_role') === 'admin'
+const canManageNodes = canAccessRoute(executionNodeAccess, localStorage.getItem('user_role'))
 const canSubmit = computed(() => form.name.trim() && form.project && form.version && selectedNodeAvailable.value && form.cases.length
   && !visionModel.value?.error && !specError.value
   && !loading.value && !loadError.value && !checking.value && !saving.value)

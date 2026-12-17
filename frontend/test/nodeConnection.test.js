@@ -1,6 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { canAccessRoute, executionNodeAccess } from '../src/router/permissions.js'
 import { commandOptions, isHeartbeatCommand, nodeVersion } from '../src/views/automation/nodeConnection.js'
+
+test('execution node management is available to administrators and test managers only', () => {
+  for (const role of ['admin', 'manager', 'tester', 'member', null]) {
+    assert.equal(canAccessRoute(executionNodeAccess, role), ['admin', 'manager'].includes(role))
+  }
+})
 
 test('runner versions use the same three-part format for current and legacy heartbeats', () => {
   for (const [agent_version, expected] of [

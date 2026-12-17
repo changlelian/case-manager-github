@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { canAccessRoute } from './permissions'
+import { canAccessRoute, executionNodeAccess } from './permissions'
 import Layout from '../components/Layout.vue'
 import Dashboard from '../views/Dashboard.vue'
 import TestCaseList from '../views/testcases/TestCaseList.vue'
@@ -202,7 +202,7 @@ const routes = [
         path: 'automation/execution-nodes',
         name: 'ExecutionNodeList',
         component: () => import('../views/automation/ExecutionNodeList.vue'),
-        meta: { requiresAdmin: true }
+        meta: executionNodeAccess
       },
       {
         path: 'settings/ai-models',

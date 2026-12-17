@@ -5,7 +5,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Exists, OuterRef
+from django.db.models import Exists, OuterRef, Q
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import mixins, permissions, serializers, status, viewsets
@@ -17,7 +17,7 @@ from rest_framework.views import APIView
 
 from accounts.permissions import IsPasswordChangeDone
 
-from .automation_scope import BatchDeleteInput, TaskConflict
+from .automation_scope import BatchDeleteInput, TaskConflict, accessible_projects
 from .models import AutomationTask, ExecutionNode, ExecutionNodeAccess
 from .views import IsSystemAdmin
 
@@ -27,6 +27,20 @@ ONLINE_WINDOW = timedelta(seconds=HEARTBEAT_INTERVAL * 3)
 TICKET_LIFETIME = timedelta(minutes=10)
 SESSION_IDLE_TIMEOUT = timedelta(hours=1)
 UNFINISHED = (AutomationTask.Status.QUEUED, AutomationTask.Status.RUNNING, AutomationTask.Status.CANCELLING)
+
+
+class CanManageExecutionNodes(IsSystemAdmin):
+    def has_permission(self, request, view):
+        return super().has_permission(request, view) or getattr(request.user, 'role', '') == 'manager'
+
+
+def accessible_node_filter(user):
+    # Nodes without a configured launch target are shared across projects.
+    projects = accessible_projects(user)
+    return (
+        (~Q(platform=ExecutionNode.Platform.ANDROID) | Q(android_project__in=projects))
+        & (Q(windows_launch__isnull=True) | Q(windows_project__in=projects))
+    )
 
 
 def hash_credential(credential):
@@ -89,6 +103,15 @@ class ExecutionNodeSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['id', 'hostname', 'agent_version', 'last_seen_at', 'created_at', 'updated_at']
 
+    def get_fields(self):
+        fields = super().get_fields()
+        request = self.context.get('request')
+        if request and request.user.is_authenticated:
+            projects = accessible_projects(request.user)
+            for key in ('windows_project', 'android_project'):
+                fields[key].queryset = projects
+        return fields
+
     def get_status(self, node) -> str:
         if not node.is_enabled:
             return 'disabled'
@@ -143,9 +166,16 @@ class ExecutionNodeViewSet(mixins.ListModelMixin, mixins.UpdateModelMixin, views
         AutomationTask.objects.filter(node_id=OuterRef('pk'), status__in=UNFINISHED)
     ))
     serializer_class = ExecutionNodeSerializer
-    permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone, IsSystemAdmin]
+    permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone, CanManageExecutionNodes]
     http_method_names = ['get', 'post', 'patch', 'head', 'options']
     pagination_class = None
+
+    def get_queryset(self):
+        nodes = super().get_queryset()
+        user = self.request.user
+        if user.is_superuser or user.role == 'admin':
+            return nodes
+        return nodes.filter(accessible_node_filter(user))
 
     def create(self, request):
         serializer = self.get_serializer(data=request.data)
@@ -164,7 +194,7 @@ class ExecutionNodeViewSet(mixins.ListModelMixin, mixins.UpdateModelMixin, views
         nodes = self.get_queryset().filter(pk__in=ids)
         locked = list(nodes.select_for_update().order_by('pk').values_list('pk', flat=True))
         if len(locked) != len(ids):
-            raise NotFound('执行节点已不存在，请刷新列表。')
+            raise NotFound('执行节点不存在或无权访问，请刷新列表。')
         if AutomationTask.objects.filter(node_id__in=ids, status__in=UNFINISHED).exists():
             raise TaskConflict('所选节点还有未结束的任务，请先完成或取消任务。')
         nodes.delete()
@@ -181,7 +211,7 @@ class ExecutionNodeViewSet(mixins.ListModelMixin, mixins.UpdateModelMixin, views
         ticket, digest = issue_credential('join_')
         node.command_access.create(token_hash=digest, expires_at=now + TICKET_LIFETIME)
         result = {'ticket': ticket, 'expires_in': int(TICKET_LIFETIME.total_seconds())}
-        # Only local administrators need a path hint for commands run on this host.
+        # Only local commands need a path hint for the runner on this host.
         if (node.windows_launch or node.android_target) and request.META.get('REMOTE_ADDR') in ('127.0.0.1', '::1'):
             runner = settings.BASE_DIR.parent / 'automation_runner'
             if (runner / 'run.mjs').is_file() and (runner / 'package.json').is_file():

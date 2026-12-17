@@ -7,6 +7,8 @@ from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from projects.models import Project
+
 from .models import ExecutionNode, ExecutionNodeAccess
 
 
@@ -43,6 +45,71 @@ class ExecutionNodeTests(TestCase):
 
     def connect(self, ticket):
         return self.node.post(self.connect_path, HTTP_AUTHORIZATION=f'Bearer {ticket}')
+
+    def user_client(self, role):
+        user = get_user_model().objects.create_user(username=f'node_{role}', role=role)
+        user.must_change_password = False
+        client = APIClient()
+        client.force_authenticate(user)
+        return user, client
+
+    def test_manager_can_manage_project_nodes_but_not_application_skills(self):
+        manager, client = self.user_client('manager')
+        project = Project.objects.create(name='负责的项目', owner=manager)
+        response = client.post(self.list_path, {
+            'name': '测试工作站', 'location': 'workstation', 'platform': 'windows',
+            'environments': ['simulator'], 'windows_project': project.pk,
+            'windows_launch': {'path': r'D:\Client.exe'},
+        }, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        pk = response.data['id']
+        path = f'{self.list_path}{pk}/'
+        self.assertEqual(client.get(self.list_path).data[0]['id'], pk)
+        self.assertEqual(client.patch(path, {'name': '工作站二'}, format='json').status_code, 200)
+        self.assertEqual(client.post(path + 'start-ticket/').status_code, 200)
+        self.assertEqual(client.post(path + 'rotate-credential/').status_code, 200)
+        self.assertEqual(client.post(self.list_path + 'batch-delete/', {'ids': [pk]}, format='json').data,
+                         {'deleted': 1})
+        self.assertEqual(client.get('/api/automation/application-skills/').status_code, 403)
+
+    def test_manager_node_scope_includes_shared_and_joined_but_excludes_other_projects(self):
+        manager, client = self.user_client('manager')
+        owner = get_user_model().objects.get(username='node_admin')
+        joined = Project.objects.create(name='参与的项目', owner=owner)
+        joined.members.add(manager)
+        other = Project.objects.create(name='其他项目', owner=owner)
+        shared = self.register_node()['id']
+        android = dict(name='安卓设备', location='server', platform='android', environments=['hardware'],
+                       android_serial='emulator-5554', android_package='com.example.test', android_project=joined.pk)
+        joined_id = client.post(self.list_path, android, format='json').data['id']
+        foreign = dict(android, name='其他设备', android_serial='emulator-5556', android_project=other.pk)
+        self.assertEqual(client.post(self.list_path, foreign, format='json').status_code, 400)
+        foreign_id = self.admin.post(self.list_path, foreign, format='json').data['id']
+        self.assertCountEqual([row['id'] for row in client.get(self.list_path).data], [shared, joined_id])
+        self.assertEqual(client.patch(f'{self.list_path}{joined_id}/', {'android_project': other.pk},
+                                      format='json').status_code, 400)
+        self.assertEqual(client.patch(f'{self.list_path}{shared}/', {
+            'windows_project': other.pk, 'windows_launch': {'path': r'D:\Client.exe'},
+        }, format='json').status_code, 400)
+        path = f'{self.list_path}{foreign_id}/'
+        self.assertEqual(client.patch(path, {'is_enabled': False}, format='json').status_code, 404)
+        self.assertEqual(client.post(path + 'start-ticket/').status_code, 404)
+        self.assertEqual(client.post(path + 'rotate-credential/').status_code, 404)
+        self.assertEqual(client.post(self.list_path + 'batch-delete/', {'ids': [joined_id, foreign_id]},
+                                     format='json').status_code, 404)
+        self.assertEqual(ExecutionNode.objects.count(), 3)
+
+    def test_tester_and_member_cannot_manage_nodes(self):
+        node = self.register_node()
+        path = f"{self.list_path}{node['id']}/"
+        for client in (self.user_client('tester')[1], self.member):
+            self.assertEqual(client.get(self.list_path).status_code, 403)
+            self.assertEqual(client.post(self.list_path, {}, format='json').status_code, 403)
+            self.assertEqual(client.patch(path, {'is_enabled': False}, format='json').status_code, 403)
+            self.assertEqual(client.post(path + 'start-ticket/').status_code, 403)
+            self.assertEqual(client.post(path + 'rotate-credential/').status_code, 403)
+            self.assertEqual(client.post(self.list_path + 'batch-delete/', {'ids': [node['id']]},
+                                         format='json').status_code, 403)
 
     def test_command_connects_once_preserving_the_original_credential(self):
         node = self.register_node()

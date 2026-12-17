@@ -26,7 +26,7 @@ from .automation_scope import (
     EXECUTION_LIBRARY, MAX_CASES, AutomationScopeInput, BatchDeleteInput, CanRunAutomation, TaskConflict,
     accessible_projects, automation_cases,
 )
-from .execution_nodes import ONLINE_WINDOW, ExecutionNodeAuthentication
+from .execution_nodes import ONLINE_WINDOW, ExecutionNodeAuthentication, accessible_node_filter
 from .midscene_yaml import NATIVE_FORMAT, build_yaml, freeze_yaml, supports_yaml
 from .models import AutomationCaseReport, AutomationEvent, AutomationTask, ExecutionNode, FailureStrategy
 from .rule_issues import RuleIssueInput, legacy_issues, resolve_issues
@@ -353,11 +353,7 @@ class AutomationTaskViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
     def nodes(self, request):
         nodes = []
         vision_model = public_model(current_vision_model())
-        allowed = accessible_projects(request.user)
-        for node in ExecutionNode.objects.filter(
-            ~Q(platform=ExecutionNode.Platform.ANDROID) | Q(android_project__in=allowed),
-            Q(windows_launch__isnull=True) | Q(windows_project__in=allowed),
-        ):
+        for node in ExecutionNode.objects.filter(accessible_node_filter(request.user)):
             reason = node_block_reason(node)
             nodes.append({'id': node.pk, 'name': node.name, 'hostname': node.hostname,
                           'online': is_online(node), 'agent_version': node.agent_version,

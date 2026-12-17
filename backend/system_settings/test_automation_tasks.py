@@ -117,7 +117,7 @@ class AutomationTaskTests(DjangoTestCase):
         self.assertEqual(self.client.post(url, payload, format='json').status_code, 404)
         self.assertEqual(self.client.get(self.path + 'reports/').data['count'], 1)
 
-    def test_node_batch_delete_is_admin_only_atomic_and_keeps_task_snapshots(self):
+    def test_node_batch_delete_denies_testers_is_atomic_and_keeps_task_snapshots(self):
         path = '/api/automation/execution-nodes/'
         url = path + 'batch-delete/'
         ids = [self.node.pk, self.other_node.pk]
