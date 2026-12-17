@@ -1,9 +1,24 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { runTask } from './run.mjs'
+import { platformApi, runTask } from './run.mjs'
 import { executeDesktopCase } from './executors.mjs'
 import { nativeFormat } from './midscene-test.mjs'
+
+test('runner uses the platform that issued the session even with an old local config', () => {
+  const local = 'http://localhost:5173'
+  const origin = 'https://platform.example:8443'
+  assert.equal(platformApi(origin, local).href, origin + '/api/automation/')
+  assert.equal(platformApi(origin).href, origin + '/api/automation/')
+  assert.equal(platformApi(undefined, local).href, local + '/api/automation/')
+  assert.equal(platformApi('', local).href, local + '/api/automation/')
+})
+
+test('an invalid command URL fails before contacting the configured platform', () => {
+  for (const url of ['file:///runner', 'https://user@platform.example', 'invalid']) {
+    assert.throws(() => platformApi(url, 'http://localhost:5173'))
+  }
+})
 
 function sample(id) {
   const yaml = [

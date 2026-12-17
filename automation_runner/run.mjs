@@ -20,16 +20,22 @@ function requiredId(value) {
   return Number.isSafeInteger(value) && value > 0
 }
 
+export function platformApi(commandUrl, configUrl) {
+  // The command exchanges its ticket on this platform. Keep the session on the same origin.
+  const platform = new URL(commandUrl || configUrl)
+  if (!['http:', 'https:'].includes(platform.protocol) || platform.username || platform.password) {
+    throw new Error('平台地址需为 HTTP 或 HTTPS 地址。')
+  }
+  return new URL('/api/automation/', platform)
+}
+
 async function loadConfig() {
+  const commandUrl = process.env.AUTOMATION_PLATFORM_URL
   if (configPath === '--android') {
-    if (!token || !process.env.AUTOMATION_PLATFORM_URL) {
+    if (!token || !commandUrl) {
       throw new Error('请在平台服务器配置 AUTOMATION_PLATFORM_URL 和 AUTOMATION_NODE_TOKEN。')
     }
-    const platform = new URL(process.env.AUTOMATION_PLATFORM_URL)
-    if (!['http:', 'https:'].includes(platform.protocol) || platform.username || platform.password) {
-      throw new Error('平台地址需为 HTTP 或 HTTPS 地址。')
-    }
-    return { api: new URL('/api/automation/', platform), engine: 'midscene-android' }
+    return { api: platformApi(commandUrl), engine: 'midscene-android' }
   }
   if (!configPath || !token) throw new Error('请指定节点配置文件，并设置 AUTOMATION_NODE_TOKEN。')
   const config = JSON.parse((await readFile(configPath, 'utf8')).replace(/^\uFEFF/, ''))
@@ -43,11 +49,7 @@ async function loadConfig() {
   }
   validateWindowsLaunch(config)
   if (config.windowsLaunch && process.platform !== 'win32') throw new Error('请在 Windows 测试主机上运行桌面执行器。')
-  const platform = new URL(config.platformUrl)
-  if (!['http:', 'https:'].includes(platform.protocol) || platform.username || platform.password) {
-    throw new Error('平台地址需为 HTTP 或 HTTPS 地址。')
-  }
-  return { ...config, api: new URL('/api/automation/', platform) }
+  return { ...config, api: platformApi(commandUrl, config.platformUrl) }
 }
 
 async function request(config, path, body, { timeoutMs = 10000, signal, reportLease } = {}) {
