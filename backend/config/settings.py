@@ -147,7 +147,8 @@ AUTH_USER_MODEL = 'accounts.User'
 
 AI_MODEL_ENCRYPTION_KEY = os.environ.get('AI_MODEL_ENCRYPTION_KEY', '')
 AI_SKILL_DIRECTORY = os.environ.get('AI_SKILL_DIRECTORY', str(BASE_DIR / 'ai_skills'))
-AI_MODEL_ENCRYPTION_KEY_AUTO_CREATE = DEBUG
+# A single-server installation can provision a private key when an admin saves an API key.
+AI_MODEL_MANAGED_KEY_ENABLED = os.environ.get('AI_MODEL_MANAGED_KEY_ENABLED', 'true').lower() in {'1', 'true', 'yes'}
 AI_MODEL_ENCRYPTION_KEY_FILE = os.environ.get(
     'AI_MODEL_ENCRYPTION_KEY_FILE',
     str(BASE_DIR / '.ai-model-encryption.key'),

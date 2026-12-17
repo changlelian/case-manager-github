@@ -1,5 +1,8 @@
+import logging
+import os
 import sqlite3
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from cryptography.fernet import Fernet, InvalidToken
 from django.conf import settings
@@ -7,6 +10,8 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import IntegrityError, OperationalError, transaction
 
 from .models import AiModelConfig
+
+logger = logging.getLogger(__name__)
 
 CURRENT_MODEL_RETRY_LIMIT = 3
 CURRENT_MODEL_CONFLICT_MESSAGE = 'Unable to set current AI model due to a concurrent update'
@@ -35,51 +40,90 @@ class AiProviderTimeoutError(AiChatServiceError):
     status_code = 504
 
 
-def _fernet():
-    key = settings.AI_MODEL_ENCRYPTION_KEY
-    if key == '':
-        if not settings.AI_MODEL_ENCRYPTION_KEY_AUTO_CREATE:
-            raise ImproperlyConfigured('AI_MODEL_ENCRYPTION_KEY is required')
-        key = _load_or_create_local_encryption_key()
+class AiModelKeyError(ImproperlyConfigured):
+    """Keep the cause in server diagnostics and expose only a fixed error code."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def _parse_key(key):
     if not isinstance(key, str):
-        raise ImproperlyConfigured('AI_MODEL_ENCRYPTION_KEY is invalid')
+        raise AiModelKeyError('ai_model_key_invalid', 'AI_MODEL_ENCRYPTION_KEY is invalid')
     try:
         return Fernet(key.encode())
     except (TypeError, ValueError) as exc:
-        raise ImproperlyConfigured('AI_MODEL_ENCRYPTION_KEY is invalid') from exc
+        raise AiModelKeyError('ai_model_key_invalid', 'AI_MODEL_ENCRYPTION_KEY is invalid') from exc
 
 
-def _load_or_create_local_encryption_key():
+def _file_cipher(*, create=False):
     key_file = Path(settings.AI_MODEL_ENCRYPTION_KEY_FILE)
     try:
-        return key_file.read_text(encoding='ascii').strip()
-    except FileNotFoundError:
-        generated_key = Fernet.generate_key().decode()
-        try:
+        if create and not key_file.exists():
             key_file.parent.mkdir(parents=True, exist_ok=True)
-            with key_file.open('x', encoding='ascii') as file_handle:
-                file_handle.write(generated_key)
-            key_file.chmod(0o600)
-            return generated_key
-        except FileExistsError:
-            return key_file.read_text(encoding='ascii').strip()
-        except OSError as exc:
-            raise ImproperlyConfigured(
-                'AI_MODEL_ENCRYPTION_KEY could not be created locally',
-            ) from exc
+            # Publish only a complete key. A competing worker may win the first save.
+            with NamedTemporaryFile(dir=key_file.parent, delete_on_close=False) as temp:
+                temp.write(Fernet.generate_key())
+                temp.close()
+                try:
+                    os.link(temp.name, key_file)
+                except FileExistsError:
+                    pass
+        return _parse_key(key_file.read_text(encoding='ascii').strip())
+    except FileNotFoundError as exc:
+        raise AiModelKeyError('ai_model_key_missing', 'AI_MODEL_ENCRYPTION_KEY is required') from exc
+    except UnicodeError as exc:
+        raise AiModelKeyError('ai_model_key_invalid', 'AI_MODEL_ENCRYPTION_KEY is invalid') from exc
     except OSError as exc:
-        raise ImproperlyConfigured(
-            'AI_MODEL_ENCRYPTION_KEY could not be read locally',
+        raise AiModelKeyError(
+            'ai_model_key_unavailable', 'AI_MODEL_ENCRYPTION_KEY file is unavailable',
         ) from exc
 
 
+def _fernet(*, for_save=False):
+    configured = settings.AI_MODEL_ENCRYPTION_KEY
+    if configured != '':
+        try:
+            return _parse_key(configured)
+        except AiModelKeyError:
+            if not for_save or not settings.AI_MODEL_MANAGED_KEY_ENABLED:
+                raise
+            logger.warning('Invalid AI_MODEL_ENCRYPTION_KEY. Using the managed server key for this save.')
+    return _file_cipher(create=for_save and settings.AI_MODEL_MANAGED_KEY_ENABLED)
+
+
 def encrypt_api_key(value):
-    return _fernet().encrypt(value.encode()).decode()
+    return _fernet(for_save=True).encrypt(value.encode()).decode()
+
+
+def _cipher_for_record(token):
+    # A model saved with a local key must remain usable after the environment is repaired.
+    if settings.AI_MODEL_ENCRYPTION_KEY != '':
+        try:
+            cipher = _fernet()
+            cipher.extract_timestamp(token)
+            return cipher
+        except (InvalidToken, AiModelKeyError):
+            if not settings.AI_MODEL_MANAGED_KEY_ENABLED:
+                raise
+    cipher = _file_cipher()
+    cipher.extract_timestamp(token)
+    return cipher
+
+
+def api_key_readable(value):
+    try:
+        _cipher_for_record(value.encode())
+        return True
+    except (InvalidToken, AiModelKeyError):
+        return False
 
 
 def decrypt_api_key(value):
     try:
-        return _fernet().decrypt(value.encode()).decode()
+        token = value.encode()
+        return _cipher_for_record(token).decrypt(token).decode()
     except InvalidToken as exc:
         raise ImproperlyConfigured('Stored AI model key cannot be decrypted') from exc
 

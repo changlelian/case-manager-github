@@ -31,6 +31,7 @@ from .serializers import (
 )
 from .services import (
     AiChatServiceError,
+    AiModelKeyError,
     set_current_model,
 )
 from .skill_store import (
@@ -71,6 +72,20 @@ class AiModelConfigViewSet(viewsets.ModelViewSet):
         IsAiModelAdmin,
     ]
     http_method_names = ['get', 'post', 'patch', 'delete', 'head', 'options']
+
+    def handle_exception(self, exc):
+        if isinstance(exc, AiModelKeyError):
+            messages = {
+                'ai_model_key_missing': '服务器缺少模型加密密钥。请恢复原密钥文件，或配置 AI_MODEL_ENCRYPTION_KEY 后重启后端。',
+                'ai_model_key_invalid': '服务器的 AI_MODEL_ENCRYPTION_KEY 或密钥文件格式无效。请使用平台的 Fernet 密钥，模型服务商的 API Key 只填在本页。',
+                'ai_model_key_unavailable': '服务器无法读写模型加密密钥文件。请检查 AI_MODEL_ENCRYPTION_KEY_FILE 路径和文件权限。',
+            }
+            logger.error('AI model configuration %s failed: %s', self.action, exc.code)
+            return Response(
+                {'code': exc.code, 'detail': messages[exc.code]},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return super().handle_exception(exc)
 
     def perform_destroy(self, instance):
         with transaction.atomic():

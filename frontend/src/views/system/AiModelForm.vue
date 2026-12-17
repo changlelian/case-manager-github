@@ -59,11 +59,11 @@
           />
           <div class="field-help">
             <template v-if="isCreateMode">新建配置必须填写 API Key。</template>
-            <template v-else>
+            <template v-else-if="apiKeyConfigured">
               留空保留已配置密钥。
-              <el-tag v-if="apiKeyConfigured" type="success" effect="plain" size="small">已配置</el-tag>
-              <el-tag v-else type="info" effect="plain" size="small">未配置</el-tag>
+              <el-tag type="success" effect="plain" size="small">已配置</el-tag>
             </template>
+            <el-text v-else-if="!loading && !loadError" type="warning" size="small">原密钥无法读取，请重新填写 API Key。保存后仅更新当前模型。</el-text>
           </div>
         </el-form-item>
 
@@ -81,9 +81,17 @@
           <el-switch v-model="form.is_enabled" active-text="启用" inactive-text="禁用" />
         </el-form-item>
 
+        <el-alert
+          v-if="saveError"
+          class="error-alert"
+          type="error"
+          :title="saveError"
+          :closable="false"
+          show-icon
+        />
         <div class="form-actions">
           <el-button @click="goBack">取消</el-button>
-          <el-button type="primary" :loading="saving" @click="handleSubmit">保存</el-button>
+          <el-button type="primary" :loading="saving" :disabled="loading || !!loadError" @click="handleSubmit">保存</el-button>
         </div>
       </el-form>
     </el-card>
@@ -102,6 +110,7 @@ const formRef = ref()
 const saving = ref(false)
 const loading = ref(false)
 const loadError = ref('')
+const saveError = ref('')
 const apiKeyConfigured = ref(false)
 const originalBaseUrl = ref('')
 const families = ['qwen3', 'qwen3-vl', 'qwen2.5-vl', 'qwen4', 'doubao-vision', 'doubao-seed',
@@ -130,7 +139,7 @@ const rules = computed(() => ({
     { type: 'url', message: '请输入有效的服务地址', trigger: 'blur' },
   ],
   model_identifier: [{ required: true, message: '请输入模型标识', trigger: 'blur' }],
-  api_key: [{ required: isCreateMode.value, message: '新建配置必须输入 API Key', trigger: 'blur' }],
+  api_key: [{ required: isCreateMode.value || !apiKeyConfigured.value, whitespace: true, message: '请输入 API Key', trigger: 'blur' }],
   timeout_seconds: [{ required: true, type: 'number', message: '请输入 1 到 120 秒的超时值', trigger: 'change' }],
   step_timeout_seconds: [{ required: true, type: 'integer', min: 1, max: 3600, message: '请输入 1 到 3600 秒的整数', trigger: 'change' }],
 }))
@@ -147,6 +156,7 @@ const readErrorMessage = (error, fallback) => {
 }
 
 const resetForm = () => {
+  saveError.value = ''
   form.name = ''
   form.base_url = ''
   form.model_identifier = ''
@@ -186,17 +196,18 @@ const loadModelConfig = async () => {
 const goBack = () => router.push({ name: 'AiModelList' })
 
 const handleSubmit = async () => {
-  if (!formRef.value || loading.value) return
-  const valid = await formRef.value.validate().catch(() => false)
-  if (!valid) return
-
-  if (shouldRequireNewKey.value && !form.api_key.trim()) {
-    ElMessage.error('服务地址已变更，请重新输入 API Key。')
-    return
-  }
-
+  if (!formRef.value || loading.value || saving.value) return
   saving.value = true
+  saveError.value = ''
   try {
+    const valid = await formRef.value.validate().catch(() => false)
+    if (!valid) return
+
+    if (shouldRequireNewKey.value && !form.api_key.trim()) {
+      saveError.value = '服务地址已变更，请重新输入 API Key。'
+      return
+    }
+
     const payload = {
       name: form.name.trim(),
       base_url: form.base_url.trim(),
@@ -217,7 +228,7 @@ const handleSubmit = async () => {
     }
     goBack()
   } catch (error) {
-    ElMessage.error(readErrorMessage(error, '保存模型配置失败，请稍后重试。'))
+    saveError.value = readErrorMessage(error, '保存模型配置失败，请检查后端日志 backend_exception.log。')
   } finally {
     saving.value = false
   }

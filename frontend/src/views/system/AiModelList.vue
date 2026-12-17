@@ -27,7 +27,12 @@
         row-key="id"
         @row-click="goToEdit"
       >
-        <el-table-column prop="name" label="显示名称" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="name" label="显示名称" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ row.name }}
+            <el-tag v-if="row.api_key_configured === false" type="warning" size="small">需补填 API Key</el-tag>
+          </template>
+        </el-table-column>
         <el-table-column prop="model_identifier" label="模型标识" min-width="160" show-overflow-tooltip />
         <el-table-column label="Midscene 类型" min-width="135" show-overflow-tooltip>
           <template #default="{ row }">

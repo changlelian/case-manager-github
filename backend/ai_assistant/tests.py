@@ -1137,26 +1137,26 @@ class AiModelConfigSecurityTests(TestCase):
         self.assertIs(raised.exception, error)
         self.assertEqual(switch.call_count, 1)
 
-    @override_settings(
-        AI_MODEL_ENCRYPTION_KEY='',
-        AI_MODEL_ENCRYPTION_KEY_AUTO_CREATE=False,
-    )
+    @override_settings(AI_MODEL_ENCRYPTION_KEY='')
     def test_blank_encryption_key_is_reported_as_missing(self):
-        with self.assertRaisesRegex(
-            ImproperlyConfigured,
-            'AI_MODEL_ENCRYPTION_KEY is required',
+        with TemporaryDirectory() as directory, override_settings(
+            AI_MODEL_ENCRYPTION_KEY_FILE=Path(directory) / 'missing.key',
         ):
-            _fernet()
+            with self.assertRaisesRegex(ImproperlyConfigured, 'AI_MODEL_ENCRYPTION_KEY is required'):
+                _fernet()
 
-    def test_missing_key_bootstraps_a_persistent_local_development_key(self):
+    def test_only_an_explicit_save_bootstraps_a_persistent_local_key(self):
         with TemporaryDirectory() as temporary_directory:
             key_file = Path(temporary_directory) / 'ai-model-encryption.key'
             with override_settings(
                 AI_MODEL_ENCRYPTION_KEY='',
-                AI_MODEL_ENCRYPTION_KEY_AUTO_CREATE=True,
+                AI_MODEL_MANAGED_KEY_ENABLED=True,
                 AI_MODEL_ENCRYPTION_KEY_FILE=key_file,
             ):
-                first_fernet = _fernet()
+                with self.assertRaises(ImproperlyConfigured):
+                    decrypt_api_key('old-token')
+                self.assertFalse(key_file.exists())
+                first_fernet = _fernet(for_save=True)
                 encrypted_value = first_fernet.encrypt(b'api-key-value')
 
                 self.assertTrue(key_file.is_file())
@@ -1246,6 +1246,127 @@ class AiModelConfigApiTests(TestCase):
             decrypt_api_key(AiModelConfig.objects.get().api_key_encrypted),
             'secret-token',
         )
+
+    @override_settings(DEBUG=False, AI_MODEL_ENCRYPTION_KEY='', AI_MODEL_MANAGED_KEY_ENABLED=False)
+    def test_existing_key_file_works_for_create_and_update_without_debug(self):
+        with TemporaryDirectory() as directory:
+            key_file = Path(directory) / 'server.key'
+            key = Fernet.generate_key()
+            key_file.write_bytes(key)
+            with override_settings(AI_MODEL_ENCRYPTION_KEY_FILE=key_file):
+                response = self.admin_client.post(
+                    self.list_url, self.create_payload(model_identifier='qwen4-max'), format='json',
+                )
+                self.assertEqual(response.status_code, 201)
+                config = AiModelConfig.objects.get()
+                self.assertEqual(Fernet(key).decrypt(config.api_key_encrypted.encode()), b'secret-token')
+                response = self.admin_client.patch(
+                    self.detail_url(config), {'api_key': 'updated-token'}, format='json',
+                )
+                self.assertEqual(response.status_code, 200)
+                config.refresh_from_db()
+                self.assertEqual(decrypt_api_key(config.api_key_encrypted), 'updated-token')
+                self.assertEqual(key_file.read_bytes(), key)
+
+    @override_settings(DEBUG=False, AI_MODEL_MANAGED_KEY_ENABLED=True)
+    def test_web_writes_manage_a_persistent_key_even_with_a_broken_environment(self):
+        for configured in ('', 'x' * 113):
+            with self.subTest(configured=bool(configured)), TemporaryDirectory() as directory:
+                key_file = Path(directory) / 'server.key'
+                with override_settings(AI_MODEL_ENCRYPTION_KEY=configured, AI_MODEL_ENCRYPTION_KEY_FILE=key_file):
+                    name = 'Production' if configured else 'Development'
+                    response = self.admin_client.post(self.list_url, self.create_payload(
+                        name=name, model_identifier='qwen4-max', midscene_family='', step_timeout_seconds=300,
+                    ), format='json')
+                    self.assertEqual(response.status_code, 201)
+                    self.assertNotIn('secret-token', str(response.data))
+                    config = AiModelConfig.objects.get(pk=response.data['id'])
+                    key = key_file.read_bytes()
+                    self.assertEqual(Fernet(key).decrypt(config.api_key_encrypted.encode()), b'secret-token')
+                    response = self.admin_client.patch(
+                        self.detail_url(config), {'api_key': 'changed-token'}, format='json',
+                    )
+                    self.assertEqual(response.status_code, 200)
+                    config.refresh_from_db()
+                    self.assertEqual(key_file.read_bytes(), key)
+                    self.assertEqual(decrypt_api_key(config.api_key_encrypted), 'changed-token')
+                    with override_settings(AI_MODEL_ENCRYPTION_KEY=Fernet.generate_key().decode()):
+                        self.assertEqual(decrypt_api_key(config.api_key_encrypted), 'changed-token')
+                        self.assertTrue(self.admin_client.get(self.detail_url(config)).data['api_key_configured'])
+
+    def test_legacy_records_are_preserved_and_can_be_repaired_in_the_form(self):
+        first = self.create_model('Legacy')
+        encrypted = first.api_key_encrypted
+        with TemporaryDirectory() as directory, override_settings(
+            AI_MODEL_ENCRYPTION_KEY='x' * 113, AI_MODEL_ENCRYPTION_KEY_FILE=Path(directory) / 'server.key',
+        ):
+            data = self.admin_client.get(self.detail_url(first)).data
+            self.assertFalse(data['api_key_configured'])
+            self.assertFalse(list(Path(directory).iterdir()))
+            saved = self.admin_client.post(self.list_url, self.create_payload(), format='json')
+            self.assertEqual(saved.status_code, 201)
+            first.refresh_from_db()
+            self.assertEqual(first.api_key_encrypted, encrypted)
+            self.assertFalse(self.admin_client.get(self.detail_url(first)).data['api_key_configured'])
+            result = self.admin_client.patch(self.detail_url(first), {'api_key': 'updated'}, format='json')
+            self.assertEqual(result.status_code, 200)
+            self.assertTrue(result.data['api_key_configured'])
+            first.refresh_from_db()
+            self.assertEqual(decrypt_api_key(first.api_key_encrypted), 'updated')
+        self.assertEqual(decrypt_api_key(encrypted), 'secret-token')
+
+    def test_valid_environment_is_used_without_creating_a_file(self):
+        with TemporaryDirectory() as directory, override_settings(
+            AI_MODEL_ENCRYPTION_KEY_FILE=Path(directory) / 'server.key',
+        ):
+            response = self.admin_client.post(self.list_url, self.create_payload(), format='json')
+            self.assertEqual(response.status_code, 201)
+            self.assertFalse(list(Path(directory).iterdir()))
+
+    @override_settings(AI_MODEL_MANAGED_KEY_ENABLED=False)
+    def test_invalid_environment_key_returns_safe_actionable_error_for_both_writes(self):
+        config = self.create_model('Previous')
+        original = config.api_key_encrypted
+        invalid = 'x' * 113
+        with TemporaryDirectory() as directory:
+            key_file = Path(directory) / 'valid.key'
+            key_file.write_bytes(Fernet.generate_key())
+            with override_settings(AI_MODEL_ENCRYPTION_KEY=invalid, AI_MODEL_ENCRYPTION_KEY_FILE=key_file):
+                for method, url in [('post', self.list_url), ('patch', self.detail_url(config))]:
+                    with self.subTest(method=method):
+                        response = getattr(self.admin_client, method)(
+                            url, self.create_payload(api_key='private-provider-token'), format='json',
+                        )
+                        self.assertEqual(response.status_code, 503)
+                        self.assertEqual(response.data['code'], 'ai_model_key_invalid')
+                        self.assertIn('AI_MODEL_ENCRYPTION_KEY', response.data['detail'])
+                        self.assertNotIn(invalid, str(response.data))
+                        self.assertNotIn('private-provider-token', str(response.data))
+        config.refresh_from_db()
+        self.assertEqual(AiModelConfig.objects.count(), 1)
+        self.assertEqual(config.name, 'Previous')
+        self.assertEqual(config.api_key_encrypted, original)
+
+    @override_settings(AI_MODEL_ENCRYPTION_KEY='', AI_MODEL_MANAGED_KEY_ENABLED=False)
+    def test_key_file_errors_do_not_create_or_overwrite_anything(self):
+        with TemporaryDirectory() as directory:
+            key_file = Path(directory) / 'server.key'
+            for path, expected in [
+                (key_file, 'ai_model_key_missing'),
+                (Path(directory), 'ai_model_key_unavailable'),
+                (key_file, 'ai_model_key_invalid'),
+            ]:
+                if expected == 'ai_model_key_invalid':
+                    key_file.write_bytes(b'\xffinvalid')
+                with self.subTest(expected=expected), override_settings(AI_MODEL_ENCRYPTION_KEY_FILE=path):
+                    response = self.admin_client.post(self.list_url, self.create_payload(), format='json')
+                    self.assertEqual(response.status_code, 503)
+                    self.assertEqual(response.data['code'], expected)
+                    self.assertNotIn(directory, str(response.data))
+                    if expected == 'ai_model_key_missing':
+                        self.assertFalse(key_file.exists())
+            self.assertEqual(key_file.read_bytes(), b'\xffinvalid')
+            self.assertFalse(AiModelConfig.objects.exists())
 
     def test_automation_step_timeout_is_independent_of_request_timeout(self):
         model = self.create_model('Vision')

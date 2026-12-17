@@ -2,7 +2,7 @@ from django.db import transaction
 from rest_framework import serializers
 
 from .models import AiModelConfig
-from .services import encrypt_api_key
+from .services import api_key_readable, encrypt_api_key
 from .vision import FAMILIES, resolve_family
 from .skill_store import AiSkill, AiSkillValidationError
 
@@ -54,7 +54,7 @@ class AiModelConfigSerializer(serializers.ModelSerializer):
             self.fields['api_key'].required = False
 
     def get_api_key_configured(self, instance):
-        return bool(instance.api_key_encrypted)
+        return bool(instance.api_key_encrypted) and api_key_readable(instance.api_key_encrypted)
 
     def get_resolved_midscene_family(self, instance):
         return resolve_family(instance)

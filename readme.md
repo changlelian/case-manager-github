@@ -11,6 +11,8 @@
 
 Windows 局域网部署可参考 [MCP 一键启动与 5173 同地址接入说明](docs/mcp-windows-lan-deployment.md)。
 
+管理员可直接在「系统设置 → AI 模型管理」添加或编辑模型，详见 [网页配置与服务器升级说明](docs/ai-model-key-windows.md)。
+
 ## 更新说明
 
 ### v4.0.0（2026-12-17）

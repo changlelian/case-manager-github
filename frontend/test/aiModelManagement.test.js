@@ -139,3 +139,20 @@ test('model form warns about re-entering a key after endpoint changes', () => {
   assert.match(source, /服务地址已变更，请重新输入 API Key/)
   assert.match(source, /form\.base_url\s*!==\s*originalBaseUrl\.value/)
 })
+
+test('model form prevents concurrent saves and shows one persistent error from the server', () => {
+  const source = readSource('src/views/system/AiModelForm.vue')
+  const submit = source.slice(source.indexOf('const handleSubmit ='))
+  assert.match(submit, /if \([^)]*saving\.value\) return[\s\S]*saving\.value = true[\s\S]*await formRef\.value\.validate\(/)
+  assert.match(submit, /finally\s*\{\s*saving\.value = false/)
+  assert.match(submit, /saveError\.value = readErrorMessage\(error,/)
+  assert.match(source, /<el-alert\s+v-if="saveError"[^>]*:title="saveError"/)
+})
+
+test('unreadable keys can be replaced from the existing model form', () => {
+  const form = readSource('src/views/system/AiModelForm.vue')
+  const list = readSource('src/views/system/AiModelList.vue')
+  assert.match(list, /v-if="row\.api_key_configured === false"[^>]*>需补填 API Key/)
+  assert.match(form, /原密钥无法读取，请重新填写 API Key/)
+  assert.match(form, /isCreateMode\.value \|\| !apiKeyConfigured\.value/)
+})
