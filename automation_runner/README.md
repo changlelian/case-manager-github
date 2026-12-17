@@ -39,9 +39,34 @@ tar -xf case-runner-12.tar
 
 ### 管理员部署
 
+#### 从 Git 拉取执行器
+
+执行器 v1.35.0 的两个基础包通过 Git LFS 存放在 `automation_runner/dist/`。它们不包含节点接入信息。若服务器曾手动替换基础包，请先备份。安装 Git LFS 后，在服务器的项目根目录运行以下命令。
+
+```bash
+git lfs install --local
+git pull --ff-only origin main
+git lfs pull
+git lfs ls-files --size
+```
+
+本版的 `windows-x64.bin` 为 285,881,010 字节，`linux-x64.bin` 为 270,058,764 字节。如果文件只有一百多字节，请检查 Git LFS 是否已安装、仓库访问权限及下载连接，再执行 `git lfs pull`。如配置了 `AUTOMATION_RUNNER_DIST`，将所需基础包复制到该目录。
+
+更新服务器文件后，在「AI自动化 → 执行节点」下载节点专属文件。节点空闲且没有排队任务时，退出旧版，再启动新版。下一次心跳后核对节点上报版本。请勿提交网页下载的专属 EXE 或 TAR 文件。
+
+#### 手动更新 Windows 基础包
+
+1. 在打包电脑的项目目录中找到 `automation_runner/dist/windows-x64.bin`。不要使用网页下载的节点专属 EXE 作为基础包。
+2. 备份服务器上的同名文件，将基础包复制到服务器项目的 `automation_runner/dist/windows-x64.bin`。若配置了 `AUTOMATION_RUNNER_DIST`，请使用该目录。
+3. 分别在两台电脑的基础包目录运行 `Get-FileHash -Algorithm SHA256 .\windows-x64.bin`，确认结果一致。
+4. 更新平台前后端后，重新打开「AI自动化 → 执行节点 → 接入执行节点」。确认按钮显示「下载 Windows v1.35.0」。如果仍显示旧版本，检查提供下载的服务器及实际分发目录。
+5. 在测试电脑上下载对应节点的专属 EXE。确认节点空闲且没有排队任务，退出旧版，再运行新版。节点列表的「节点上报版本」会在下一次心跳后更新。只替换服务器文件不会升级正在运行的节点。
+
+#### 从源码构建
+
 更新前端和后端，将两个未绑定节点的基础文件放到服务器的 `automation_runner/dist/windows-x64.bin` 和 `automation_runner/dist/linux-x64.bin`。无需改表。服务器按权限生成专属下载文件，基础文件不能直接运行。使用反向代理时设置 `AUTOMATION_PUBLIC_URL` 为测试主机可访问的根地址，包含协议和非默认端口。未设置时使用请求来源，需与 `FRONTEND_URL` 或 Django 允许的主机匹配。
 
-基础文件不随 Git 提交。可以复制已构建的 dist 目录，或在安装了 Python 3.11+、Go、Node.js 22.12+ 以及支持跨平台安装依赖的 npm 的构建机上，从仓库根目录执行下列命令。首次构建需要访问 GitHub 和 npm。两个系统的包都可以在同一台机器构建。
+如需自行构建，在安装了 Python 3.11+、Go、Node.js 22.12+ 以及支持跨平台安装依赖的 npm 的构建机上，从仓库根目录执行下列命令。首次构建需要访问 GitHub 和 npm。两个系统的包都可以在同一台机器构建。
 
 ```bash
 python automation_runner/desktop/build.py

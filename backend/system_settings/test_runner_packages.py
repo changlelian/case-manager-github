@@ -196,6 +196,18 @@ class PortableRunnerTests(TestCase):
         self.assertEqual(self.worker.post(self.base+'heartbeat/', dict(
             agent_version='automation-runner/1.32.0/heartbeat'), format='json').status_code, 200)
 
+    def test_git_lfs_pointers_are_not_served_as_runners(self):
+        self.register()
+        for host in ('windows', 'linux'):
+            with self.subTest(host=host):
+                pointer = 'version https://git-lfs.github.com/spec/v1\noid sha256:' + 'a' * 64 + '\nsize 285881010\n'
+                (self.files / f'{host}-x64.bin').write_bytes(pointer.encode())
+                prepare = self.admin.post(self.path+'prepare-download/', {'host': host}, format='json')
+                for response in (prepare, self.download(host)):
+                    self.assertEqual(response.status_code, 503)
+                    self.assertIn('git lfs pull', response.data['detail'])
+        self.assertFalse(ExecutionNodeAccess.objects.exists())
+
     def test_rejected_downloads_never_create_access(self):
         self.register()
         self.assertEqual(self.download('other').status_code, 400)

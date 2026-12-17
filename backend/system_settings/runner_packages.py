@@ -51,8 +51,13 @@ def package_source(node, host):
     if node.platform == 'android' and not (node.android_project_id and node.android_package):
         raise ValidationError('请先设置 Android 项目和应用包名。')
     path = package_path(host)
-    if not path.is_file() or not path.stat().st_size:
+    if not path.is_file():
         raise PackageUnavailable()
+    size = path.stat().st_size
+    if not size:
+        raise PackageUnavailable()
+    if size <= 1024 and path.read_bytes().startswith(b'version https://git-lfs.github.com/spec/v1'):
+        raise PackageUnavailable('服务器只有 Git LFS 指针文件，请管理员在项目根目录执行 git lfs pull 下载执行器基础包。')
     return path
 
 

@@ -1,0 +1,2 @@
+automation_runner/dist/windows-x64.bin filter=lfs diff=lfs merge=lfs -text
+automation_runner/dist/linux-x64.bin filter=lfs diff=lfs merge=lfs -text
