@@ -98,7 +98,7 @@ test('Midscene Test uses beforeEach, actual ComputerAgent and an entirely offlin
       { op: 'text', text: 'A', replace: true }, { op: 'key', key: 32 }, { op: 'key', key: 32 },
       { op: 'text', text: '工位', replace: false },
     ])
-    assert.equal(device.guardAction, undefined)
+    assert.equal(device.beforeDispatch, undefined)
     const report = await caseReporter(agent)()
     assert.ok(JSON.parse(gunzipSync(report)).executions.length)
   } finally { await agent.destroy() }
@@ -135,7 +135,7 @@ test('real Midscene Test retry runs beforeEach and every approved step with fres
   const events = []
   const retry = { allowed: () => true, async restart(failure) {
     assert.equal(failure.outcome, 'failed')
-    assert.equal(first.device.guardAction, undefined)
+    assert.equal(first.device.beforeDispatch, undefined)
     await first.agent.destroy()
     return session(true)
   } }
@@ -208,7 +208,7 @@ test('Skill mode uses a single aiAct then the original aiAssert, including task 
       async aiAct() {
         if (connected) return
         for (const description of taps) {
-          await f.device.guardAction('Tap', { locate: { description } })
+          await f.device.beforeDispatch('Tap', { locate: { description } })
           calls.push(description)
         }
         connected = true
@@ -224,26 +224,18 @@ test('Skill mode uses a single aiAct then the original aiAssert, including task 
   }
 })
 
-test('Skill mode preserves explicit target, single connection and manual stop boundaries', async () => {
-  for (const [targets, reason] of [
-    [['传感器卡片 192.0.2.3'], /授权的传感器 IP/],
-    [['连接传感器', '连接传感器'], /重复连接/],
-    [['开启激光'], /禁止此操作/],
-  ]) {
-    const f = simulate(skillFixture('192.0.2.2'), { async aiAct() {
-      for (const prompt of targets) await f.device.guardAction('Tap', { locate: { prompt } })
-    } })
-    const result = await f.run()
-    assert.equal(result.outcome, 'uncertain')
-    assert.match(result.actual, reason)
-    assert.equal(f.events.length, 1)
-  }
+test('Skill limits are delivered to Midscene and a manual stop still cancels a pending dispatch', async () => {
+  const f = simulate(skillFixture('192.0.2.2'))
+  assert.ok((await f.run()).passed)
+  assert.match(f.contexts[0], /192\.0\.2\.2/)
+  assert.match(f.contexts[0], /最多连接一次/)
+  assert.match(f.contexts[0], /不得切换设备、断开、重连或操作激光/)
   const stopped = simulate(skillFixture(), { async aiAct() {
-    await stopped.device.guardAction('Tap', { locate: { prompt: '连接传感器' } })
+    await stopped.device.beforeDispatch('Tap', { locate: { prompt: '连接传感器' } })
     assert.fail('stop received before dispatch')
   } }, { waitForControl: async () => stopped.controller.abort() })
   await assert.rejects(stopped.run(), { name: 'AbortError' })
-  assert.equal(stopped.device.guardAction, undefined)
+  assert.equal(stopped.device.beforeDispatch, undefined)
 })
 
 test('real ComputerAgent and Midscene Test connect via Skill without a TCP probe and block business steps on a failed assertion', async () => {
@@ -287,7 +279,7 @@ test('Midscene may prepare the approved target, then must verify it before forma
       calls.push('prepare')
       if (peers.length) return
       for (const prompt of ['搜索传感器', '传感器卡片 ' + ip, '连接传感器']) {
-        await f.device.guardAction('Tap', { locate: { prompt } })
+        await f.device.beforeDispatch('Tap', { locate: { prompt } })
         calls.push(prompt)
       }
       peers = [ip]
@@ -340,22 +332,70 @@ test('a card marked 未连接 is a selection, not a second attempt at the connec
   } finally { await agent.destroy() }
 })
 
-test('a sensor grant cannot be reused on another target, after a connection, or on a different goal', async () => {
-  for (const [peers, taps] of [
-    [[], ['传感器卡片 192.0.2.2']], [['192.0.2.2'], ['搜索传感器']],
-    [['192.0.2.1'], ['连接传感器']], [[], ['断开连接']], [[], ['开启激光']],
-    [[], ['连接传感器']], [[], ['传感器卡片 192.0.2.1', '连接传感器', '连接传感器']],
-  ]) {
-    const f = simulate(sensorFixture(), { async aiAct() {
-      for (const prompt of taps) await f.device.guardAction('Tap', { locate: { prompt } })
-    } }, { readPeers: async () => peers })
-    assert.equal((await f.run()).outcome, 'uncertain', taps.join(','))
-    assert.equal(f.events.length, 1)
+test('task 115: the real Midscene workflow can cancel a leftover dialog and reach the original assertion', async () => {
+  const item = fixture()
+  item.preconditions = '存在支持测试使用的工件库并选择该工件库'
+  item.actions = ['打开新建 JOB 弹窗']
+  item.assertions = ['弹窗打开']
+  item.yaml_step_sizes = [2]
+  item.midscene_yaml = [
+    'beforeEach:', '  - aiAct: 根据当前画面和 Skill 准备工件库', '  - aiAssert: ' + item.preconditions,
+    'cases:', '  - name: "#1 · 连续空格"', '    steps:', '      - aiTap: 新建 JOB', '      - aiAssert: 弹窗打开',
+  ].join('\n')
+  const image = (await sharp({ create: { width: 400, height: 300, channels: 3, background: 'white' } })
+    .jpeg().toBuffer()).toString('base64')
+  const commands = []
+  const device = new WindowDevice({}, {
+    async request(data) { commands.push(data.op); return { width: 400, height: 300, image } },
+    close() {},
+  })
+  const prompt = '新建 JOB 对话框底部的「取消」按钮'
+  const replies = [
+    '<planning>关闭空白弹窗</planning><log>返回列表</log><action-type>Tap</action-type>' +
+      '<action-param-json>' + JSON.stringify({ locate: { prompt, point: [500, 750] } }) + '</action-param-json>',
+    '<planning>done</planning><complete success="true">已选中工件库</complete>',
+    '<observation>已选中</observation><data-json>{"result":true}</data-json>',
+    '{"point":[300,400]}', '<observation>已打开</observation><data-json>{"result":true}</data-json>',
+  ]
+  const model = platformModelOptions({ name: 'offline', family: 'qwen4' }, async () => {
+    assert.ok(replies.length)
+    return { choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: replies.shift() } }] }
+  })
+  const agent = new ComputerAgent(device, { generateReport: false, ...model })
+  const events = []
+  try {
+    const result = await executeDesktopCase(agent, '离线窗口', sign(item), event => events.push(event),
+      new AbortController().signal, { device })
+    assert.ok(result.passed, result.actual)
+    assert.equal(commands.filter(op => op === 'tap').length, 2)
+    assert.deepEqual(events.map(e => e.outcome), ['passed', 'passed', 'passed', 'passed'])
+    assert.equal(events[1].expected, item.preconditions)
+    assert.equal(replies.length, 0)
+  } finally { await agent.destroy() }
+})
+
+test('Windows and Android use Midscene decisions for preparation and formal actions without interpreting labels', async () => {
+  for (const android of [true, false]) {
+    const calls = []
+    const item = fixture()
+    const f = simulate(item, {
+      async aiAct() {
+        assert.equal(f.device.guardAction, undefined)
+        for (const [kind, title] of [['Tap', '新建 JOB 对话框底部的「取消」按钮'], ['KeyboardPress', 'Escape']]) {
+          await f.device.beforeDispatch(kind, { locate: { description: title }, keyName: title })
+          calls.push(title)
+        }
+      },
+      async aiTap() {
+        const title = '删除确认框中的取消按钮'
+        await f.device.beforeDispatch('Tap', { locate: { description: title } })
+        calls.push(title)
+      },
+    }, android ? { checkAndroidApp() {} } : {})
+    assert.ok((await f.run()).passed)
+    assert.deepEqual(calls, ['新建 JOB 对话框底部的「取消」按钮', 'Escape', '删除确认框中的取消按钮'])
+    assert.equal(f.device.beforeDispatch, undefined)
   }
-  const g = simulate(fixture(), { async aiAct() {
-    await g.device.guardAction('Tap', { locate: { prompt: '连接传感器' } })
-  } })
-  assert.equal((await g.run()).outcome, 'uncertain')
 })
 
 test('positive visual assertion cannot bypass missing target evidence or an exhausted action budget', async () => {
@@ -365,7 +405,7 @@ test('positive visual assertion cannot bypass missing target evidence or an exha
     assert.equal(f.events.length, 2)
   }
   const g = simulate(fixture(), { async aiAct() {
-    for (let i = 0; i < 3; i++) await g.device.guardAction('Tap', { locate: { prompt: '展开' } })
+    for (let i = 0; i < 3; i++) await g.device.beforeDispatch('Tap', { locate: { prompt: '展开' } })
   } })
   assert.equal((await g.run()).outcome, 'uncertain')
 })
@@ -379,11 +419,11 @@ test('negative formal assertion stops the case, transport exceptions stay errors
   assert.equal(g.events.length, 1)
 })
 
-test('a rejected action or transport error cannot trigger a retry or open a new session', async () => {
+test('a configured preparation budget or transport error stops without opening a new session', async () => {
   let restarts = 0
   const retry = { allowed: () => true, restart() { restarts++; throw new Error('unexpected restart') } }
   const f = simulate(fixture(), { async aiAct() {
-    await f.device.guardAction('Tap', { locate: { prompt: '删除' } })
+    for (let i = 0; i < 3; i++) await f.device.beforeDispatch()
   } }, { retry })
   assert.equal((await f.run()).outcome, 'uncertain')
   const g = simulate(fixture(), { async aiAct() { throw new Error('model service offline') } },
@@ -399,11 +439,8 @@ test('literal dollar references survive SDK parsing without access to the host e
   assert.equal(parsed.native.document.cases[0].definition.steps[0].input.value, '$' + '{{PATH}}')
 })
 
-test('unapproved writes, missing steps, context overrides and custom nodes cannot run', async () => {
+test('incorrect hashes, missing steps, context overrides and custom nodes cannot run', async () => {
   const item = fixture()
-  const f = simulate(item, { aiAct: async () => { await f.device.guardAction('Tap', { locate: { prompt: '删除' } }) } })
-  assert.equal((await f.run()).outcome, 'uncertain')
-  assert.equal(f.events.length, 1)
   await assert.rejects(readNativeCase({ ...item, yaml_sha256: 'wrong' }, false))
   for (const bad of ['javascript: "throw 1"', 'setAIContext: {target: default, context: unsafe}',
     'aiTap: {prompt: 取消, options: {context: unsafe}}', 'my.customNode: ok', 'aiAssert: 通过']) {
@@ -422,5 +459,5 @@ test('manual stop does not continue to later steps and same-module data is repla
   const stopped = simulate(item, { aiAct: async () => { stopped.controller.abort(new Error('手动停止')) } })
   await assert.rejects(stopped.run(), /手动停止/)
   assert.ok(stopped.events.length <= 1)
-  assert.equal(stopped.device.guardAction, undefined)
+  assert.equal(stopped.device.beforeDispatch, undefined)
 })

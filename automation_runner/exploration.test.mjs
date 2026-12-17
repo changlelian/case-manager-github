@@ -39,7 +39,7 @@ function fixture(replies) {
     aiQuery: async () => replies.shift(),
     async aiTap(prompt, { abortSignal }) {
       assert.equal(abortSignal, controller.signal)
-      await device.guardAction('Tap', { locate: { description: prompt } })
+      await device.beforeDispatch()
       taps.push(prompt.match(/「(.+?)」/)[1])
     },
     aiAct: () => assert.fail('exploration must never run free-form instructions'),
@@ -134,34 +134,34 @@ test('real ComputerAgent dispatches both exploratory taps without a marked scree
     assert.match(requests[2], /当前工件库.*收起箭头/)
     assert.ok(requests.every(q => !q.includes('红圈')))
     assert.equal(commands.filter(op => op === 'tap').length, 2)
-    assert.equal(device.guardAction, undefined)
+    assert.equal(device.beforeDispatch, undefined)
   } finally { await agent.destroy() }
 })
 
-test('rejects out-of-range choices, unsafe targets, mismatched modules, uncertain and forbidden actions', async () => {
-  for (const [answers, config, current] of [
+test('exploration uses Skill context without a second veto or a keyword filter on control names', async () => {
+  const f = fixture([observation, restored])
+  const label = '新建记录列表'
+  await f.run({ ...spec, targets: [label] })
+  assert.deepEqual(f.taps, [label, label])
+  assert.equal(f.events.length, 3)
+})
+
+test('exploration still requires a valid module and an in-range selection', async () => {
+  for (const [answers, config] of [
     [[{ ...observation, next: 3 }]],
-    [[], { ...spec, targets: ['启动激光'] }], [[], { ...spec, module: '其他' }],
-    [[observation, { checks: [{ id: 1, status: 'violation', reason: '禁止展开' }] }], spec,
-      { ...item, policy: { forbidden_actions: ['禁止展开'] } }],
+    [[], { ...spec, targets: ['  '] }], [[], { ...spec, module: '其他' }],
   ]) {
     const { run, taps } = fixture(answers)
-    await assert.rejects(run(config, current))
+    await assert.rejects(run(config))
     assert.equal(taps.length, 0)
   }
 })
 
-test('a cancelled or changed screen is not clicked and a missing restore never triggers a blind retry', async () => {
+test('cancellation stops the tap and a missing restore never triggers a blind retry', async () => {
   const stopped = fixture([observation])
   stopped.env.checkControl = async () => stopped.controller.abort()
   await assert.rejects(stopped.run(), { name: 'AbortError' })
   assert.equal(stopped.taps.length, 0)
-  const changed = fixture([observation])
-  const blank = await sharp(image).negate().toBuffer()
-  const images = [blank]
-  changed.env.device.screenshotBase64 = async () => images.shift().toString('base64')
-  await assert.rejects(changed.run(), /已变化/)
-  assert.equal(changed.taps.length, 0)
   const lost = fixture([observation])
   const tap = lost.env.agent.aiTap
   lost.env.agent.aiTap = async (...args) => {
@@ -170,6 +170,6 @@ test('a cancelled or changed screen is not clicked and a missing restore never t
   }
   await assert.rejects(lost.run(), error => error.unsettled === true)
   assert.equal(lost.taps.length, 1)
-  assert.equal(lost.env.device.guardAction, undefined)
+  assert.equal(lost.env.device.beforeDispatch, undefined)
   assert.equal(lost.contexts.at(-1), lost.contexts[0])
 })

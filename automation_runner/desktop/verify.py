@@ -26,7 +26,7 @@ def inspect_bundle(path, target):
         files = archive.namelist()
         for file in ('resources/app/main.cjs', 'runner/desktop/main.cjs', 'runner/desktop/headless.mjs',
                      'runner/run.mjs', 'runner/platform-retry.mjs', 'runner/midscene-test.mjs',
-                     'runner/native-actions.mjs', 'runner/skill-context.mjs',
+                     'runner/skill-context.mjs', 'runner/exploration.mjs',
                      'runner/node_modules/@midscene/android/package.json'):
             assert file in files, file
         assert any('sharp-' + ('win32' if target == 'windows' else 'linux') + '-x64/' in f

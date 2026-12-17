@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto'
 import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { isIPv4 } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { collectWorkflowDocument, runWorkflowDocument } from '@midscene/test'
 import { createMidsceneNodes } from '@midscene/test/midscene'
 import { applySkillContext } from './skill-context.mjs'
-import { nativeActions } from './native-actions.mjs'
 
 export const nativeFormat = 'midscene-test/v1'
 const allowed = new Set(['aiAct', 'aiTap', 'aiInput', 'aiKeyboardPress', 'aiWaitFor', 'aiAssert'])
@@ -13,6 +13,27 @@ const allowed = new Set(['aiAct', 'aiTap', 'aiInput', 'aiKeyboardPress', 'aiWait
 function resolver(agentClass, getAgent) {
   const nodes = createMidsceneNodes({ agentClass, getAgent })
   return name => allowed.has(name) ? nodes.find(node => node.name === name) : undefined
+}
+
+// Validate the published task once. Midscene owns the actions within the node.
+function validateSensorPlan(item, beforeEach, android) {
+  const sensor = item.policy.preparation?.sensor
+  if (!sensor) return
+  const grants = item.skills.filter(s => s.kind === 'overview').map(s => s.rules)
+    .filter(r => r?.prepare_sensor || r?.reuse_sensor_ip)
+  const bySkill = sensor.mode === 'skill'
+  const authorized = grants.length && grants.every(r => (r.prepare_sensor === true) === bySkill &&
+    (r.reuse_sensor_ip || '') === (sensor.ip || ''))
+  const index = beforeEach.findIndex((s, i) => s.node === 'aiAct' &&
+    (!sensor.ip || s.input.prompt.includes(sensor.ip)) && beforeEach[i + 1]?.node === 'aiAssert' &&
+    beforeEach[i + 1].input.prompt === sensor.condition)
+  if (android || !authorized || index < 0 || (!bySkill && (sensor.mode || !sensor.ip)) ||
+      (sensor.ip && !isIPv4(sensor.ip))) {
+    throw new Error('传感器准备缺少匹配的 Windows 目标、应用概览授权或前置断言。')
+  }
+  // Only old plans that explicitly opted into TCP verification need a second
+  // source of evidence after the original assertion.
+  if (!bySkill) return { ip: sensor.ip, assertion: index + 1 }
 }
 
 // The public collector accepts a filename. Never let the document choose
@@ -86,20 +107,20 @@ export async function readNativeCase(item, android) {
   const end = item.policy.completion_condition ?? []
   if (offset + end.length !== single.steps.length || end.some((s, i) =>
     single.steps[offset + i].node !== 'aiAssert' || single.steps[offset + i].input.prompt !== s)) fail('结束条件不一致。')
-  return { ...item, native: { document, agentClass, positions, android } }
+  const legacyPeer = validateSensorPlan(item, beforeEach, android)
+  return { ...item, native: { document, agentClass, positions, android, legacyPeer } }
 }
 
 export async function runNativeCase(agent, targetName, item, record, signal, options) {
-  const { document, agentClass, positions, android } = item.native
+  const { document, agentClass, positions, android, legacyPeer } = item.native
   const { onPreparation, retry } = options
-  let { device } = options
+  let { device, readPeers } = options
   signal.throwIfAborted()
   const config = item.policy.preparation
   if (config && (!Number.isInteger(config.max_actions) || config.max_actions < 1 || config.max_actions > 10 ||
       !Number.isInteger(config.timeout_seconds) || config.timeout_seconds < 1 || config.timeout_seconds > 600)) {
     throw new Error('前置准备次数或时限无效。')
   }
-  let actions
   const timeout = new AbortController()
   const execution = AbortSignal.any([signal, timeout.signal])
   let timer, current, failure, stopped
@@ -116,39 +137,44 @@ export async function runNativeCase(agent, targetName, item, record, signal, opt
     current.signal = AbortSignal.any([execution, ctx.signal])
     return agent
   })
-  function bindAttempt(readPeers) {
+  function bindAttempt() {
+    if (legacyPeer && !readPeers) throw new Error('旧版指定 IP 任务需要 Windows TCP 核验能力。')
     const mode = applySkillContext(agent, targetName, android, item)
     console.info('用例 #' + item.id + ' · Midscene Test · Skill 上下文' + mode)
-    actions = nativeActions(item, readPeers, device)
     if (!device) return
-    device.guardAction = async (type, args) => {
-      // Do not act on a model response while the stop/lease check is reconnecting.
+    let prepared = 0
+    // Only task control and the configured budget. No locator, action type,
+    // input value or business text is passed to the runner here.
+    device.beforeDispatch = async () => {
       await options.waitForControl?.()
       assertActive()
-      try { await actions.before(current, type, args) } catch (err) { stopped = err; throw err }
-      assertActive()
+      current.signal.throwIfAborted()
+      if (current.preIndex != null && config && ++prepared > config.max_actions) {
+        stopped = new Error('已达到平台设置的前置准备操作次数上限（' + config.max_actions + ' 次）。')
+        throw stopped
+      }
     }
   }
   try {
-    bindAttempt(options.readPeers)
+    bindAttempt()
     const run = await runWorkflowDocument(document, {
       resolveNode, signal: execution,
       retry: retry ? 1 : 0,
-      // Midscene decides whether a failed attempt can be repeated. Never
-      // replay a guard rejection, a transport failure or an interrupted action.
+      // Midscene owns retries unless the task was stopped or lost its session.
       isFatalError: () => Boolean(stopped || (retry && !retry.allowed())),
       async onCaseResult(attempt) {
         if (attempt.retryDecision?.decision !== 'retry') return
         endPreparation()
         assertActive()
-        if (device) delete device.guardAction
+        if (device) delete device.beforeDispatch
         const next = await retry.restart(failure)
         assertActive()
         agent = next.agent
         targetName = next.targetName
         device = next.device
+        readPeers = next.readPeers
         current = failure = undefined
-        bindAttempt(next.readPeers)
+        bindAttempt()
       },
       onStepStart({ case: info }) {
         assertActive()
@@ -162,12 +188,18 @@ export async function runNativeCase(agent, targetName, item, record, signal, opt
         const index = pre ? undefined : positions[info.stepIndex]
         const label = pre ? '前置条件 ' + (info.stepIndex + 1) : index == null ? '结束检查' : '步骤 ' + (index + 1)
         const prefix = retry ? (info.attemptIndex ? '重试 · ' : '首次 · ') : ''
-        current = { ...step, label: prefix + label, action: item.actions[index], effects: new Set(), preIndex: pre ? info.stepIndex : null }
+        current = { input: step.input, label: prefix + label, preIndex: pre ? info.stepIndex : null }
       },
       async onStepResult(_, step) {
         if (step.status === 'not-run') return
-        if (!stopped && step.status === 'success') {
-          try { await actions.after(current) } catch (err) { stopped = err }
+        if (!stopped && legacyPeer && current.preIndex === legacyPeer.assertion && step.status === 'success') {
+          try {
+            const peers = await readPeers(current.signal)
+            current.signal.throwIfAborted()
+            if (peers.length !== 1 || peers[0] !== legacyPeer.ip) {
+              stopped = new Error('未能核实客户端已连接指定传感器 ' + legacyPeer.ip + '，未进入正式步骤。')
+            }
+          } catch (err) { stopped = err }
         }
         const data = step.output?.data
         const mismatch = step.node === 'aiAssert' && data?.pass === false
@@ -181,8 +213,7 @@ export async function runNativeCase(agent, targetName, item, record, signal, opt
         try { await record(event) } catch (error) { stopped = error; throw error }
       },
     }).catch(error => {
-      // A guard may reject a visually successful step. Preserve the recorded
-      // verdict when Midscene wraps that stop at the next node boundary.
+      // Preserve the recorded stop when Midscene wraps it at the next node boundary.
       if (failure?.outcome === 'uncertain' && stopped && error.cause === stopped &&
           error.code === 'WORKFLOW_EXECUTION_FAILURE') return error.result
       throw error
@@ -201,6 +232,6 @@ export async function runNativeCase(agent, targetName, item, record, signal, opt
     return { passed: true, actual: result.attempts?.length > 1 ? '重启后从头重试通过。' : 'Midscene Test 全部步骤通过。', expected: item.expected }
   } finally {
     endPreparation()
-    if (device) delete device.guardAction
+    if (device) delete device.beforeDispatch
   }
 }

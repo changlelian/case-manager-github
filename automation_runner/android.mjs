@@ -45,7 +45,7 @@ export class AppDevice extends AndroidDevice {
           if (['AndroidHomeButton', 'AndroidRecentAppsButton'].includes(action.name)) {
             throw new Error('测试中不允许切换应用。')
           }
-          const accepted = await this.guardAction?.(action.name, args[0])
+          const accepted = this.beforeDispatch ? await this.beforeDispatch() : await this.guardAction?.(action.name, args[0])
           if (this.guardApp) await this.guardApp()
           args[1]?.signal?.throwIfAborted()
           const result = await action.call(...args)
