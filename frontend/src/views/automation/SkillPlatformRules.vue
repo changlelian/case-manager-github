@@ -11,7 +11,7 @@
         </el-form-item>
         <el-form-item v-if="policy.enabled" label="列表权限">
           <el-select v-model="policy.list_mode" aria-label="列表权限" style="width: 168px">
-            <el-option label="仅常规导航" value="off" />
+            <el-option label="关闭列表操作" value="off" />
             <el-option label="只读查找" value="read" />
             <el-option label="查找并按用例选择" value="select" />
           </el-select>
@@ -24,25 +24,23 @@
           <el-input-number v-model="policy.timeout_seconds" aria-label="准备时限（秒）" controls-position="right"
             :min="10" :max="600" :precision="0" />
         </el-form-item>
-        <el-form-item v-if="policy.enabled && policy.list_mode === 'select'" label="允许新建测试工件库">
-          <el-switch v-model="policy.allow_test_data" aria-label="允许新建测试工件库" />
-        </el-form-item>
         <el-form-item>
-          <el-button type="primary" :loading="saving" :disabled="policy.enabled && (!policy.max_actions || !policy.timeout_seconds || (policy.list_mode === 'select' && policy.allow_test_data && policy.max_actions < 9))"
+          <el-button type="primary" :loading="saving" :disabled="policy.enabled && (!policy.max_actions || !policy.timeout_seconds)"
             @click="savePolicy">保存设置</el-button>
         </el-form-item>
       </el-form>
-      <p v-if="policy.enabled">执行前先检查应用是否就绪。对允许操作的用例前置条件，Midscene 按原顺序先准备、再断言。已满足时跳过操作，仍会核验。所有前置条件通过后才执行正式步骤。</p>
-      <p v-if="policy.enabled && policy.list_mode !== 'off'">列表查找会结合用例和 Skill 核对选项。<template v-if="policy.list_mode === 'select'">仅在前置条件明确指定当前选项时选择唯一匹配的已有记录。</template><template v-else>只读查找不会切换选项。</template></p>
-      <p v-if="policy.enabled && policy.list_mode === 'select' && policy.allow_test_data" class="creation-note">
-        仅适用于旧版 Windows 执行流程。Midscene Test 不会自动创建缺失的数据。旧版最多操作次数需设为 9 或 10，前置条件分两行填写，例如 <code>当前库为“测试_示例”。</code> 和
-        <code>允许自动新建测试工件库“测试_示例”。</code> 名称须以「测试_」开头。完整清单中缺失时才可新建，操作员为「自动化测试」。记录会保留，请勿在生产环境启用。
-      </p>
-      <p v-if="policy.enabled">用例要求传感器已连接时，可在应用概览 Skill 的「执行约束」中选择「按 Skill 自动准备」。已连接时复用，发现多台设备时需指定目标 IP。</p>
+      <p v-if="policy.enabled">从执行器 v1.36 起，每条用例开始前先检查页面，即使没有填写前置条件。保留本条需要的页面，必要时关闭空白弹窗、收起菜单或返回起始页面。遇到未保存的修改或无法安全恢复时暂停任务。</p>
+      <p v-if="policy.enabled">页面恢复最多操作 3 次，限时 90 秒。上方设置更低时按较低值执行。恢复和前置准备分别计数、计时。</p>
+      <template v-if="policy.enabled">
+        <p>执行器 v1.37 起，Midscene 根据用例、测试数据、Skill 和当前画面逐条处理前置条件，先准备、再断言。已满足时直接核验，不提前执行正式步骤。</p>
+        <p class="operation-note">前置准备可能登录或切换账号、增删业务数据、提交订单或操作硬件。请使用测试环境，并在 Skill 中写明禁止操作。</p>
+        <p v-if="policy.list_mode === 'select'">需要的记录不存在时可按用例创建。同名时结合测试数据和记录详情选择。</p>
+        <p v-else-if="policy.list_mode === 'read'">列表仅可只读查找，不切换选项。</p>
+        <p>搜索和首次连接传感器仍需在应用概览 Skill 的「执行约束」中配置。</p>
+      </template>
       <p v-else-if="!loading">关闭后只核验前置条件，未通过时阻塞当前用例。</p>
       <p>保存后对新建任务生效。重跑保留原任务的脚本和规则。</p>
     </div>
-    <p>执行器只会在授权范围内操作，Skill 正文不能授予设备权限。</p>
   </section>
 </template>
 
@@ -73,7 +71,7 @@ async function savePolicy() {
   try {
     Object.assign(policy, await savePreparationPolicy({
       enabled: policy.enabled, max_actions: policy.max_actions ?? 10, timeout_seconds: policy.timeout_seconds ?? 180,
-      list_mode: policy.list_mode, allow_test_data: policy.enabled && policy.list_mode === 'select' && !!policy.allow_test_data,
+      list_mode: policy.list_mode,
     }))
     ElMessage.success('已保存，对新建任务生效')
   } catch {
@@ -91,7 +89,7 @@ onMounted(loadPolicy)
 .preparation-policy .el-form-item { margin-bottom: 6px; margin-right: 20px; }
 .preparation-policy .el-input-number { width: 108px; }
 .preparation-policy p { margin-top: 6px; line-height: 1.6; }
-.preparation-policy .creation-note { color: var(--el-color-warning-dark-2); }
+.preparation-policy .operation-note { color: var(--el-color-warning-dark-2); }
 h3 { display: flex; gap: 10px; align-items: center; margin: 5px 0 12px; font-size: 15px; }
 p { font-size: 13px; color: var(--el-text-color-regular); margin: 12px 0 0; }
 </style>

@@ -1,6 +1,6 @@
 {
   "name": "case-manager-automation-runner",
-  "version": "1.35.0",
+  "version": "1.37.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node run.mjs",
     "android": "node run.mjs --android",
-    "test": "node --test desktop/desktop.test.mjs run.test.mjs midscene-test.test.mjs midscene-yaml.test.mjs executors.test.mjs button-state.test.mjs step-guard.test.mjs android.test.mjs windows.test.mjs window-device.test.mjs platform-model.test.mjs report.test.mjs exploration.test.mjs preparation.test.mjs dropdown-state.test.mjs window-controls.test.mjs"
+    "test": "node --test desktop/desktop.test.mjs run.test.mjs midscene-test.test.mjs page-recovery.test.mjs midscene-yaml.test.mjs executors.test.mjs button-state.test.mjs step-guard.test.mjs android.test.mjs windows.test.mjs window-device.test.mjs platform-model.test.mjs report.test.mjs exploration.test.mjs preparation.test.mjs dropdown-state.test.mjs window-controls.test.mjs"
   },
   "dependencies": {
     "@midscene/android": "1.19.2",

@@ -7,12 +7,12 @@ from django.db.models import Q
 from rest_framework import serializers
 
 from .models import ApplicationSkill, SystemSetting
+from .sensor_intent import check_only_reason, connection_goal, needs_initial_connection
 
 
 PREPARATION_KEY = 'automation.preconditions'
 DEFAULT_PREPARATION = {
     'enabled': True, 'max_actions': 10, 'timeout_seconds': 180, 'list_mode': 'select',
-    'allow_test_data': False,
 }
 
 
@@ -21,18 +21,16 @@ class PlatformPreparationSerializer(serializers.Serializer):
     max_actions = serializers.IntegerField(min_value=1, max_value=10)
     timeout_seconds = serializers.IntegerField(min_value=10, max_value=600)
     list_mode = serializers.ChoiceField(choices=('off', 'read', 'select'), default='select')
-    allow_test_data = serializers.BooleanField(default=False)
+    # Accept the retired field from stored settings and old clients without applying it.
+    allow_test_data = serializers.BooleanField(required=False)
 
     def validate(self, attrs):
-        if attrs['allow_test_data'] and (not attrs['enabled'] or attrs['list_mode'] != 'select'):
-            raise serializers.ValidationError('创建测试数据须启用自动准备和按用例选择。')
-        if attrs['allow_test_data'] and attrs['max_actions'] < 9:
-            raise serializers.ValidationError('新建测试工件库及前后清单核对需要至少 9 次操作预算。')
+        attrs.pop('allow_test_data', None)
         return attrs
 
     def to_internal_value(self, data):
         if isinstance(data, dict) and set(data) - self.fields.keys():
-            raise serializers.ValidationError({'detail': '仅支持设置自动准备开关、次数、时限、列表和测试数据权限。'})
+            raise serializers.ValidationError({'detail': '仅支持设置自动准备开关、次数、时限和列表权限。'})
         return super().to_internal_value(data)
 
 
@@ -49,40 +47,43 @@ def platform_preparation():
 
 
 def _sensor_preparation(snapshot, issues):
-    """Grant one explicit connection goal, never a connection test or an arbitrary device."""
+    """Return a single authorized goal or a non-blocking explanation for the preview."""
+    pre = snapshot['preconditions']
+    candidates = [s for s in lines(pre) if needs_initial_connection(s)]
+    if not candidates or snapshot['policy'].get('sensor_setup'):
+        return {}
+    if len(candidates) != 1:
+        return {'sensor_check_reason': '存在多条传感器连接条件，无法确定唯一目标'}
+    goal = candidates[0]
     grants = [(s.get('rules') or {}) for s in snapshot.get('skills', []) if s['kind'] == 'overview']
     targets = {(r.get('prepare_sensor') is True, r.get('reuse_sensor_ip') or '') for r in grants
                if r.get('prepare_sensor') or r.get('reuse_sensor_ip')}
-    if not targets or snapshot['policy'].get('sensor_setup'):
-        return
-    pre = snapshot['preconditions']
-    goals = [s for s in lines(pre) if '传感器' in s and re.search(r'已连接|连接成功|已连上|已接通', s)]
-    if len(goals) != 1 or re.search(r'未连接|不连接|禁止连接|无需连接|断开|掉线|重连|重新连接|切换设备|手动连接|必须执行', pre):
-        return
-    intent = '\n'.join([snapshot.get('title', ''), snapshot.get('module', ''), *snapshot.get('actions', []),
-                        snapshot.get('expected', '')])
-    if re.search(r'搜索传感器|连接|切换设备|断开|掉线|重连|通讯测试|操作设备', intent):
-        return
+    if not targets:
+        return {'sensor_check_reason': '匹配的已发布应用概览未授权自动连接'}
+    if reason := check_only_reason(snapshot, goal):
+        return {'sensor_check_reason': reason}
     if len(targets) != 1:
         if any(mode for mode, _ in targets):
             issues.append('应用概览 Skill 的传感器连接方式或目标 IP 不一致，请统一后再执行')
-        return
+        return {'sensor_check_reason': '应用概览中的连接方式或目标 IP 不一致'}
     by_skill, ip = targets.pop()
+    if not connection_goal(goal, legacy=not by_skill):
+        return {'sensor_check_reason': '前置条件没有明确要求目标传感器处于已连接状态'}
     if ip:
         try:
             ipaddress.IPv4Address(ip)
         except ValueError:
-            return
+            return {'sensor_check_reason': '目标 IP 格式无效'}
     forbidden = '\n'.join(snapshot['policy'].get('forbidden_actions', []))
     if by_skill:
         # A ban on disconnecting an existing device does not ban a first connection.
         forbidden = re.sub(r'断开(?:已有|当前)?(?:传感器)?连接|重新连接|重连|切换设备|断开', '', forbidden)
     if re.search(r'搜索传感器|连接|切换设备|断开|掉线|重连|通讯测试|操作设备', forbidden):
-        return
+        return {'sensor_check_reason': '已发布的 Skill 禁止相关设备操作'}
     data = snapshot.get('test_data') or ''
     if by_skill:
         # Do not treat an application version or an unrelated server address as the device.
-        declarations = [goals[0], *(line for line in lines(data)
+        declarations = [goal, *(line for line in lines(data)
                         if re.search(r'传感器|目标|设备|^\s*(?:IP\b|\d+\.)', line, re.I))]
         address_text = re.sub(r'(?:版本|version|v)\s*[:：]?\s*\d+(?:\.\d+){3}', '', '\n'.join(declarations), flags=re.I)
     else:
@@ -91,10 +92,10 @@ def _sensor_preparation(snapshot, issues):
     if any(address != ip for address in addresses):
         if by_skill:
             issues.append('用例中有未匹配的 IP，请核对前置条件、测试数据与应用概览 Skill 的目标 IP')
-        return
+        return {'sensor_check_reason': '用例与应用概览的目标 IP 不一致'}
     if by_skill:
-        return {'mode': 'skill', 'condition': goals[0], **({'ip': ip} if ip else {})}
-    return {'ip': ip, 'condition': goals[0]}
+        return {'sensor': {'mode': 'skill', 'condition': goal, **({'ip': ip} if ip else {})}}
+    return {'sensor': {'ip': ip, 'condition': goal}}
 
 
 def apply_preparation(snapshot, settings, *, for_plan=False, issues=None):
@@ -103,19 +104,10 @@ def apply_preparation(snapshot, settings, *, for_plan=False, issues=None):
         return
     policy = snapshot['policy']
     policy['preparation'] = {
-        'mode': 'case', 'planner': 'midscene',
+        'mode': 'goal', 'planner': 'midscene', 'list_mode': settings.get('list_mode', 'off'),
         'max_actions': settings['max_actions'], 'timeout_seconds': settings['timeout_seconds'],
     }
-    if sensor := _sensor_preparation(snapshot, issues if issues is not None else []):
-        policy['preparation']['sensor'] = sensor
-    if settings.get('list_mode', 'off') != 'off' and re.search(
-        r'列表|清单|下拉|选中|当前.{0,16}(?:为|是|选择)|list\b|dropdown\b', snapshot['preconditions'], re.I
-    ):
-        policy['preparation']['list_mode'] = settings['list_mode']
-        if settings.get('allow_test_data') and settings['list_mode'] == 'select' and re.search(
-            r'允许自动新建测试工件库“[^”\r\n]+”', snapshot['preconditions']
-        ):
-            policy['preparation']['allow_test_data'] = True
+    policy['preparation'].update(_sensor_preparation(snapshot, issues if issues is not None else []))
     policy['check_preconditions'] = True
     if not for_plan and policy['verification'] == 'auto':
         policy['verification'] = 'final'
@@ -262,7 +254,7 @@ def prepare_case(case, published, *, for_plan=False):
     if verification == 'step' and len(steps) != len(expected):
         issues.append(f'逐步验证需要步骤和预期逐行对应，当前有 {len(steps)} 个步骤、{len(expected)} 条预期')
     return {
-        'id': case.pk, 'title': case.title, 'module': case.module,
+        'id': case.pk, 'title': case.title, 'module': case.module, 'test_item': getattr(case, 'test_item', ''),
         'preconditions': case.preconditions, 'steps': case.steps, 'test_data': case.test_data,
         'expected': case.expected, 'skills': skills, 'policy': policy,
         'actions': steps, 'assertions': expected if verification == 'step' else [],

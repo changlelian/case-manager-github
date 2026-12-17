@@ -198,33 +198,33 @@ class AutomationTaskTests(DjangoTestCase):
         self.node.agent_version = 'automation-runner/1.19/midscene-desktop'
         self.node.save()
         preview = self.client.post(self.path + 'preview/', self.payload, format='json').data
-        self.assertIn('1.21', preview['issues'][0])
-        self.node.agent_version = 'automation-runner/1.21/midscene-desktop'
+        self.assertIn('1.37', preview['issues'][0])
+        self.node.agent_version = 'automation-runner/1.37/midscene-desktop'
         self.node.save()
         self.create()
-        self.target.update(engine='midscene-desktop', model_source='platform', preparation=True, case_preparation=True)
+        self.target.update(engine='midscene-desktop', model_source='platform', midscene_yaml=True,
+                           midscene_test='midscene-test/v1', page_recovery=True)
         self.assertEqual(self.claim(self.worker).status_code, 409)
-        self.target['list_preparation'] = True
-        self.assertEqual(self.claim(self.worker).status_code, 409)
-        self.target['midscene_preparation'] = True
+        self.target['goal_preparation'] = True
         job = self.claim(self.worker).data
         self.assertEqual(job['cases'][0]['policy']['preparation']['planner'], 'midscene')
         self.assertEqual(job['cases'][0]['policy']['preparation']['list_mode'], 'select')
 
     def test_preparation_requires_capable_worker_and_records_blocked_separately(self):
-        spec = {'mode': 'case', 'planner': 'midscene', 'max_actions': 10, 'timeout_seconds': 180}
+        spec = {'mode': 'goal', 'planner': 'midscene', 'list_mode': 'select', 'max_actions': 10, 'timeout_seconds': 180}
         self.case.preconditions = '已进入设置页'
         self.case.save()
         self.node.agent_version = 'automation-runner/1.17/midscene-desktop'
         self.node.save()
         issues = self.client.post(self.path + 'preview/', self.payload, format='json').data['issues']
-        self.assertIn('1.21', issues[0])
-        self.node.agent_version = 'automation-runner/1.21/midscene-desktop'
+        self.assertIn('1.37', issues[0])
+        self.node.agent_version = 'automation-runner/1.37/midscene-desktop'
         self.node.save()
         pk = self.create()
         self.target.update(engine='midscene-desktop', model_source='platform', preparation=True)
         self.assertEqual(self.claim(self.worker).status_code, 409)
-        self.target.update(case_preparation=True, list_preparation=True, midscene_preparation=True)
+        self.target.update(midscene_yaml=True, midscene_test='midscene-test/v1', page_recovery=True,
+                           goal_preparation=True)
         job = self.claim(self.worker).data
         self.assertEqual(job['cases'][0]['preconditions'], self.case.preconditions)
         self.assertEqual(job['cases'][0]['policy']['preparation'], spec)
@@ -238,6 +238,21 @@ class AutomationTaskTests(DjangoTestCase):
         row = self.client.get(self.path + 'reports/').data['results'][0]
         self.assertEqual((row['blocked'], row['failed'], row['errors'], row['uncertain']), (1, 0, 0, 0))
         self.assertEqual(self.client.get(self.path + str(pk) + '/report/').data[0]['outcome'], 'blocked')
+
+    def test_frozen_legacy_preparation_still_checks_runner_capabilities(self):
+        pk = self.create()
+        stored = AutomationTask.objects.get(pk=pk)
+        spec = {'mode': 'case', 'planner': 'midscene', 'list_mode': 'select', 'max_actions': 10,
+                'timeout_seconds': 180}
+        stored.cases[0].update(preconditions='列表里没有同名记录')
+        stored.cases[0]['policy'].update(preparation=spec, check_preconditions=True, verification='final')
+        stored.save(update_fields=['cases'])
+        self.target.update(engine='midscene-desktop', model_source='platform', preparation=True, case_preparation=True)
+        self.assertEqual(self.claim(self.worker).status_code, 409)
+        self.target['list_preparation'] = True
+        self.assertEqual(self.claim(self.worker).status_code, 409)
+        self.target['midscene_preparation'] = True
+        self.assertEqual(self.claim(self.worker).data['cases'][0]['policy']['preparation'], spec)
 
     def test_original_snapshot_still_requires_its_explicit_controls(self):
         pk = self.create()

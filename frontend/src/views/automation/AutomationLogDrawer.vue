@@ -101,7 +101,7 @@
           </div>
           <SkillRuleIssues :events="visibleEvents" :cases="caseRows" @evidence="openEvidence" />
           <details v-for="item in assertionIssues" :key="item.id" class="assertion" :open="assertionIssues.length === 1">
-            <summary>{{ item.outcome === 'blocked' ? '前置条件' : '预期与实际对比' }}</summary>
+            <summary>{{ item.actual?.startsWith('页面恢复未完成') ? '页面恢复' : item.outcome === 'blocked' ? '前置条件' : '预期与实际对比' }}</summary>
             <div class="comparison">
               <div><b>预期结果</b><p>{{ item.expected || '—' }}</p></div>
               <div><b>实际结果</b><p>{{ item.actual }}</p></div>

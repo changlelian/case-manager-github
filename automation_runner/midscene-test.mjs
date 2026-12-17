@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { collectWorkflowDocument, runWorkflowDocument } from '@midscene/test'
 import { createMidsceneNodes } from '@midscene/test/midscene'
 import { applySkillContext } from './skill-context.mjs'
+import { recoverPage } from './page-recovery.mjs'
 
 export const nativeFormat = 'midscene-test/v1'
 const allowed = new Set(['aiAct', 'aiTap', 'aiInput', 'aiKeyboardPress', 'aiWaitFor', 'aiAssert'])
@@ -123,9 +124,14 @@ export async function runNativeCase(agent, targetName, item, record, signal, opt
   }
   const timeout = new AbortController()
   const execution = AbortSignal.any([signal, timeout.signal])
-  let timer, current, failure, stopped
+  let timer, current, failure, stopped, recoveryBlock
+  let preparing = false
   const endPreparation = () => {
     clearTimeout(timer)
+    if (preparing) {
+      preparing = false
+      applySkillContext(agent, targetName, android, item)
+    }
     onPreparation?.(undefined)
   }
   const assertActive = () => {
@@ -137,10 +143,16 @@ export async function runNativeCase(agent, targetName, item, record, signal, opt
     current.signal = AbortSignal.any([execution, ctx.signal])
     return agent
   })
-  function bindAttempt() {
+  async function bindAttempt(restarted = false) {
     if (legacyPeer && !readPeers) throw new Error('旧版指定 IP 任务需要 Windows TCP 核验能力。')
     const mode = applySkillContext(agent, targetName, android, item)
     console.info('用例 #' + item.id + ' · Midscene Test · Skill 上下文' + mode)
+    if (item.policy.page_recovery) {
+      recoveryBlock = await recoverPage({ agent, device, item, record, signal: execution, onPreparation,
+        checkControl: options.waitForControl, preserve: !restarted && item.native.preservePage })
+      assertActive()
+      if (recoveryBlock) throw new Error(recoveryBlock.actual)
+    }
     if (!device) return
     let prepared = 0
     // Only task control and the configured budget. No locator, action type,
@@ -156,7 +168,7 @@ export async function runNativeCase(agent, targetName, item, record, signal, opt
     }
   }
   try {
-    bindAttempt()
+    await bindAttempt()
     const run = await runWorkflowDocument(document, {
       resolveNode, signal: execution,
       retry: retry ? 1 : 0,
@@ -174,12 +186,16 @@ export async function runNativeCase(agent, targetName, item, record, signal, opt
         device = next.device
         readPeers = next.readPeers
         current = failure = undefined
-        bindAttempt()
+        await bindAttempt(true)
       },
       onStepStart({ case: info }) {
         assertActive()
         const pre = info.phase === 'beforeEach'
         if (pre && info.stepIndex === 0 && config) {
+          if (config.mode === 'goal') {
+            preparing = true
+            applySkillContext(agent, targetName, android, item, true)
+          }
           timer = setTimeout(() => timeout.abort(new Error('前置准备超时，未开始正式步骤。')), config.timeout_seconds * 1000)
           onPreparation?.(execution)
         }
@@ -230,6 +246,10 @@ export async function runNativeCase(agent, targetName, item, record, signal, opt
       throw new Error(result?.run?.executionErrors?.[0]?.message || result?.notRunReason || 'Midscene Test 执行异常。')
     }
     return { passed: true, actual: result.attempts?.length > 1 ? '重启后从头重试通过。' : 'Midscene Test 全部步骤通过。', expected: item.expected }
+  } catch (error) {
+    signal.throwIfAborted()
+    if (recoveryBlock) return recoveryBlock
+    throw error
   } finally {
     endPreparation()
     if (device) delete device.beforeDispatch

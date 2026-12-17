@@ -1,3 +1,4 @@
+export const listLabels = { off: '关闭列表操作', read: '列表只读查找', select: '按用例查找和选择列表项' }
 export const verificationLabels = { auto: '跟随执行器', final: '最终验证', step: '逐步验证' }
 export const recoveryLabels = { inherit: '沿用其他层级，默认保留现场', preserve: '保留现场', cancel_empty: '允许取消本用例打开的空白表单' }
 

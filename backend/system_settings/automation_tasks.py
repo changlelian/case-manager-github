@@ -54,6 +54,8 @@ def requires_midscene(cases):
 def preparation_version(cases):
     # A retry uses the protocol of its original snapshot, including 1.16 allowlists.
     configs = [case.get('policy', {}).get('preparation') for case in cases]
+    if any(spec and spec.get('mode') == 'goal' for spec in configs):
+        return 37
     if any(spec and spec.get('planner') == 'midscene' for spec in configs):
         return 21
     if any(spec and spec.get('list_mode') for spec in configs):
@@ -67,6 +69,25 @@ def needs_sensor_preparation(cases):
     return any((c.get('policy', {}).get('preparation') or {}).get('sensor') for c in cases)
 
 
+def supports_page_recovery(node):
+    match = re.fullmatch(r'automation-runner/(\d+)\.(\d+)(?:\.\d+)?/midscene-(?:desktop|android)', node.agent_version)
+    return bool(match and tuple(map(int, match.groups())) >= (1, 36))
+
+
+def page_recovery_limits(settings):
+    if settings and settings['enabled']:
+        # A separate budget also covers cases without any written preconditions.
+        return {'max_actions': min(3, settings['max_actions']), 'timeout_seconds': min(90, settings['timeout_seconds'])}
+
+
+def freeze_for_node(cases, node, recovery):
+    if not supports_yaml(node, native=True):
+        return cases
+    if recovery and supports_page_recovery(node):
+        cases = [dict(case, policy=dict(case['policy'], page_recovery=recovery)) for case in cases]
+    return [freeze_yaml(case, native=True) for case in cases]
+
+
 def needs_skill_connection(cases):
     return any(((c.get('policy', {}).get('preparation') or {}).get('sensor') or {}).get('mode') == 'skill'
                for c in cases)
@@ -77,6 +98,12 @@ def has_platform_skill(cases):
 
 
 def skill_runner_issue(node, cases):
+    if minor := preparation_version(cases):
+        version = re.fullmatch(r'automation-runner/(\d+)\.(\d+)(?:\.\d+)?/midscene-(?:desktop|android)', node.agent_version)
+        if not version or tuple(map(int, version.groups())) < (1, minor):
+            return f'「{node.name}」自动准备前置条件需要 Midscene 执行器 1.{minor} 或更高版本，请重启执行器并刷新节点。'
+    if any(c.get('policy', {}).get('page_recovery') for c in cases) and not supports_page_recovery(node):
+        return f'「{node.name}」用例开始前的页面恢复需要 Midscene 执行器 1.36 或更高版本。'
     if has_platform_skill(cases) and node.agent_version.endswith(('/midscene-desktop', '/midscene-android')):
         version = re.fullmatch(r'automation-runner/(\d+)\.(\d+)(?:\.\d+)?/midscene-(?:desktop|android)', node.agent_version)
         if not version or tuple(map(int, version.groups())) < (1, 28):
@@ -91,10 +118,6 @@ def skill_runner_issue(node, cases):
         version = re.fullmatch(r'automation-runner/(\d+)\.(\d+)(?:\.\d+)?/midscene-(?:desktop|android)', node.agent_version)
         if not version or tuple(map(int, version.groups())) < (1, 22):
             return f'「{node.name}」失败恢复规则需要 Midscene 执行器 1.22 或更高版本，请重启执行器并刷新节点。'
-    if minor := preparation_version(cases):
-        version = re.fullmatch(r'automation-runner/(\d+)\.(\d+)(?:\.\d+)?/midscene-(?:desktop|android)', node.agent_version)
-        if not version or tuple(map(int, version.groups())) < (1, minor):
-            return f'「{node.name}」自动准备前置条件需要 Midscene 执行器 1.{minor} 或更高版本，请重启执行器并刷新节点。'
     if not any(c.get('policy', {}).get('sensor_setup') for c in cases):
         return
     version = re.fullmatch(r'automation-runner/(\d+)\.(\d+)(?:\.\d+)?/midscene-desktop', node.agent_version)
@@ -273,7 +296,8 @@ class TaskInput(AutomationScopeInput):
                 issues.insert(0, issue)
             elif requires_midscene(snapshots) and not node.android_target and not node.agent_version.endswith('/midscene-desktop'):
                 issues.insert(0, f'「{node.name}」技能包含桌面检查，请在所选节点启动新版 Midscene 桌面执行器并刷新节点。')
-        return {**attrs, 'nodes': nodes, 'device': device, 'cases': snapshots, 'issues': issues}
+        return {**attrs, 'nodes': nodes, 'device': device, 'cases': snapshots, 'issues': issues,
+                'page_recovery': page_recovery_limits(preparation)}
 
 
 def case_metadata(case):
@@ -394,7 +418,10 @@ class AutomationTaskViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
                                                  len(case['actions']) == len(case['assertions'])):
                 row['midscene_yaml'] = build_yaml(case)
             rows.append(row)
-        return Response({'cases': rows, 'issues': data['issues']})
+        recovery = data['page_recovery']
+        if recovery:
+            recovery = dict(recovery, unsupported=[n.name for n in data['nodes'] if not supports_page_recovery(n)])
+        return Response({'cases': rows, 'issues': data['issues'], 'page_recovery': recovery})
 
     @transaction.atomic
     def create(self, request):
@@ -404,11 +431,12 @@ class AutomationTaskViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
             raise ValidationError({'cases': issues})
         nodes = data.pop('nodes')
         cases = data.pop('cases')
+        recovery = data.pop('page_recovery')
         # One immutable set of cases, with independent queues, leases and evidence per node.
         tasks = [AutomationTask.objects.create(
             **data, created_by=request.user, version_name=data['version'].name, node=node, node_name=node.name,
             android_target=node.android_target, windows_launch=node.windows_launch,
-            cases=[freeze_yaml(c, native=True) for c in cases] if supports_yaml(node, native=True) else cases,
+            cases=freeze_for_node(cases, node, recovery),
             device_name=data['device'].name if data['device'] else '', case_count=len(cases),
         ) for node in nodes]
         result = self.get_serializer(tasks, many=True).data
@@ -612,6 +640,9 @@ class WorkerClaimView(WorkerView):
             'midscene-desktop', 'midscene-android',
         )
         native = yaml_worker and platform_model and request.data.get('midscene_test') == NATIVE_FORMAT
+        if any(c.get('policy', {}).get('page_recovery') for c in task.cases) and (
+                not native or request.data.get('page_recovery') is not True):
+            raise TaskConflict('任务要求在用例开始前检查并恢复页面，请升级到 Midscene 执行器 1.36 或更高版本。')
         if task.failure_strategy == FailureStrategy.RETRY and request.data.get('midscene_restart_retry') is not True:
             raise TaskConflict('重启后重试本条需要 Midscene 执行器 v1.30.0 或更高版本。')
         if task.failure_strategy != FailureStrategy.CONTINUE and (
@@ -637,6 +668,8 @@ class WorkerClaimView(WorkerView):
         ):
             raise TaskConflict('任务要求执行失败恢复规则，请重启 1.22 或更高版本的 Midscene 执行器。')
         minor = preparation_version(task.cases)
+        if minor >= 37 and (not native or request.data.get('goal_preparation') is not True):
+            raise TaskConflict('该任务按目标准备前置条件，请使用 Midscene 执行器 1.37 或更高版本。')
         if not native and minor and (not platform_model or request.data.get('preparation') is not True or
                       (minor >= 18 and request.data.get('case_preparation') is not True) or
                       (minor >= 20 and request.data.get('list_preparation') is not True) or

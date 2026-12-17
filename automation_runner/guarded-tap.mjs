@@ -41,17 +41,21 @@ export async function inspectPoint({ agent, device, check, signal, checkControl 
   }
   await check()
   let consumed = false
-  const run = async (type, args, dispatch, confirm) => {
+  const verifyLive = async (scroll, confirm) => {
     if (consumed) throw new UnsafeTap('控件定位已失效，请重新核对。')
     consumed = true
     await checkControl?.()
     await check()
-    const scroll = type === 'Scroll'
     const latest = await device.screenshotBase64()
     if (!await pointUnchanged(before, latest, x, y, scroll)) {
       throw new StalePoint(scroll ? '列表区域已变化，未滚动。' : '控件位置或界面已变化，未点击。')
     }
     await confirm?.(latest)
+    signal.throwIfAborted()
+  }
+  const run = async (type, args, dispatch, confirm) => {
+    const scroll = type === 'Scroll'
+    await verifyLive(scroll, confirm)
     const input = device.actionSpace().find(item => item.name === type)
     if (!input) throw new UnsafeTap('节点缺少窗口内' + (type === 'Tap' ? '点击' : '滚动') + '能力。')
     signal.throwIfAborted()
@@ -70,6 +74,9 @@ export async function inspectPoint({ agent, device, check, signal, checkControl 
   }
   return {
     gate, center: [x, y], frame: before,
+    // For Midscene aiTap the driver already has a pending gesture. Verify it
+    // without issuing a separate click through the device.
+    verifyTap: confirm => verifyLive(false, confirm),
     tap: (dispatch, confirm) => run('Tap', {}, dispatch, confirm),
     scroll: direction => run('Scroll', { direction, scrollType: 'singleAction', distance: 100 }),
   }

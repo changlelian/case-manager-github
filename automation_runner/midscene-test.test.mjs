@@ -85,6 +85,7 @@ test('Midscene Test uses beforeEach, actual ComputerAgent and an entirely offlin
   const events = []
   try {
     const item = fixture()
+    Object.assign(item.policy.preparation, { mode: 'goal', list_mode: 'select' })
     item.skills.unshift({ id: 7, number: 1, kind: 'platform', body: '平台规则注入验证' })
     const result = await executeDesktopCase(agent, '离线窗口', item, e => events.push(e),
       new AbortController().signal, { device })
@@ -94,6 +95,9 @@ test('Midscene Test uses beforeEach, actual ComputerAgent and an entirely offlin
     assert.ok(requests.every(q => ['平台规则注入验证', '概览注入验证', '编辑模块注入验证', '禁止删除记录', 'A  工位']
       .every(s => q.includes(s))))
     assert.ok(requests.every(q => !q.includes('不相关模块')))
+    assert.match(requests[0], /达成该条件所需的应用内操作/)
+    assert.doesNotMatch(requests[0], /前置准备不得连接或操作设备|不得提前执行正式步骤、提交/)
+    assert.doesNotMatch(requests.at(-1), /达成该条件所需的应用内操作/)
     assert.deepEqual(commands.filter(c => ['text', 'key'].includes(c.op)), [
       { op: 'text', text: 'A', replace: true }, { op: 'key', key: 32 }, { op: 'key', key: 32 },
       { op: 'text', text: '工位', replace: false },
@@ -177,6 +181,54 @@ function skillFixture(ip = '') {
   item.midscene_yaml = item.midscene_yaml.replace('根据 Skill 准备目标 192.0.2.1', '按应用 Skill 检查传感器连接。' + ip)
   return sign(item)
 }
+
+test('goal preparation changes the live context only for beforeEach, including Android and context reuse', async () => {
+  for (const android of [false, true]) {
+    const item = fixture()
+    item.policy.preparation.mode = 'goal'
+    item.policy.preparation.list_mode = 'select'
+    const seen = []
+    const f = simulate(item, {
+      async aiAct() {
+        seen.push(f.contexts.at(-1))
+        await f.device.beforeDispatch()
+      },
+      async aiInput() { seen.push(f.contexts.at(-1)) },
+    }, android ? { checkAndroidApp() {} } : {})
+    for (const mode of ['select', 'read', 'off']) {
+      item.policy.preparation.list_mode = mode
+      seen.length = 0
+      assert.ok((await f.run()).passed)
+      assert.match(seen[0], /达成该条件所需的应用内操作/)
+      assert.match(seen[0], /禁止删除记录/)
+      assert.match(seen[0], /未授权搜索或首次连接传感器/)
+      assert.match(seen[0], /不提前执行正式步骤/)
+      assert.doesNotMatch(seen[0], /不得连接或操作设备|不得切换设备|不得提前执行正式步骤、提交|唯一已有记录/)
+      assert.match(seen[0], { select: /创建缺失记录/, read: /只读查找/, off: /未开启列表/ }[mode])
+      assert.doesNotMatch(seen[1], /创建缺失记录|达成该条件所需的应用内操作/)
+    }
+    const old = fixture()
+    seen.length = 0
+    assert.ok((await f.run(old)).passed)
+    assert.match(seen[0], /前置准备不得连接或操作设备/)
+  }
+})
+
+test('goal preparation preserves the sensor grant and resets the context on a blocked assertion', async () => {
+  const item = skillFixture('192.0.2.2')
+  item.policy.preparation.mode = 'goal'
+  let context
+  const f = simulate(item, {
+    async aiAct() { context = f.contexts.at(-1) },
+    async aiAssert() { return { pass: false, thought: '未满足' } },
+  })
+  assert.equal((await f.run()).outcome, 'blocked')
+  assert.match(context, /搜索并首次连接传感器/)
+  assert.doesNotMatch(context, /不得切换设备|禁止切换|不操作激光|不得连接或操作设备/)
+  assert.doesNotMatch(f.contexts.at(-1), /达成该条件所需的应用内操作/)
+  item.skills[0].rules = {}
+  await assert.rejects(f.run(), /应用概览授权/)
+})
 
 test('Skill preparation reuses the current connection without an IP or TCP query and still asserts the original condition', async () => {
   const item = skillFixture()

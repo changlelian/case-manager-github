@@ -233,16 +233,16 @@
               </el-select>
             </el-form-item>
             <div class="rule-note">任一层选择「保留现场」即禁止清理。执行器 1.22 起仅在明确授权且确认安全时取消一次。人工停止和操作权限不明确时保留现场。</div>
-            <el-form-item v-if="editor.kind === 'overview'" label="传感器连接（Windows）">
+            <el-form-item v-if="editor.kind === 'overview'" label="传感器首次连接（Windows）">
               <el-select v-model="editor.sensorMode" aria-label="传感器连接方式">
-                <el-option value="check" label="仅检查连接状态" />
+                <el-option value="check" label="不自动搜索或首次连接" />
                 <el-option value="skill" label="按 Skill 自动准备" />
                 <el-option v-if="editor.sensorMode === 'legacy'" value="legacy" label="指定 IP 并核对 TCP 连接（旧版）" />
               </el-select>
               <el-input v-if="editor.sensorMode !== 'check'" v-model="editor.rules.reuse_sensor_ip" aria-label="传感器目标 IP"
                 class="sensor-ip" clearable maxlength="15" :placeholder="editor.sensorMode === 'skill' ? '目标 IPv4（可选）' : '旧版需要填写目标 IPv4'" />
               <div v-if="editor.sensorMode === 'skill'" class="rule-note">
-                请在 Skill 正文写明授权设备和连接方法。已连接时复用。未填 IP 时只连接唯一的授权设备，发现多台就停止。填写后只连接匹配的设备。需要 Windows 执行器 1.33 或更高版本。
+                此设置用于搜索和首次连接。请在 Skill 正文写明授权设备和连接方法。已连接时复用。未填 IP 时只连接唯一的授权设备，发现多台就停止。填写后只连接匹配的设备。新任务需要 Windows 执行器 1.37 或更高版本。
               </div>
               <div v-else-if="editor.sensorMode === 'legacy'" class="rule-note">旧版按固定 IP 连接。切换到「按 Skill 自动准备」后，IP 可留空。</div>
             </el-form-item>

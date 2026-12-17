@@ -199,7 +199,7 @@ class AutomationPlanTests(DjangoTestCase):
         self.assertEqual(steps[7], {'aiTap': '操作员'})
         self.assertEqual(steps[9], {'aiTap': '取消'})
         self.assertNotIn('已发布的内容', plan_yaml)
-        self.node.agent_version = 'automation-runner/1.25/midscene-desktop'
+        self.node.agent_version = 'automation-runner/1.37/midscene-desktop'
         self.node.save()
         body = self.task(midscene_yaml=True)
         preview = self.client.post(self.tasks + 'preview/', body, format='json')
@@ -209,10 +209,12 @@ class AutomationPlanTests(DjangoTestCase):
         task = AutomationTask.objects.get(pk=created.data['id'])
         self.assertEqual(task.cases[0]['midscene_yaml'], plan_yaml)
         claim = '/api/automation/worker/claim/'
-        payload = dict(self.scope, engine='midscene-desktop', model_source='platform')
+        payload = dict(self.scope, engine='midscene-desktop', model_source='platform', page_recovery=True)
         self.assertEqual(self.worker.post(claim, payload, format='json').status_code, 409)
         self.assertEqual(self.worker.post(claim, dict(payload, midscene_yaml=True), format='json').status_code, 409)
-        job = self.worker.post(claim, dict(payload, midscene_yaml=True, midscene_test='midscene-test/v1'), format='json')
+        payload.update(midscene_yaml=True, midscene_test='midscene-test/v1')
+        self.assertEqual(self.worker.post(claim, payload, format='json').status_code, 409)
+        job = self.worker.post(claim, dict(payload, goal_preparation=True), format='json')
         self.assertEqual(job.status_code, 200, job.data)
         self.assertEqual(job.data['cases'][0]['midscene_yaml'], plan_yaml)
         self.assertEqual(job.data['cases'][0]['yaml_step_sizes'], [3, 4, 2, 2, 2])
@@ -251,11 +253,11 @@ class AutomationPlanTests(DjangoTestCase):
         self.create()
         self.parse()
         self.post('approve')
-        self.node.agent_version = 'automation-runner/1.21/midscene-desktop'
+        self.node.agent_version = 'automation-runner/1.37/midscene-desktop'
         self.node.save()
         reviewed = self.client.get(self.path).data['items']
         policies = {item['id']: item['policy'] for item in reviewed}
-        self.assertEqual(policies[self.case.pk]['preparation']['mode'], 'case')
+        self.assertEqual(policies[self.case.pk]['preparation']['mode'], 'goal')
         self.assertEqual(policies[self.case.pk]['preparation']['list_mode'], 'select')
         self.assertNotIn('preparation', policies[no_setup.pk])
         preview = self.client.post(self.tasks + 'preview/', self.task(), format='json').data
@@ -685,6 +687,56 @@ class AutomationPlanTests(DjangoTestCase):
         self.assertEqual(job.data['skill_catalog'][0]['body'], '已审核')
         self.assertEqual(job.data['cases'][0]['skill_refs'], [0, 1])
 
+    def test_page_recovery_is_frozen_for_a_capable_node_even_without_preconditions(self):
+        self.create()
+        self.parse()
+        self.post('approve')
+        body = self.task(midscene_yaml=True)
+        self.node.agent_version = 'automation-runner/1.35.0/midscene-desktop'
+        self.node.save()
+        preview = self.client.post(self.tasks + 'preview/', body, format='json')
+        self.assertEqual(preview.data['page_recovery']['unsupported'], [self.node.name])
+        self.node.agent_version = 'automation-runner/1.36.0/midscene-desktop'
+        self.node.save()
+        preview = self.client.post(self.tasks + 'preview/', body, format='json')
+        self.assertEqual(preview.data['page_recovery']['unsupported'], [])
+        self.assertIsNone(preview.data['cases'][0]['preparation'])
+        task = self.client.post(self.tasks, body, format='json')
+        self.assertEqual(task.status_code, 201, task.data)
+        payload = dict(self.scope, engine='midscene-desktop', model_source='platform',
+                       midscene_yaml=True, midscene_test='midscene-test/v1', skill_catalog=True)
+        claim = '/api/automation/worker/claim/'
+        self.assertEqual(self.worker.post(claim, payload, format='json').status_code, 409)
+        job = self.worker.post(claim, dict(payload, page_recovery=True), format='json')
+        self.assertEqual(job.status_code, 200, job.data)
+        case = job.data['cases'][0]
+        self.assertEqual(case['policy']['page_recovery'], {'max_actions': 3, 'timeout_seconds': 90})
+        self.assertNotIn('preparation', case['policy'])
+        self.assertEqual(case['midscene_yaml'], preview.data['cases'][0]['midscene_yaml'])
+
+    def test_page_recovery_respects_disabled_preparation_and_lower_limits(self):
+        from .automation_tasks import freeze_for_node, page_recovery_limits
+        self.assertIsNone(page_recovery_limits({'enabled': False}))
+        limits = page_recovery_limits({'enabled': True, 'max_actions': 1, 'timeout_seconds': 20})
+        self.assertEqual(limits, {'max_actions': 1, 'timeout_seconds': 20})
+        case = dict(id=1, title='查看', module='设置', actions=['打开'], expected='可见',
+                    policy={'verification': 'final'})
+        self.node.agent_version = 'automation-runner/1.36.0/midscene-android'
+        self.assertEqual(freeze_for_node([case], self.node, limits)[0]['policy']['page_recovery'], limits)
+        self.assertNotIn('page_recovery', case['policy'])
+        self.node.agent_version = 'automation-runner/1.35.0/midscene-desktop'
+        self.assertNotIn('page_recovery', freeze_for_node([case], self.node, limits)[0]['policy'])
+
+    def test_frozen_sensor_tasks_keep_their_original_minimum_versions(self):
+        from .automation_tasks import skill_runner_issue
+
+        for sensor, minimum in [({'ip': '192.0.2.1'}, 27), ({'mode': 'skill'}, 33)]:
+            cases = [{'policy': {'preparation': {'mode': 'case', 'planner': 'midscene', 'sensor': sensor}}}]
+            self.node.agent_version = f'automation-runner/1.{minimum - 1}/midscene-desktop'
+            self.assertIn(f'1.{minimum}', skill_runner_issue(self.node, cases))
+            self.node.agent_version = f'automation-runner/1.{minimum}/midscene-desktop'
+            self.assertIsNone(skill_runner_issue(self.node, cases))
+
     def test_sensor_preparation_requires_updated_worker_and_matches_plan_yaml(self):
         self.case.preconditions = '测试传感器已连接，激光已关闭。'
         self.case.save()
@@ -701,13 +753,13 @@ class AutomationPlanTests(DjangoTestCase):
         self.node.save()
         body = self.task(midscene_yaml=True)
         preview = self.client.post(self.tasks + 'preview/', body, format='json')
-        self.assertIn('1.27', str(preview.data['issues']))
-        self.node.agent_version = 'automation-runner/1.27/midscene-desktop'
+        self.assertIn('1.37', str(preview.data['issues']))
+        self.node.agent_version = 'automation-runner/1.37.0/midscene-desktop'
         self.node.save()
         task = self.client.post(self.tasks, body, format='json')
         self.assertEqual(task.status_code, 201, task.data)
         payload = dict(self.scope, engine='midscene-desktop', model_source='platform',
-                       midscene_yaml=True, midscene_test='midscene-test/v1', skill_catalog=True)
+                       midscene_yaml=True, midscene_test='midscene-test/v1', skill_catalog=True, page_recovery=True, goal_preparation=True)
         claim = '/api/automation/worker/claim/'
         self.assertEqual(self.worker.post(claim, payload, format='json').status_code, 409)
         job = self.worker.post(claim, dict(payload, sensor_preparation=True), format='json')
@@ -717,7 +769,13 @@ class AutomationPlanTests(DjangoTestCase):
         self.assertEqual(case['policy']['preparation']['sensor']['ip'], '192.0.2.1')
 
     def test_skill_connection_without_ip_survives_review_and_requires_capability(self):
-        self.case.preconditions = '测试传感器已连接，激光已关闭。'
+        # A connection indicator and a toolbar label describe the UI in case #40191.
+        self.case.title = '创建后查看当前工件库和 JOB 数量'
+        self.case.test_item = '工件库管理'
+        self.case.preconditions = '1、激光跟踪软件已经启动，传感器已连接'
+        self.case.steps = '确认目标真实传感器已连接，并查看工件库列表\n记录相关连接/运行状态'
+        self.case.expected = ('左侧功能栏可见“搜索传感器、激光开/关、工件库”\n'
+                              '顶部“传感器通讯”显示已连接，传感器连接、机器人连接与操作前基线相同')
         self.case.save()
         ApplicationSkill.objects.create(project=self.project, kind='overview', name='应用', revisions=[{
             'number': 1, 'name': '应用', 'kind': 'overview', 'module': '', 'software_version': 'v1',
@@ -729,18 +787,20 @@ class AutomationPlanTests(DjangoTestCase):
         source = self.client.get(self.path).data['items'][0]['midscene_yaml']
         before = yaml.safe_load(source)['beforeEach']
         self.assertIn('发现多台时停止', before[0]['aiAct'])
+        self.assertIn(self.case.title, before[0]['aiAct'])
+        self.assertIn(self.case.test_item, before[0]['aiAct'])
         self.assertEqual(before[1], {'aiAssert': self.case.preconditions})
         body = self.task(midscene_yaml=True)
         self.node.agent_version = 'automation-runner/1.32.1/midscene-desktop'
         self.node.save()
         preview = self.client.post(self.tasks + 'preview/', body, format='json')
-        self.assertIn('1.33', str(preview.data['issues']))
-        self.node.agent_version = 'automation-runner/1.33.0/midscene-desktop'
+        self.assertIn('1.37', str(preview.data['issues']))
+        self.node.agent_version = 'automation-runner/1.37.0/midscene-desktop'
         self.node.save()
         task = self.client.post(self.tasks, body, format='json')
         self.assertEqual(task.status_code, 201, task.data)
         payload = dict(self.scope, engine='midscene-desktop', model_source='platform',
-                       midscene_yaml=True, midscene_test='midscene-test/v1', skill_catalog=True, sensor_preparation=True)
+                       midscene_yaml=True, midscene_test='midscene-test/v1', skill_catalog=True, page_recovery=True, goal_preparation=True, sensor_preparation=True)
         claim = '/api/automation/worker/claim/'
         self.assertEqual(self.worker.post(claim, payload, format='json').status_code, 409)
         job = self.worker.post(claim, dict(payload, skill_connection=True), format='json')
@@ -767,7 +827,9 @@ class AutomationPlanTests(DjangoTestCase):
                 self.assertIn('IP', str(issues))
             else:
                 self.assertEqual(issues, [])
-            if not overrides:
+            if overrides.get('preconditions') == '传感器未连接':
+                self.assertIn('传感器未连接', before[0]['aiAct'])
+            elif not overrides:
                 self.assertIn('唯一匹配 IP 192.0.2.2', before[0]['aiAct'])
                 self.assertEqual(before[1], {'aiAssert': '传感器已连接'})
             else:
@@ -826,7 +888,11 @@ class AutomationPlanTests(DjangoTestCase):
                         actions=['点击详情'], expected='展示名称') | overrides
             apply_preparation(case, DEFAULT_PREPARATION)
             self.assertNotIn('sensor', case['policy']['preparation'], overrides)
-            self.assertEqual(yaml.safe_load(build_yaml(case))['beforeEach'], [{'aiAssert': case['preconditions']}])
+            before = yaml.safe_load(build_yaml(case))['beforeEach']
+            if case['preconditions'] in ('传感器未连接', '传感器已断开'):
+                self.assertIn(case['preconditions'], before[0]['aiAct'])
+                before = before[1:]
+            self.assertEqual(before, [{'aiAssert': case['preconditions']}])
 
     def test_batch_delete_checks_all_plan_revisions_and_project_access_before_removing_any(self):
         self.create()

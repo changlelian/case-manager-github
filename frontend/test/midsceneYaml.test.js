@@ -14,8 +14,17 @@ test('plan and task previews show saved scripts; stale edits cannot be downloade
 test('sensor preparation is visible before launch, including its target', () => {
   assert.match(view('AutomationTaskForm'), /row\.preparation\.sensor\.ip/)
   assert.match(view('SkillRuleSummary'), /rules\.preparation\.sensor\.ip/)
+  assert.match(view('AutomationTaskForm'), /row\.preparation\.sensor_check_reason/)
+  assert.match(view('SkillRuleSummary'), /rules\.preparation\.sensor_check_reason/)
   assert.match(view('SkillPlatformRules'), /先准备.*再断言/)
   assert.doesNotMatch(view('SkillPlatformRules'), /准备阶段不会删除、覆盖记录或操作硬件/)
+})
+
+test('page recovery and unsupported nodes are visible before launch and in the log', () => {
+  assert.match(view('AutomationTaskForm'), /preview\.page_recovery\.unsupported/)
+  assert.match(view('AutomationTaskForm'), /preview\.page_recovery\.max_actions/)
+  assert.match(view('SkillPlatformRules'), /没有填写前置条件/)
+  assert.match(view('AutomationLogDrawer'), /页面恢复未完成/)
 })
 
 test('log YAML is loaded on demand by task and case, not inferred from a matching title', () => {
@@ -25,4 +34,12 @@ test('log YAML is loaded on demand by task and case, not inferred from a matchin
   assert.match(view('AutomationLogDrawer'), /<MidsceneYaml[^>]*:task-id="report.id"/)
   assert.match(view('MidsceneYaml'), /getCaseYaml\(props.taskId, props.item.id\)/)
   assert.doesNotMatch(view('MidsceneYaml'), /v-html/)
+})
+
+test('preparation settings describe goal actions and keep the list and first connection controls', () => {
+  assert.match(view('SkillPlatformRules'), /同名.*记录详情/)
+  assert.match(view('SkillPlatformRules'), /policy.list_mode/)
+  assert.doesNotMatch(view('SkillPlatformRules'), /allow_test_data|不会自动创建|不会代为登录|唯一匹配的已有记录/)
+  assert.match(view('AutomationTaskForm'), /前置准备可按用例登录/)
+  assert.match(view('ApplicationSkillList'), /首次连接/)
 })

@@ -171,15 +171,26 @@
         <span class="scope-count">共 {{ preview.cases.length }} 条用例</span>
       </div>
       <ul v-if="preview.issues.length" class="preview-issues"><li v-for="issue in preview.issues" :key="issue">{{ issue }}</li></ul>
+      <p v-if="preview.cases.some(row => row.preparation?.mode === 'goal')" class="notice warning">
+        前置准备可按用例登录、增删数据、提交业务操作或操作设备。请核对前置条件和目标环境。
+      </p>
+      <template v-if="preview.page_recovery">
+        <p v-if="preview.page_recovery.unsupported.length < form.nodes.length" class="notice">
+          每条用例开始前检查页面，包括未填前置条件的用例。最多恢复 {{ preview.page_recovery.max_actions }} 次，限时 {{ preview.page_recovery.timeout_seconds }} 秒。无法安全恢复时暂停任务。
+        </p>
+        <p v-if="preview.page_recovery.unsupported.length" class="notice warning">
+          {{ preview.page_recovery.unsupported.join('、') }} 不执行页面恢复。此功能需要 Midscene 执行器 v1.36 或更高版本。
+        </p>
+      </template>
       <el-table :data="preview.cases" border size="small" max-height="190">
         <el-table-column prop="title" label="用例" min-width="190" />
         <el-table-column label="前置准备" width="142">
           <template #default="{ row }">
             <span v-if="row.preparation">{{ row.preparation.planner === 'midscene' ? 'Midscene' : '自动' }} · {{ row.preparation.max_actions }} 次 / {{ row.preparation.timeout_seconds }} 秒</span>
             <span v-else>—</span>
-            <div v-if="row.preparation?.sensor">断开时自动连接 {{ row.preparation.sensor.ip || '唯一授权设备，多台时停止' }}</div>
-            <div v-if="row.preparation?.list_mode">{{ row.preparation.list_mode === 'select' ? '查找并按用例选择' : '列表只读查找' }}</div>
-            <el-tag v-if="row.preparation?.allow_test_data" type="warning" size="small">允许新建指定测试工件库</el-tag>
+            <div v-if="row.preparation?.sensor">首次连接时仅允许 {{ row.preparation.sensor.ip || '唯一授权设备，多台时停止' }}</div>
+            <div v-else-if="row.preparation?.sensor_check_reason">仅核对连接状态。{{ row.preparation.sensor_check_reason }}</div>
+            <div v-if="row.preparation?.list_mode">{{ listLabels[row.preparation.list_mode] }}</div>
           </template>
         </el-table-column>
         <el-table-column label="匹配的已发布技能" min-width="180">
@@ -249,7 +260,7 @@ import { ArrowDown, CircleCheckFilled, Download, InfoFilled, Refresh, WarningFil
 import HelpHint from '@/components/HelpHint.vue'
 import { ElMessage } from 'element-plus'
 import { canAccessRoute, executionNodeAccess } from '@/router/permissions'
-import { verificationLabels } from './skillRules'
+import { listLabels, verificationLabels } from './skillRules'
 import { failureStrategies } from './planUi'
 import NodeConnectionDialog from './NodeConnectionDialog.vue'
 import { buildRunnerConfig } from './nodeCommand'

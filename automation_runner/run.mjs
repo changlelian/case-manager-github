@@ -287,6 +287,7 @@ export async function runTask(config, task, services = {}) {
       }
     }
     await openSession()
+    let preservePage = false
     for (const [index, testCase] of cases.entries()) {
       signal.throwIfAborted()
       preparationModelTimeout = false
@@ -295,6 +296,7 @@ export async function runTask(config, task, services = {}) {
       const caseSignal = AbortSignal.any([signal, controller.signal])
       activeCase = { id: testCase.id, controller, signal: caseSignal }
       applyControl(await update('start_case', { case_id: testCase.id }))
+      if (testCase.native) testCase.native.preservePage = preservePage
       let result
       const retry = strategy === 'retry' ? {
         allowed: () => !modelFailure && !preparationModelTimeout && !caseSignal.aborted,
@@ -335,6 +337,8 @@ export async function runTask(config, task, services = {}) {
       const receipt = await event({ ...verdict, step: '用例结果', is_result: true, screenshot: image }, testCase.id)
       // The server may have recorded a manual stop during the final screenshot.
       const outcome = receipt.case_outcome ?? result.outcome
+      preservePage = outcome === 'stopped' ||
+        (outcome !== 'passed' && testCase.policy?.failure_recovery !== 'cancel_empty')
       await saveReport(testCase.id, outcome === 'stopped' ? { outcome, actual: '已手动停止当前用例' } : result,
         outcome === 'stopped' ? undefined : image)
       activeCase = undefined
@@ -359,6 +363,7 @@ export async function runTask(config, task, services = {}) {
         } else if (next) {
           try {
             await restartFor(testCase, next, image, signal)
+            preservePage = false
           } catch (error) {
             if (!requiresReview) throw error
             break
@@ -434,6 +439,8 @@ export function buildClaim(config) {
     claim.exploration_rounds = true
     claim.midscene_yaml = true
     claim.midscene_test = nativeFormat
+    claim.page_recovery = true
+    claim.goal_preparation = true
     claim.case_failure_strategy = true
     claim.midscene_restart_retry = true
     claim.sensor_preparation = config.engine === 'midscene-desktop'

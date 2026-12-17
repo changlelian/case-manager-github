@@ -9,6 +9,8 @@ import re
 
 import yaml
 
+from .precondition_intent import NUMBER, preparation_for
+
 
 class ScriptDumper(yaml.SafeDumper):
     def increase_indent(self, flow=False, indentless=False):
@@ -25,7 +27,6 @@ def _string(dumper, value):
 
 
 ScriptDumper.add_representer(str, _string)
-NUMBER = re.compile(r'^(?:第?\d+[.、．)）步]|[（(]\d+[)）])\s*')
 LABEL = r'[“「"]([^“”「」"\n]{1,80})[”」"]'
 TAP = re.compile(r'(?:点击|单击|选择)(?:左侧|右侧|(?:编辑|当前|新建)?(?:窗口|对话框|弹窗)(?:内|中)?)?的?'
                  + LABEL + r'(?:按钮|菜单项)?')
@@ -132,47 +133,17 @@ NATIVE_FORMAT = 'midscene-test/v1'
 def _before_each(case):
     """One document per case. Preparation is bounded by the published permissions."""
     policy = case['policy']
-    config = policy.get('preparation') or {}
     result = [{'aiAssert': text} for text in policy.get('ready_condition', [])]
     conditions = re.split(r'\r\n?|\n|<br\s*/?>', case.get('preconditions') or '', flags=re.I)
-    sensor = config.get('sensor') or {}
     for line in map(str.strip, conditions):
         if not line:
             continue
-        # The case supplies the goal. Midscene plans from the live UI and Skill.
-        # Preserve each original assertion and the order of the case.
-        listing = re.search(r'列表|清单|下拉框?|list\b|dropdown\b', line, re.I)
-        reveal = listing and config.get('list_mode') in ('read', 'select')
-        selecting = (re.search(r'选中|当前.{0,16}(?:为|是)', line)
-                     and not re.search(r'删除|不存在|没有|未选中', line))
-        goal = f'根据当前画面和已加载的 Skill 准备前置条件「{line}」。已满足时不操作，达到目标即停止。'
-        restrict_device = re.search(r'传感器|激光|连接|断开|重启|关机|硬件', line)
-        if sensor.get('condition') == line and sensor.get('mode') == 'skill':
-            target = (f"只允许选择唯一匹配 IP {sensor['ip']} 的已授权测试设备。" if sensor.get('ip')
-                      else '仅发现一台且能确认是已授权测试设备时才允许连接。发现多台时停止并提示指定目标 IP。')
-            result.append({'aiAct': goal + '按应用 Skill 检查传感器连接。已连接目标则直接复用，'
-                           '仅在确认断开时搜索。' + target + '核对已选设备后最多连接一次，等待连接状态稳定。'
-                           '目标不明或不符时停止并说明原因，不切换、不重连、不操作激光。'})
-        elif sensor.get('condition') == line:
-            result.append({'aiAct': goal + f"只在断开且能唯一确认目标时连接传感器 {sensor['ip']}。"
-                           '复用已连接的目标，不重连、不切换、不操作激光。等待连接状态稳定。'})
-        elif config and not restrict_device:
-            if selecting and config.get('list_mode') == 'select':
-                result.append({'aiAct': goal + '只选择指定的唯一已有记录，不新建、不修改。'})
-            elif reveal:
-                # Only request the UI state. Passing a negative assertion as the
-                # action goal makes the agent fail before the assertion can run.
-                label = NUMBER.sub('', line[:listing.end()]).rsplit('在', 1)[-1]
-                if re.search(r'没有|不存在|不包含|未出现|不在|[“「"]', label):
-                    label = listing.group()
-                result.append({'aiAct': f'根据已加载的 Skill 只读展示「{case["module"]}」模块的{label}。'
-                              '已展开则保持，否则展开并等待加载完成。只要列表可供查看即完成本步，'
-                              '内容由下一条断言核验。不要选择或修改记录。'})
-            elif not listing and not selecting:
-                result.append({'aiAct': goal + '仅做必要的应用内导航，保留已满足的条件。无法安全完成时停止并说明原因。'})
+        action, cleanup = preparation_for(case, line)
+        if action:
+            result.append({'aiAct': action})
         result.append({'aiAssert': line})
-        if reveal and not restrict_device and not selecting and not re.search(r'保持展开|已展开|展开状态', line):
-            result.append({'aiAct': '仅收起为核验展开的下拉列表，保持当前选项不变。若非下拉列表或已收起则不操作。'})
+        if cleanup:
+            result.append({'aiAct': cleanup})
     return result
 
 

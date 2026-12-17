@@ -97,6 +97,29 @@ class ApplicationSkillTests(TestCase):
             response = self.admin.patch(f"{self.path}{skill['id']}/", changes, format='json')
             self.assertEqual(response.status_code, 400)
 
+    def test_same_precondition_and_module_do_not_share_permissions_between_projects(self):
+        first, second = self.projects
+        library = Version.Category.TEST_LIBRARY
+        grant = self.create_skill(first, kind='overview', library=library, rules={'prepare_sensor': True})
+        self.assertEqual(self.admin.post(f"{self.path}{grant['id']}/publish/").status_code, 200)
+        for project in (first, second):
+            version = project.versions.get(category=library)
+            module = self.create_skill(project, library=library)
+            self.assertEqual(self.admin.post(f"{self.path}{module['id']}/publish/").status_code, 200)
+            case = Case.objects.create(project=project, version=version, module='配置', title='查看采集记录',
+                                       preconditions='传感器已连接', steps='打开报表', expected='显示连接状态')
+            result = self.admin.get(self.path + 'precheck/', dict(
+                project=project.pk, version=version.pk, case=case.pk,
+            ))
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.data['issues'], [])
+            policy = result.data['policy']['preparation']
+            if project == first:
+                self.assertEqual(policy['sensor']['mode'], 'skill')
+            else:
+                self.assertNotIn('sensor', policy)
+                self.assertIn('未授权', policy['sensor_check_reason'])
+
     def test_failure_recovery_requires_explicit_published_permission_and_preserve_wins(self):
         project = self.projects[0]
         version = project.versions.get(category=Version.Category.DEV_LIBRARY)
@@ -165,7 +188,7 @@ class ApplicationSkillTests(TestCase):
             return response.data['policy']
 
         self.assertEqual(policy()['preparation'], {
-            'mode': 'case', 'planner': 'midscene', 'max_actions': 10, 'timeout_seconds': 180,
+            'mode': 'goal', 'planner': 'midscene', 'list_mode': 'select', 'max_actions': 10, 'timeout_seconds': 180,
         })
         settings = {'enabled': True, 'max_actions': 2, 'timeout_seconds': 80}
         self.assertEqual(self.member.post(policy_url, settings, format='json').status_code, 403)
@@ -173,19 +196,19 @@ class ApplicationSkillTests(TestCase):
                     dict(settings, targets=['设置'])]:
             self.assertEqual(self.admin.post(policy_url, bad, format='json').status_code, 400)
         self.assertEqual(self.admin.post(policy_url, settings, format='json').status_code, 200)
-        self.assertEqual(self.admin.get(policy_url).data, dict(settings, list_mode='select', allow_test_data=False))
+        self.assertEqual(self.admin.get(policy_url).data, dict(settings, list_mode='select'))
         self.assertEqual(policy()['preparation'], {
-            'mode': 'case', 'planner': 'midscene', 'max_actions': 2, 'timeout_seconds': 80,
+            'mode': 'goal', 'planner': 'midscene', 'list_mode': 'select', 'max_actions': 2, 'timeout_seconds': 80,
         })
         case.preconditions = '当前库为“测试_示例”。允许自动新建测试工件库“测试_示例”。'
         case.save()
         self.assertEqual(policy()['preparation']['list_mode'], 'select')
         self.assertNotIn('allow_test_data', policy()['preparation'])
-        enabled = dict(settings, max_actions=10, allow_test_data=True)
-        self.assertEqual(self.admin.post(policy_url, dict(enabled, max_actions=5), format='json').status_code, 400)
-        self.assertEqual(self.admin.post(policy_url, dict(enabled, list_mode='read'), format='json').status_code, 400)
-        self.assertEqual(self.admin.post(policy_url, enabled, format='json').status_code, 200)
-        self.assertTrue(policy()['preparation']['allow_test_data'])
+        # An obsolete switch must neither restrict creation nor raise the operation budget.
+        old = dict(settings, allow_test_data=True)
+        self.assertEqual(self.admin.post(policy_url, old, format='json').status_code, 200)
+        self.assertNotIn('allow_test_data', policy()['preparation'])
+        self.assertEqual(policy()['preparation']['max_actions'], 2)
         for mode in ('read', 'off'):
             self.assertEqual(self.admin.post(policy_url, dict(settings, list_mode=mode), format='json').status_code, 200)
             self.assertEqual(policy()['preparation'].get('list_mode', 'off'), mode)
