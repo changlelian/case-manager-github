@@ -45,7 +45,8 @@ export function caseReporter(agent) {
       }
       if (!agent.dump.executions.length) return null
       const json = agent.dumpDataString({ inlineScreenshots: true })
-      return pack(json)
+      // Observe compression failures before the asynchronous reset in finally.
+      return await pack(json)
     } finally {
       await agent.resetDump()
     }

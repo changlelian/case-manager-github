@@ -29,6 +29,7 @@
               </span>
               <span class="case-name">{{ data.title }}</span>
             </button>
+            <slot v-if="node.isLeaf" name="action" :row="data" />
           </template>
         </el-tree-v2>
       </template>

@@ -9,7 +9,7 @@ import { restartWithMidscene } from './midscene-restart.mjs'
 import { joinAttempts } from './report.mjs'
 import { explorationSchedule } from './exploration.mjs'
 import { platformModelOptions } from './platform-model.mjs'
-import { retryPlatform } from './platform-retry.mjs'
+import { retryPlatform, transportCode } from './platform-retry.mjs'
 import { startWindowsApp, validateWindowsLaunch } from './windows.mjs'
 
 const { version } = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'))
@@ -72,7 +72,7 @@ async function request(config, path, body, { timeoutMs = 10000, signal, reportLe
     if (path.endsWith('/vision/')) {
       const data = await response.json().catch(() => null)
       if ([400, 413].includes(response.status) && typeof data?.detail === 'string') {
-        throw Object.assign(new Error(data.detail.slice(0, 200)), { status: response.status })
+        throw Object.assign(new Error(data.detail.slice(0, 200)), { status: response.status, retryable: data.retryable })
       }
       if ([404, 409].includes(response.status)) {
         throw Object.assign(new Error('用例已停止或模型调用权限已过期。'), { status: response.status })
@@ -87,6 +87,18 @@ async function request(config, path, body, { timeoutMs = 10000, signal, reportLe
     throw error
   }
   return response.json()
+}
+
+function modelRetryReason(error) {
+  if (error.status === 400) {
+    if (typeof error.retryable === 'boolean') return error.retryable ? error.message : ''
+    // Older platforms lack the flag. Only retry unambiguous transient errors.
+    return /单次请求超时|无法连接视觉模型服务|视觉模型调用失败（HTTP (?:408|5\d\d)）/.test(error.message)
+      ? error.message : ''
+  }
+  if (error.status === 429 || error.status >= 500) return 'HTTP ' + error.status
+  if (error.code === 'AI_CALL_HARD_TIMEOUT') return '模型请求超时'
+  return transportCode(error)
 }
 
 export async function runTask(config, task, services = {}) {
@@ -188,35 +200,38 @@ export async function runTask(config, task, services = {}) {
     let modelOptions
     if (config.engine !== 'simulator') {
       modelOptions = platformModelOptions(task.vision_model, async (completion, modelSignal, timeoutMs) => {
-        // The SDK can retry a model call. Never resend a rejected request or
-        // let an earlier network error override a successful SDK retry.
-        if (modelFailure?.status >= 400 && modelFailure.status < 500 && modelFailure.status !== 408) throw modelFailure
-        const previous = modelFailure
+        // A rejected credential/configuration must not be sent again by an SDK retry.
+        if (modelFailure && !modelRetryReason(modelFailure)) throw modelFailure
         modelFailure = undefined
         preparationModelTimeout = false
         const executionSignal = preparationSignal ?? explorationSignal ?? activeCase?.signal ?? signal
         executionSignal.throwIfAborted()
-        const requestSignal = AbortSignal.any([executionSignal, modelSignal ?? AbortSignal.timeout(timeoutMs)])
+        // request() creates a fresh HTTP deadline for each attempt. Never outlive the workflow.
+        const requestSignal = modelSignal ? AbortSignal.any([executionSignal, modelSignal]) : executionSignal
         try {
-          if (previous || polling) await checkControl()
+          if (polling) await checkControl()
           const body = { lease: task.lease, completion }
           return await retryPlatform(taskLabel + '平台视觉模型请求',
             () => send(config, `worker/tasks/${task.id}/vision/`, body, { timeoutMs, signal: requestSignal }),
-            { signal: requestSignal, retries: 1, beforeRetry: checkControl, onRecovered, previous })
+            { signal: requestSignal, retries: Infinity, classify: modelRetryReason, beforeRetry: checkControl,
+              onRetry: actual => event({ step: '模型通信重试', actual }), onRecovered })
         } catch (error) {
           if (error.status === 409) await checkControl()
           executionSignal.throwIfAborted()
           if (modelSignal?.reason instanceof StepTimeoutError) throw modelSignal.reason
-          if (explorationSignal) throw error
-          // An individual preparation timeout must not poison the client for
-          // all remaining cases. Other transport/configuration errors remain fatal.
-          if (preparationSignal && (error.name === 'TimeoutError' || error.code === 'AI_CALL_HARD_TIMEOUT' ||
+          if (explorationSignal) {
+            if (!modelRetryReason(error)) modelFailure = error
+            throw error
+          }
+          // Track preparation timeouts separately for the next-case policy.
+          if (preparationSignal && error.retryable !== false && (error.name === 'TimeoutError' || error.code === 'AI_CALL_HARD_TIMEOUT' ||
               error.message.includes('单次请求超时'))) {
             preparationModelTimeout = true
             throw new Error('前置准备视觉模型请求超时，未开始正式测试。', { cause: error })
           }
           modelFailure = error.name === 'TimeoutError' || error.code === 'AI_CALL_HARD_TIMEOUT'
-            ? new Error(`平台视觉模型单次请求超时（执行器等待 ${timeoutMs / 1000} 秒）。请检查模型服务。`)
+            ? Object.assign(new Error(`平台视觉模型单次请求超时（执行器等待 ${timeoutMs / 1000} 秒）。请检查模型服务。`),
+              { code: 'AI_CALL_HARD_TIMEOUT' })
             : error
           throw modelFailure
         }
@@ -287,7 +302,6 @@ export async function runTask(config, task, services = {}) {
       }
     }
     await openSession()
-    let preservePage = false
     for (const [index, testCase] of cases.entries()) {
       signal.throwIfAborted()
       preparationModelTimeout = false
@@ -296,15 +310,15 @@ export async function runTask(config, task, services = {}) {
       const caseSignal = AbortSignal.any([signal, controller.signal])
       activeCase = { id: testCase.id, controller, signal: caseSignal }
       applyControl(await update('start_case', { case_id: testCase.id }))
-      if (testCase.native) testCase.native.preservePage = preservePage
       let result
       const retry = strategy === 'retry' ? {
-        allowed: () => !modelFailure && !preparationModelTimeout && !caseSignal.aborted,
+        allowed: () => !caseSignal.aborted && (!modelFailure || !!modelRetryReason(modelFailure)),
         async restart(failure) {
           await checkControl()
           caseSignal.throwIfAborted()
           const image = await screenshot()
-          const first = { ...failure, outcome: failure?.outcome ?? 'error' }
+          const first = { outcome: failure?.outcome ?? 'error', expected: failure?.expected,
+            actual: failure?.actual ?? modelFailure?.message }
           await event({ ...first, step: '首次执行结果', screenshot: image }, testCase.id)
           caseSignal.throwIfAborted()
           try {
@@ -312,6 +326,8 @@ export async function runTask(config, task, services = {}) {
           } catch (error) {
             console.warn('首次执行报告生成失败，保留执行日志。', error.message)
           }
+          modelFailure = undefined
+          preparationModelTimeout = false
           return restartFor(testCase, testCase, image, caseSignal)
         },
       } : undefined
@@ -337,8 +353,6 @@ export async function runTask(config, task, services = {}) {
       const receipt = await event({ ...verdict, step: '用例结果', is_result: true, screenshot: image }, testCase.id)
       // The server may have recorded a manual stop during the final screenshot.
       const outcome = receipt.case_outcome ?? result.outcome
-      preservePage = outcome === 'stopped' ||
-        (outcome !== 'passed' && testCase.policy?.failure_recovery !== 'cancel_empty')
       await saveReport(testCase.id, outcome === 'stopped' ? { outcome, actual: '已手动停止当前用例' } : result,
         outcome === 'stopped' ? undefined : image)
       activeCase = undefined
@@ -363,7 +377,6 @@ export async function runTask(config, task, services = {}) {
         } else if (next) {
           try {
             await restartFor(testCase, next, image, signal)
-            preservePage = false
           } catch (error) {
             if (!requiresReview) throw error
             break

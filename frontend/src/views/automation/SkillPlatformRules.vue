@@ -16,12 +16,12 @@
             <el-option label="查找并按用例选择" value="select" />
           </el-select>
         </el-form-item>
-        <el-form-item v-if="policy.enabled" label="最多操作次数">
-          <el-input-number v-model="policy.max_actions" aria-label="最多操作次数" controls-position="right"
+        <el-form-item v-if="policy.enabled" label="每条最多操作次数">
+          <el-input-number v-model="policy.max_actions" aria-label="每条最多操作次数" controls-position="right"
             :min="1" :max="10" :precision="0" />
         </el-form-item>
-        <el-form-item v-if="policy.enabled" label="准备时限（秒）">
-          <el-input-number v-model="policy.timeout_seconds" aria-label="准备时限（秒）" controls-position="right"
+        <el-form-item v-if="policy.enabled" label="每条时限（秒）">
+          <el-input-number v-model="policy.timeout_seconds" aria-label="每条时限（秒）" controls-position="right"
             :min="10" :max="600" :precision="0" />
         </el-form-item>
         <el-form-item>
@@ -29,7 +29,8 @@
             @click="savePolicy">保存设置</el-button>
         </el-form-item>
       </el-form>
-      <p v-if="policy.enabled">从执行器 v1.36 起，每条用例开始前先检查页面，即使没有填写前置条件。保留本条需要的页面，必要时关闭空白弹窗、收起菜单或返回起始页面。遇到未保存的修改或无法安全恢复时暂停任务。</p>
+      <p v-if="policy.enabled">执行器 v1.41.0 起，每行前置条件独立计时、计次。准备、断言和收尾共用该条额度，进入下一条时重置。旧版执行器整条用例共用额度。</p>
+      <p v-if="policy.enabled">即使没有填写前置条件，执行器也会在用例开始前检查页面，保留需要的页面，必要时清理遮挡。遇到未保存的修改或无法安全恢复时暂停任务。</p>
       <p v-if="policy.enabled">页面恢复最多操作 3 次，限时 90 秒。上方设置更低时按较低值执行。恢复和前置准备分别计数、计时。</p>
       <template v-if="policy.enabled">
         <p>执行器 v1.37 起，Midscene 根据用例、测试数据、Skill 和当前画面逐条处理前置条件，先准备、再断言。已满足时直接核验，不提前执行正式步骤。</p>
@@ -70,7 +71,7 @@ async function savePolicy() {
   saving.value = true
   try {
     Object.assign(policy, await savePreparationPolicy({
-      enabled: policy.enabled, max_actions: policy.max_actions ?? 10, timeout_seconds: policy.timeout_seconds ?? 180,
+      enabled: policy.enabled, max_actions: policy.max_actions ?? 10, timeout_seconds: policy.timeout_seconds ?? 600,
       list_mode: policy.list_mode,
     }))
     ElMessage.success('已保存，对新建任务生效')

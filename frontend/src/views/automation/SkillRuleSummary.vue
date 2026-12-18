@@ -4,7 +4,7 @@
     <div v-if="rules?.failure_recovery"><dt>用例失败后</dt><dd>{{ recoveryLabels[rules.failure_recovery] }}</dd></div>
     <div v-if="rules?.preparation">
       <dt>前置准备</dt>
-      <dd>{{ rules.preparation.mode === 'goal' ? '按目标准备' : '自动准备' }}，最多操作 {{ rules.preparation.max_actions }} 次，限时 {{ rules.preparation.timeout_seconds }} 秒
+      <dd>{{ rules.preparation.mode === 'goal' ? '按目标准备' : '自动准备' }}，每条最多操作 {{ rules.preparation.max_actions }} 次，限时 {{ rules.preparation.timeout_seconds }} 秒
         <template v-if="rules.preparation.list_mode">，{{ listLabels[rules.preparation.list_mode] }}</template>
       </dd>
     </div>

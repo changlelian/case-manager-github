@@ -77,7 +77,7 @@ function sample(id) {
 
 // Exercise the real claim-to-report loop and YAML parser with no network or device.
 async function run({ strategy = 'restart', android, outcome, closeFailure, verifyFailure, cancelled, manual,
-  modelError, preparationTimeout, single, alwaysFail, blockedFirst, stopRetry, intercept } = {}) {
+  modelError, preparationTimeout, visionAt, single, alwaysFail, blockedFirst, stopRetry, intercept } = {}) {
   const log = []
   const events = [], reports = []
   const image = await sharp({ create: { width: 60, height: 40, channels: 3, background: 'white' } }).jpeg().toBuffer()
@@ -86,12 +86,16 @@ async function run({ strategy = 'restart', android, outcome, closeFailure, verif
     : { engine: 'midscene-desktop', windowsLaunch: { path: 'client.exe' } }
   const task = { id: 1, cases: single ? [sample(1)] : [sample(1), sample(2)], failure_strategy: strategy,
     vision_model: { name: 'offline', family: 'qwen3' } }
+  if (visionAt) task.cases[0].policy.preparation = { max_actions: 3, timeout_seconds: 15 }
   const create = async (target, options) => {
     const current = ++generation
     const agent = {
       setAIContext() { log.push('context' + current) },
       async aiAssert(prompt) {
         log.push(prompt + current)
+        if (prompt === visionAt && (current === 1 || alwaysFail)) {
+          await options.createOpenAIClient(null, { timeout: 1000 }).chat.completions.create({})
+        }
         return { pass: prompt === '页面就绪' ? !(blockedFirst && current === 1) : !alwaysFail && current >= 2 }
       },
       async aiTap() { log.push('tap' + current) },
@@ -216,7 +220,7 @@ test('vision retries respect a per-case stop and do not mask authorization error
   }
 })
 
-test('a dropped HTTP vision response retries the same large frame and never replays the case', async t => {
+test('a dropped response and retryable HTTP 400 resend the same frame without replaying the case', async t => {
   const frames = [], events = []
   let cases = 0, finish
   const server = createServer(async (req, res) => {
@@ -226,6 +230,10 @@ test('a dropped HTTP vision response retries the same large frame and never repl
     if (req.url.endsWith('/vision/')) {
       frames.push(body)
       if (frames.length === 1) return req.socket.destroy()
+      if (frames.length === 2) {
+        res.writeHead(400, { 'Content-Type': 'application/json' })
+        return res.end(JSON.stringify({ detail: '连接被重置', retryable: true }))
+      }
       return res.end(JSON.stringify({ choices: [{ message: { content: 'OK' } }] }))
     }
     if (body.operation === 'event') events.push(body.event)
@@ -249,12 +257,13 @@ test('a dropped HTTP vision response retries the same large frame and never repl
       },
     }),
   })
-  assert.equal(frames.length, 2)
+  assert.equal(frames.length, 3)
   assert.deepEqual(frames[1], frames[0])
+  assert.deepEqual(frames[2], frames[0])
   assert.equal(cases, 1)
   assert.equal(finish.message, '')
   assert.deepEqual(events.filter(e => e.is_result).map(e => e.outcome), ['passed'])
-  assert.ok(events.some(e => e.step === '通信恢复' && /视觉模型.*重试 1 次/.test(e.actual)))
+  assert.ok(events.some(e => e.step === '通信恢复' && /视觉模型.*连接被重置.*重试 2 次/.test(e.actual)))
 })
 
 test('Midscene recovers after two transport errors during assertion without a second tap', { timeout: 30000 }, async () => {
@@ -317,6 +326,45 @@ test('native retry on the last case restarts, rebinds Skill and runs beforeEach 
   }
 })
 
+test('transient model failures resend the same inference without replaying UI on either platform', async () => {
+  for (const android of [true, false]) {
+    let calls = 0, payload
+    const { log, events, finish } = await run({ strategy: 'continue', android, single: true, visionAt: '已保存',
+      intercept(path, data) {
+        if (!path.endsWith('/vision/')) return
+        payload ??= data.completion
+        assert.equal(data.completion, payload)
+        calls++
+        if (calls === 1) throw Object.assign(new Error('连接重置'), { status: 400, retryable: true })
+        if (calls === 2) throw Object.assign(new Error('视觉模型单次请求超时（30 秒）。'), { status: 400 })
+        if (calls === 3) throw disconnected()
+        return { choices: [] }
+      } })
+    assert.equal(calls, 4)
+    assert.equal(finish.message, '')
+    assert.deepEqual(log.filter(s => s.startsWith('tap')), ['tap1'])
+    assert.ok(events.some(e => e.step === '模型通信重试' && e.actual.includes('连接重置')))
+    assert.ok(events.some(e => e.step === '通信恢复' && e.actual.includes('重试 3 次')))
+  }
+})
+
+test('rejected requests cannot loop application restarts', async () => {
+  for (const [status, message, restarts, retryable] of [
+    [400, '无法连接视觉模型服务。', 0, false],
+    [400, '视觉模型额度已耗尽', 0, false],
+    [400, '模型配置错误', 0, false], [401, 'invalid key', 0],
+    [400, '视觉模型鉴权失败', 0], [403, 'forbidden', 0], [404, 'expired', 0], [409, 'stopped', 0],
+  ]) {
+    const { events, log } = await run({ strategy: 'retry', single: true, visionAt: '页面就绪', alwaysFail: true,
+      intercept(path) {
+        if (path.endsWith('/vision/')) throw Object.assign(new Error(message), { status, retryable })
+      } })
+    assert.equal(log.filter(s => s === 'close').length, restarts)
+    assert.equal(events.filter(e => e.is_result).length, 1)
+    assert.ok(!log.some(s => s.startsWith('tap')))
+  }
+})
+
 test('a second failure is final and a blocked prerequisite is retried from the start', async () => {
   const failed = await run({ strategy: 'retry', single: true, alwaysFail: true })
   assert.deepEqual(failed.log.filter(s => s.startsWith('result:')), ['result:failed'])
@@ -345,6 +393,23 @@ test('each case has an independent budget and a failed retry leaves the next cas
   assert.deepEqual(events.filter(e => e.is_result).map(e => [e.case_id, e.outcome]), [[1, 'failed'], [2, 'failed']])
   assert.equal(reports.length, 2)
   assert.ok(reports.every(report => report.executions.length === 2))
+})
+
+test('a rejected report upload preserves the verdict and allows the next case', async () => {
+  let rejected = false
+  const { log, reports } = await run({
+    strategy: 'continue', outcome: 'passed',
+    intercept(path) {
+      if (path.endsWith('/report/1/')) {
+        rejected = true
+        throw new Error('HTTP 413')
+      }
+    },
+  })
+  assert.ok(rejected)
+  assert.deepEqual(log.filter(s => /^(case|result:|report)/.test(s)),
+    ['case1', 'result:passed', 'case2', 'result:passed', 'report2'])
+  assert.equal(reports.length, 1)
 })
 
 test('save failure and report before restart, then run a fresh Agent and beforeEach', async () => {

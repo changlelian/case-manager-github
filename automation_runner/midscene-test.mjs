@@ -87,6 +87,18 @@ export async function readNativeCase(item, android) {
       beforeEach.some(s => s.node !== 'aiAssert' && (s.node !== 'aiAct' || !item.policy.preparation))) {
     fail('前置条件缺失或不符合准备权限。')
   }
+  // Old snapshots have no boundaries. Their only post-assert action closes the read-only list.
+  const starts = item.yaml_precondition_starts ?? beforeEach.flatMap((step, i) => {
+    if (i === 0) return [0]
+    const isCleanup = s => s.node === 'aiAct' && s.input.prompt.startsWith('仅收起为核验展开的下拉列表')
+    const previous = beforeEach[i - 1]
+    return isCleanup(previous) || (previous.node === 'aiAssert' && !isCleanup(step)) ? [i] : []
+  })
+  if (!Array.isArray(starts) || starts.length !== checks.length || starts.some((start, i) =>
+    !Number.isInteger(start) || (i === 0 ? start !== 0 : start <= starts[i - 1]) ||
+    beforeEach.slice(start, starts[i + 1]).filter(s => s.node === 'aiAssert').length !== 1)) {
+    fail('前置条件分组无效。')
+  }
   const positions = []
   let offset = 0
   for (const [index, size] of sizes.entries()) {
@@ -109,11 +121,11 @@ export async function readNativeCase(item, android) {
   if (offset + end.length !== single.steps.length || end.some((s, i) =>
     single.steps[offset + i].node !== 'aiAssert' || single.steps[offset + i].input.prompt !== s)) fail('结束条件不一致。')
   const legacyPeer = validateSensorPlan(item, beforeEach, android)
-  return { ...item, native: { document, agentClass, positions, android, legacyPeer } }
+  return { ...item, native: { document, agentClass, positions, android, legacyPeer, starts } }
 }
 
 export async function runNativeCase(agent, targetName, item, record, signal, options) {
-  const { document, agentClass, positions, android, legacyPeer } = item.native
+  const { document, agentClass, positions, android, legacyPeer, starts } = item.native
   const { onPreparation, retry } = options
   let { device, readPeers } = options
   signal.throwIfAborted()
@@ -122,10 +134,9 @@ export async function runNativeCase(agent, targetName, item, record, signal, opt
       !Number.isInteger(config.timeout_seconds) || config.timeout_seconds < 1 || config.timeout_seconds > 600)) {
     throw new Error('前置准备次数或时限无效。')
   }
-  const timeout = new AbortController()
-  const execution = AbortSignal.any([signal, timeout.signal])
-  let timer, current, failure, stopped, recoveryBlock
+  let timeout, timer, current, failure, uncertain, recoveryBlock
   let preparing = false
+  let prepared = 0
   const endPreparation = () => {
     clearTimeout(timer)
     if (preparing) {
@@ -135,120 +146,133 @@ export async function runNativeCase(agent, targetName, item, record, signal, opt
     onPreparation?.(undefined)
   }
   const assertActive = () => {
-    execution.throwIfAborted()
-    if (stopped) throw stopped
+    current.signal.throwIfAborted()
+    if (uncertain) throw uncertain
   }
-  const resolveNode = resolver(agentClass, ctx => {
-    assertActive()
-    current.signal = AbortSignal.any([execution, ctx.signal])
-    return agent
-  })
-  async function bindAttempt(restarted = false) {
+  async function bindAttempt() {
     if (legacyPeer && !readPeers) throw new Error('旧版指定 IP 任务需要 Windows TCP 核验能力。')
     const mode = applySkillContext(agent, targetName, android, item)
     console.info('用例 #' + item.id + ' · Midscene Test · Skill 上下文' + mode)
     if (item.policy.page_recovery) {
-      recoveryBlock = await recoverPage({ agent, device, item, record, signal: execution, onPreparation,
-        checkControl: options.waitForControl, preserve: !restarted && item.native.preservePage })
+      recoveryBlock = await recoverPage({ agent, device, item, record, signal: current.signal, onPreparation,
+        checkControl: options.waitForControl })
       assertActive()
       if (recoveryBlock) throw new Error(recoveryBlock.actual)
     }
     if (!device) return
-    let prepared = 0
-    // Only task control and the configured budget. No locator, action type,
-    // input value or business text is passed to the runner here.
     device.beforeDispatch = async () => {
       await options.waitForControl?.()
       assertActive()
-      current.signal.throwIfAborted()
       if (current.preIndex != null && config && ++prepared > config.max_actions) {
-        stopped = new Error('已达到平台设置的前置准备操作次数上限（' + config.max_actions + ' 次）。')
-        throw stopped
+        uncertain = new Error('本条前置条件已达到操作次数上限（' + config.max_actions + ' 次）。')
+        throw uncertain
       }
     }
   }
+  async function beginStep(ctx) {
+    const info = ctx.case
+    const first = !current
+    const pre = info.phase === 'beforeEach'
+    const newCondition = pre && config && starts.includes(info.stepIndex)
+    if (first || newCondition) {
+      clearTimeout(timer)
+      timeout = new AbortController()
+      prepared = 0
+    }
+    const index = pre ? undefined : positions[info.stepIndex]
+    const label = pre ? '前置条件 ' + (info.stepIndex + 1) : index == null ? '结束检查' : '步骤 ' + (index + 1)
+    const prefix = retry ? (info.attemptIndex ? '重试 · ' : '首次 · ') : ''
+    current = { label: prefix + label, preIndex: pre ? info.stepIndex : null,
+      signal: AbortSignal.any([signal, timeout.signal, ctx.signal]) }
+    assertActive()
+    if (first) await bindAttempt()
+    if (newCondition) {
+      if (first && config.mode === 'goal') {
+        preparing = true
+        applySkillContext(agent, targetName, android, item, true)
+      }
+      const budget = timeout
+      timer = setTimeout(() => budget.abort(new Error(
+        '本条前置准备超时（' + config.timeout_seconds + ' 秒），未开始正式步骤。')), config.timeout_seconds * 1000)
+      onPreparation?.(AbortSignal.any([signal, timeout.signal]))
+    }
+    if (!pre && info.stepIndex === 0) endPreparation()
+  }
+
+  // Keep recovery and verification inside the native attempt. Errors thrown
+  // from workflow lifecycle callbacks are infrastructure failures, not retries.
+  const resolve = resolver(agentClass, () => agent)
+  function resolveNode(name) {
+    const node = resolve(name)
+    if (!node) return
+    return {
+      ...node,
+      async execute(ctx) {
+        await beginStep(ctx)
+        const output = await node.execute({ ...ctx, signal: current.signal })
+        assertActive()
+        if (legacyPeer && current.preIndex === legacyPeer.assertion && output?.data?.pass !== false) {
+          try {
+            const peers = await readPeers(current.signal)
+            if (peers.length !== 1 || peers[0] !== legacyPeer.ip) {
+              uncertain = new Error('未能核实客户端已连接指定传感器 ' + legacyPeer.ip + '，未进入正式步骤。')
+            }
+          } catch (error) { uncertain = error }
+          assertActive()
+        }
+        if (current.preIndex != null && config && (starts.includes(current.preIndex + 1) ||
+            current.preIndex + 1 === document.lifecycle.beforeEach.length)) clearTimeout(timer)
+        return output
+      },
+    }
+  }
   try {
-    await bindAttempt()
     const run = await runWorkflowDocument(document, {
-      resolveNode, signal: execution,
+      resolveNode, signal,
       retry: retry ? 1 : 0,
-      // Midscene owns retries unless the task was stopped or lost its session.
-      isFatalError: () => Boolean(stopped || (retry && !retry.allowed())),
+      isFatalError: () => signal.aborted || Boolean(retry && !retry.allowed()),
       async onCaseResult(attempt) {
         if (attempt.retryDecision?.decision !== 'retry') return
         endPreparation()
-        assertActive()
+        signal.throwIfAborted()
         if (device) delete device.beforeDispatch
-        const next = await retry.restart(failure)
-        assertActive()
+        const next = await retry.restart(recoveryBlock ?? failure)
+        signal.throwIfAborted()
         agent = next.agent
         targetName = next.targetName
         device = next.device
         readPeers = next.readPeers
-        current = failure = undefined
-        await bindAttempt(true)
-      },
-      onStepStart({ case: info }) {
-        assertActive()
-        const pre = info.phase === 'beforeEach'
-        if (pre && info.stepIndex === 0 && config) {
-          if (config.mode === 'goal') {
-            preparing = true
-            applySkillContext(agent, targetName, android, item, true)
-          }
-          timer = setTimeout(() => timeout.abort(new Error('前置准备超时，未开始正式步骤。')), config.timeout_seconds * 1000)
-          onPreparation?.(execution)
-        }
-        if (!pre && info.stepIndex === 0) endPreparation()
-        const step = (pre ? document.lifecycle.beforeEach : document.cases[0].definition.steps)[info.stepIndex]
-        const index = pre ? undefined : positions[info.stepIndex]
-        const label = pre ? '前置条件 ' + (info.stepIndex + 1) : index == null ? '结束检查' : '步骤 ' + (index + 1)
-        const prefix = retry ? (info.attemptIndex ? '重试 · ' : '首次 · ') : ''
-        current = { input: step.input, label: prefix + label, preIndex: pre ? info.stepIndex : null }
+        current = failure = recoveryBlock = uncertain = timeout = undefined
       },
       async onStepResult(_, step) {
-        if (step.status === 'not-run') return
-        if (!stopped && legacyPeer && current.preIndex === legacyPeer.assertion && step.status === 'success') {
-          try {
-            const peers = await readPeers(current.signal)
-            current.signal.throwIfAborted()
-            if (peers.length !== 1 || peers[0] !== legacyPeer.ip) {
-              stopped = new Error('未能核实客户端已连接指定传感器 ' + legacyPeer.ip + '，未进入正式步骤。')
-            }
-          } catch (err) { stopped = err }
-        }
+        // Recovery has already recorded its own evidence. The YAML step never ran.
+        if (step.status === 'not-run' || recoveryBlock) return
         const data = step.output?.data
         const mismatch = step.node === 'aiAssert' && data?.pass === false
-        const outcome = step.status === 'success' && !stopped ? 'passed' : stopped ? 'uncertain' :
+        const outcome = uncertain ? 'uncertain' : step.status === 'success' ? 'passed' :
           mismatch ? (step.phase === 'beforeEach' ? 'blocked' : 'failed') : 'error'
-        const actual = stopped?.message || data?.thought || data?.message || step.error?.message ||
-          step.output?.summary || '已执行'
+        const actual = uncertain?.message || timeout?.signal.reason?.message || data?.thought || data?.message ||
+          step.error?.message || step.output?.summary || '已执行'
         const event = { step: current.label + ' · ' + step.node, outcome, actual,
           expected: step.input.prompt ?? step.input.keyName }
         if (outcome !== 'passed') failure ??= event
-        try { await record(event) } catch (error) { stopped = error; throw error }
+        await record(event)
       },
-    }).catch(error => {
-      // Preserve the recorded stop when Midscene wraps it at the next node boundary.
-      if (failure?.outcome === 'uncertain' && stopped && error.cause === stopped &&
-          error.code === 'WORKFLOW_EXECUTION_FAILURE') return error.result
-      throw error
     })
     signal.throwIfAborted()
     const result = run.cases[0]
     if (result?.run?.pendingOperations?.length || run.document.pendingOperations?.length) {
       return { passed: false, outcome: 'error', unsettled: true, actual: '操作已暂停，Midscene 存在尚未结束的操作。' }
     }
-    if (timeout.signal.aborted) return { passed: false, outcome: 'error', actual: timeout.signal.reason.message }
+    if (recoveryBlock) return recoveryBlock
+    if (timeout?.signal.aborted) return { passed: false, outcome: 'error', actual: timeout.signal.reason.message }
     if (failure) return { ...failure, passed: false, actual: failure.step + ' · ' + failure.actual }
-    if (stopped) throw stopped
     if (run.document.status !== 'success' || result?.status !== 'success') {
       throw new Error(result?.run?.executionErrors?.[0]?.message || result?.notRunReason || 'Midscene Test 执行异常。')
     }
     return { passed: true, actual: result.attempts?.length > 1 ? '重启后从头重试通过。' : 'Midscene Test 全部步骤通过。', expected: item.expected }
   } catch (error) {
     signal.throwIfAborted()
-    if (recoveryBlock) return recoveryBlock
     throw error
   } finally {
     endPreparation()

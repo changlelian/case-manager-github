@@ -65,6 +65,12 @@
                 {{ caseStatusLabels[row.status] }}
               </span>
             </template>
+            <template #action="{ row }">
+              <button type="button" class="preview-case" title="预览用例详情" :aria-label="'预览用例 #' + row.id + ' 详情'"
+                @click.stop="previewCase = row" @keydown.enter.stop @keydown.space.stop>
+                <el-icon aria-hidden="true"><View /></el-icon>
+              </button>
+            </template>
           </AutomationCaseTree>
         </nav>
         <section :key="selected.id" class="log-detail" aria-label="所选日志">
@@ -131,6 +137,7 @@
     </div>
   </el-drawer>
 
+  <ExecutionCasePreview v-if="previewCase && reportId" :task-id="reportId" :row="previewCase" @closed="previewCase = null" />
   <el-dialog v-model="evidenceOpen" title="执行截图" width="min(940px, 98vw)" @closed="closeEvidence">
     <img v-if="evidenceUrl" class="evidence-image" :src="evidenceUrl" alt="测试步骤截图" />
   </el-dialog>
@@ -138,11 +145,12 @@
 
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { ArrowDown, ArrowLeft, ArrowRight, CircleClose, Delete, Loading, Refresh, SwitchButton, Tickets } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowLeft, ArrowRight, CircleClose, Delete, Loading, Refresh, SwitchButton, Tickets, View } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getAutomationEvidence, getAutomationTask, retryAutomationTask, stopAutomationCase } from '@/api/automationTasks'
 import AutomationStatus from './AutomationStatus.vue'
 import AutomationCaseTree from './AutomationCaseTree.vue'
+import ExecutionCasePreview from './ExecutionCasePreview.vue'
 import {
   caseStatusLabels, groupExecutionLogs, interruptionReason, isLogIssue, logLocation, matchingLogCases,
   preparationEventLabel, selectLogGroup, taskLogKey,
@@ -168,6 +176,7 @@ const lastActiveId = ref(null)
 const query = ref('')
 const onlyIssues = ref(false)
 const caseTree = ref(null)
+const previewCase = ref(null)
 const reportLocation = computed(() => logLocation(report.value))
 const interrupted = computed(() => interruptionReason(report.value))
 const evidenceOpen = ref(false)
@@ -315,6 +324,7 @@ watch(reportId, (id, _, onCleanup) => {
   onCleanup(() => {
     clearInterval(timer)
     reportRequest++
+    previewCase.value = null
     evidenceOpen.value = false
     closeEvidence()
   })
@@ -349,6 +359,14 @@ h2 { font-size: 17px; }
 .report-body { min-height: 0; flex: 1; }
 .log-workspace { display: grid; height: 100%; grid-template-columns: minmax(250px, 25%) minmax(0, 1fr); font-size: 14px; }
 .log-nav { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--el-border-color-light); }
+.preview-case {
+  display: inline-grid; place-items: center; flex: 0 0 28px; height: 28px; margin: 0 -6px 0 6px;
+  border: 0; border-radius: 4px; cursor: pointer; background: transparent; color: var(--el-text-color-secondary); font-size: 16px;
+}
+.preview-case:hover, .preview-case:focus-visible, .case-row[aria-current=true] + .preview-case {
+  color: var(--el-color-primary);
+}
+.preview-case:hover, .preview-case:focus-visible { background: var(--el-color-primary-light-8); }
 .task-entry {
   padding: 14px 16px; text-align: left; background: transparent; color: var(--el-text-color-regular);
   font: inherit; font-weight: 500; border: 0; border-bottom: 1px solid var(--el-border-color-lighter); cursor: pointer;

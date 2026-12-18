@@ -471,17 +471,86 @@ test('negative formal assertion stops the case, transport exceptions stay errors
   assert.equal(g.events.length, 1)
 })
 
-test('a configured preparation budget or transport error stops without opening a new session', async () => {
-  let restarts = 0
-  const retry = { allowed: () => true, restart() { restarts++; throw new Error('unexpected restart') } }
-  const f = simulate(fixture(), { async aiAct() {
-    for (let i = 0; i < 3; i++) await f.device.beforeDispatch()
-  } }, { retry })
-  assert.equal((await f.run()).outcome, 'uncertain')
-  const g = simulate(fixture(), { async aiAct() { throw new Error('model service offline') } },
-    { retry: { ...retry, allowed: () => false } })
+test('uncertain verification and preparation limits get fresh state on the sole retry', async () => {
+  for (const legacy of [false, true]) {
+    let restarts = 0
+    const item = legacy ? sensorFixture() : fixture()
+    const next = simulate(item, { async aiAct() {
+      for (let i = 0; i < 2; i++) await next.device.beforeDispatch()
+    } })
+    const f = simulate(item, { async aiAct() {
+      if (!legacy) for (let i = 0; i < 3; i++) await f.device.beforeDispatch()
+    } }, { readPeers: async () => [], retry: {
+      allowed: () => true,
+      restart(failure) {
+        assert.equal(failure.outcome, 'uncertain')
+        assert.match(failure.actual, legacy ? /未能核实/ : /次数上限/)
+        restarts++
+        return { agent: next.mock, device: next.device, targetName: '窗口', readPeers: async () => ['192.0.2.1'] }
+      },
+    } })
+    const result = await f.run()
+    assert.equal(restarts, 1)
+    assert.ok(result.passed, result.actual)
+    assert.equal(f.events.filter(e => e.outcome === 'uncertain').length, 1)
+    assert.equal(f.events.filter(e => e.step.startsWith('重试 · ')).length, 9)
+    assert.equal(next.device.beforeDispatch, undefined)
+  }
+})
+
+test('conditions have separate clocks and dispatch counts, including legacy documents', async () => {
+  for (const grouped of [true, false]) {
+    const item = fixture()
+    item.preconditions += '\n已登录'
+    item.policy.preparation = { max_actions: 10, timeout_seconds: 1 }
+    item.midscene_yaml = item.midscene_yaml.replace('\ncases:', '\n  - aiAct: 登录\n  - aiAssert: 已登录\ncases:')
+    if (grouped) item.yaml_precondition_starts = [0, 2]
+    const clocks = []
+    const f = simulate(sign(item), { async aiAct() {
+      for (let i = 0; i < 10; i++) await f.device.beforeDispatch()
+      await new Promise(resolve => setTimeout(resolve, 560))
+    } }, { onPreparation(s) { if (s) clocks.push(s) } })
+    const result = await f.run()
+    assert.ok(result.passed, result.actual)
+    assert.equal(clocks.length, 2)
+    assert.ok(clocks.every(s => !s.aborted))
+  }
+})
+
+test('preparation, assertion and list cleanup share one condition budget', async () => {
+  const item = fixture()
+  item.midscene_yaml = item.midscene_yaml.replace('\ncases:', '\n  - aiAct: 收起列表\ncases:')
+  item.yaml_precondition_starts = [0]
+  item.policy.preparation.max_actions = 1
+  const f = simulate(sign(item), { async aiAct() { await f.device.beforeDispatch() } })
+  assert.match((await f.run()).actual, /次数上限/)
+  assert.equal(f.events.length, 3)
+})
+
+test('preparation timeout cancels the first model wait without cancelling the second attempt', async () => {
+  const item = fixture()
+  item.policy.preparation.timeout_seconds = 1
+  const next = simulate(item)
+  const attempts = []
+  const f = simulate(item, { async aiAct(prompt, { abortSignal }) {
+    await new Promise((resolve, reject) => {
+      abortSignal.addEventListener('abort', () => reject(abortSignal.reason), { once: true })
+    })
+  } }, {
+    onPreparation(signal) { if (signal) attempts.push(signal) },
+    retry: { allowed: () => true, restart: () => ({ agent: next.mock, device: next.device, targetName: '窗口' }) },
+  })
+  const result = await f.run()
+  assert.ok(result.passed, result.actual)
+  assert.match(f.events[0].actual, /前置准备超时/)
+  assert.deepEqual(attempts.map(s => s.aborted), [true, false])
+  assert.ok(!f.controller.signal.aborted)
+})
+
+test('a fatal model error still prevents application restart', async () => {
+  const g = simulate(fixture(), { async aiAct() { throw new Error('model access denied') } },
+    { retry: { allowed: () => false, restart: () => assert.fail('unexpected restart') } })
   assert.equal((await g.run()).outcome, 'error')
-  assert.equal(restarts, 0)
 })
 
 test('literal dollar references survive SDK parsing without access to the host environment', async () => {

@@ -8,6 +8,23 @@ import { platformModelOptions } from './platform-model.mjs'
 import { caseReporter, joinAttempts } from './report.mjs'
 import { applySkillContext } from './skill-context.mjs'
 
+test('packing failure is handled before slow report cleanup and the next dump works', async () => {
+  let resets = 0
+  const take = caseReporter({
+    dump: { executions: [{}] },
+    // Force pack to reject immediately without allocating an oversized report.
+    dumpDataString: () => resets ? '{"next":true}' : undefined,
+    async resetDump() {
+      await new Promise(resolve => setImmediate(resolve))
+      resets++
+    },
+  })
+  await assert.rejects(take(), { code: 'ERR_INVALID_ARG_TYPE' })
+  assert.equal(resets, 1)
+  assert.deepEqual(JSON.parse(gunzipSync(await take())), { next: true })
+  assert.equal(resets, 2)
+})
+
 test('Midscene serializes screenshots before teardown and resets between cases', async t => {
   const agent = new Agent({ interfaceType: 'test', actionSpace: () => [], destroy: async () => {} }, {
     ...platformModelOptions({ name: 'test', family: 'qwen3', timeout_seconds: 5 }),

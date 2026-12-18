@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import socket
 
 import requests
 from django.core.exceptions import ImproperlyConfigured
@@ -34,6 +35,10 @@ def resolve_family(config):
 
 class VisionError(Exception):
     """Only messages safe for the runner and execution report."""
+
+    def __init__(self, message, *, retryable=False):
+        super().__init__(message)
+        self.retryable = retryable
 
 
 def midscene_defaults(snapshot):
@@ -117,6 +122,51 @@ def _messages(messages):
     return result
 
 
+def _connection_failure(exc):
+    # Never relay raw exceptions, which may include URLs, credentials or payloads.
+    if isinstance(exc, requests.exceptions.SSLError):
+        return VisionError('视觉模型 TLS 握手或证书校验失败，请检查证书和服务地址。')
+    if isinstance(exc, requests.exceptions.ProxyError):
+        return VisionError('视觉模型代理连接失败（ProxyError）。', retryable=True)
+    if isinstance(exc, requests.exceptions.ChunkedEncodingError):
+        return VisionError('视觉模型响应传输中断（ChunkedEncodingError）。', retryable=True)
+    if not isinstance(exc, requests.ConnectionError):
+        return VisionError(f'视觉模型请求异常（{type(exc).__name__}），请检查服务地址和请求配置。')
+    causes = {socket.gaierror: 'DNS 域名解析失败', ConnectionResetError: '连接被重置',
+              ConnectionRefusedError: '服务拒绝连接', ConnectionAbortedError: '连接被中止',
+              BrokenPipeError: '发送数据时连接断开'}
+    cause = exc
+    for _ in range(8):
+        for cls, reason in causes.items():
+            if isinstance(cause, cls):
+                return VisionError(f'视觉模型服务{reason}（{type(cause).__name__}）。', retryable=True)
+        nested = cause.__cause__ or cause.__context__ or getattr(cause, 'reason', None)
+        if not nested:
+            nested = next((v for v in cause.args if isinstance(v, BaseException)), None)
+        if not isinstance(nested, BaseException):
+            break
+        cause = nested
+    return VisionError(f'视觉模型服务连接失败（{type(cause).__name__}）。', retryable=True)
+
+
+def _quota_exhausted(response):
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    if not isinstance(body, dict):
+        return False
+    error = body.get('error') or body
+    if not isinstance(error, dict):
+        return False
+    text = ' '.join(str(error.get(k, '')) for k in ('code', 'type', 'message')).lower()
+    return any(term in text for term in (
+        'insufficient_quota', 'insufficient_balance', 'quota_exhausted', 'quota exceeded',
+        'exceeded your current quota', 'billing_hard_limit', 'arrearage', 'freequotaonly',
+        'invalid_api_key', '余额不足', '额度不足', '额度已耗尽', '欠费',
+    ))
+
+
 def vision_completion(snapshot, completion):
     if not snapshot or not snapshot.get('id'):
         raise VisionError('当前任务没有可用的视觉模型。')
@@ -150,16 +200,29 @@ def vision_completion(snapshot, completion):
         if response.status_code in (401, 403):
             raise VisionError('视觉模型鉴权失败，请检查平台模型的 API Key 和调用权限。')
         if response.status_code == 429:
-            raise VisionError('视觉模型请求过于频繁或额度不足，请稍后重试。')
+            if _quota_exhausted(response):
+                raise VisionError('视觉模型额度或账户受限（HTTP 429），请检查账户和 API Key。')
+            raise VisionError('视觉模型触发临时限流（HTTP 429）。', retryable=True)
         if response.status_code != 200:
-            raise VisionError(f'视觉模型调用失败（HTTP {response.status_code}），请检查模型标识、服务地址和图像输入能力。')
+            raise VisionError(
+                f'视觉模型调用失败（HTTP {response.status_code}），请检查模型标识、服务地址和图像输入能力。',
+                retryable=response.status_code == 408 or response.status_code >= 500,
+            )
         content = response.json()['choices'][0]['message']['content']
         if not isinstance(content, str) or not content.strip():
             raise VisionError('视觉模型未返回有效内容。')
-    except requests.Timeout:
-        raise VisionError(f'视觉模型单次请求超时（{pinned_model["timeout_seconds"]} 秒）。请检查模型服务。') from None
-    except requests.RequestException:
-        raise VisionError('无法连接视觉模型服务，请检查平台的模型服务地址。') from None
+    except requests.Timeout as exc:
+        phase = '等待服务'
+        if isinstance(exc, requests.ConnectTimeout):
+            phase = '建立连接'
+        elif isinstance(exc, requests.ReadTimeout):
+            phase = '读取响应'
+        raise VisionError(f'视觉模型单次请求超时（{pinned_model["timeout_seconds"]} 秒），{phase}超时。',
+                          retryable=True) from None
+    except requests.exceptions.JSONDecodeError:
+        raise VisionError('视觉模型响应不是有效的 JSON。') from None
+    except requests.RequestException as exc:
+        raise _connection_failure(exc) from None
     except (KeyError, IndexError, TypeError, ValueError):
         raise VisionError('模型响应不符合 OpenAI Chat Completions 格式。') from None
     return {'model': config.model_name, 'choices': [{'index': 0, 'finish_reason': 'stop',

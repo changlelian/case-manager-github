@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 import { ComputerAgent } from '@midscene/computer'
+import { AndroidAgent } from '@midscene/android'
+import { AppDevice } from './android.mjs'
 import { executeDesktopCase } from './executors.mjs'
 import { nativeFormat, readNativeCase } from './midscene-test.mjs'
 import { platformModelOptions } from './platform-model.mjs'
@@ -10,11 +12,7 @@ import { WindowDevice } from './window-device.mjs'
 import { runTask } from './run.mjs'
 
 const limits = { max_actions: 3, timeout_seconds: 90 }
-const ready = { decision: 'ready', reason: '主页面可操作', verified: true }
-const dismiss = { decision: 'dismiss', target: '取消', area: '编辑客户', safe: true, clean: true, reason: '空白表单遮挡查询入口' }
-const gate = { exact: true, inModule: true, clean: true, safe: true, needed: true }
 const screen = async background => (await sharp({ create: { width: 320, height: 200, channels: 3, background } })
-  .composite([{ input: { create: { width: 60, height: 24, channels: 3, background: 'black' } }, left: 130, top: 88 }])
   .jpeg().toBuffer()).toString('base64')
 const frames = await Promise.all(['white', 'skyblue', 'orange'].map(screen))
 
@@ -32,106 +30,114 @@ function sample({ setup = false, recovery = limits, id = 42 } = {}) {
   }
 }
 
-function simulate(replies, options = {}) {
+function simulate(actions = [], options = {}) {
   const events = [], log = [], contexts = []
   const controller = new AbortController()
-  let index = 0
   const device = {
     guardsActions: true,
     async checkWindow() { assert.ok(!options.android) },
-    async guardApp() { assert.ok(options.android) },
-    async screenshotBase64() { return 'data:image/jpeg;base64,' + frames[index] },
+    async guardApp() { assert.ok(options.android); await options.checkApp?.() },
   }
   const agent = {
     setAIContext(key, value) { contexts.push(value) },
-    async aiTap(value) {
-      if (!device.guardAction) return log.push(value)
-      log.push('定位')
-      const accept = await device.guardAction('Tap', { locate: { center: [160, 100] } })
-      log.push('恢复点击')
-      index++
-      accept()
+    async aiAct(prompt, { abortSignal }) {
+      log.push('Midscene 恢复')
+      const next = actions.shift()
+      if (typeof next === 'function') return next(abortSignal)
+      for (const name of next ?? []) {
+        await device.beforeDispatch()
+        log.push(name)
+      }
     },
+    async aiTap(value) { log.push(value) },
     async aiAssert(value) { log.push(value); return { pass: options.pass !== false } },
-    createInsight: () => ({ async aiQuery(prompt, opts) {
-      log.push(prompt.includes('红圈') ? '复核点击位置' : '检查页面')
-      const next = replies.shift()
-      return typeof next === 'function' ? next(opts) : next
-    } }),
   }
   return { log, events, contexts, agent, device, controller,
     async run(item = sample(), retry) {
       const row = await readNativeCase(item, Boolean(options.android))
-      row.native.preservePage = options.preserve
       return executeDesktopCase(agent, '离线窗口', row, e => events.push(e), controller.signal,
         { device, retry, waitForControl: options.waitForControl })
     } }
 }
 
-test('no written preconditions: clear a blank dialog and check the new screen before readiness', async () => {
-  const f = simulate([dismiss, gate, ready])
+test('only Midscene restores the page, with the upcoming case and Skill, before YAML readiness', async () => {
+  const f = simulate([['知道了', '×']])
   const result = await f.run(sample({ setup: true }))
-  assert.equal(result.passed, true, result.actual)
-  assert.deepEqual(f.log, ['检查页面', '定位', '复核点击位置', '恢复点击', '检查页面', '已就绪', '查询', '显示结果'])
+  assert.ok(result.passed, result.actual)
+  assert.deepEqual(f.log, ['Midscene 恢复', '知道了', '×', '已就绪', '查询', '显示结果'])
   assert.match(f.contexts[1], /查看客户.*点击查询/)
   assert.match(f.contexts[1], /查询入口在右侧/)
   assert.doesNotMatch(f.contexts[1], /仅正式步骤可见/)
   assert.equal(f.contexts[0], f.contexts[2])
-  assert.ok(f.events[0].screenshot.length && f.events[1].screenshot.length)
-  assert.notDeepEqual(f.events[0].screenshot, f.events[1].screenshot)
+  assert.equal(f.events.filter(e => e.step.startsWith('页面恢复')).length, 1)
+  assert.match(f.events[0].actual, /2 次/)
+  assert.equal(f.device.beforeDispatch, undefined)
 })
 
-test('no beforeEach: keep a required dialog or a ready screen on desktop and Android', async () => {
+test('a ready page needs no action, and disabled recovery makes no extra model call', async () => {
   for (const android of [true, false]) {
-    for (const choice of [ready, { decision: 'keep', reason: '查询弹窗就是目标' }]) {
-      const f = simulate([choice], { android })
-      assert.ok((await f.run()).passed)
-      assert.deepEqual(f.log, ['检查页面', '查询', '显示结果'])
-    }
+    const f = simulate([], { android })
+    assert.ok((await f.run()).passed)
+    assert.deepEqual(f.log, ['Midscene 恢复', '查询', '显示结果'])
+    const disabled = simulate([], { android })
+    assert.ok((await disabled.run(sample({ recovery: null }))).passed)
+    assert.deepEqual(disabled.log, ['查询', '显示结果'])
   }
 })
 
-test('collapse and navigate are independently located and verified, including on Android', async () => {
-  const f = simulate([{ ...dismiss, decision: 'collapse', target: '城市' }, gate,
-    { ...dismiss, decision: 'navigate', target: '客户管理', verified: true }, gate, ready], { android: true })
-  const result = await f.run()
-  assert.ok(result.passed, result.actual)
-  assert.equal(f.log.filter(s => s === '恢复点击').length, 2)
-  assert.equal(f.log.filter(s => s === '检查页面').length, 3)
-})
-
-test('dirty, uncertain, forbidden and preserved screens stop before formal steps or automatic restarts', async () => {
-  for (const [replies, preserve] of [
-    [[{ decision: 'blocked', reason: '有未保存的输入' }]], [[undefined]], [[{ ...dismiss, clean: false }]],
-    [[{ ...dismiss, target: '保存' }]], [[{ ...dismiss, decision: 'navigate', target: '删除' }]],
-    [[dismiss], true], [[dismiss, { ...gate, needed: false }]], [[dismiss, { ...gate, clean: false }]],
+test('without retry, blocked page recovery stops before the first YAML step', async () => {
+  for (const [actions, options, reason] of [
+    [[() => { throw new Error('存在未保存的修改') }], {}, /未保存/],
+    [[['收起菜单', '关闭']], {}, /上限/],
+    [[['关闭']], { android: true, checkApp: () => { throw new Error('前台应用已改变') } }, /前台应用/],
   ]) {
-    const f = simulate(replies, { preserve })
-    const result = await f.run(sample(), { allowed: () => true, restart: () => assert.fail('unexpected restart') })
+    const f = simulate(actions, options)
+    const result = await f.run(sample({ recovery: { ...limits, max_actions: 1 } }))
     assert.equal(result.outcome, 'blocked')
     assert.equal(result.unsettled, true)
+    assert.match(result.actual, reason)
     assert.equal(f.events.at(-1).outcome, 'blocked')
-    assert.ok(!f.log.includes('恢复点击') && !f.log.includes('查询'))
+    assert.ok(!f.log.includes('关闭') && !f.log.includes('查询'))
+    assert.equal(f.device.beforeDispatch, undefined)
+    assert.equal(f.contexts[0], f.contexts.at(-1))
   }
 })
 
-test('do not repeat an unverified tap, repeat a proposal or exceed the limit', async () => {
-  for (const next of [{ ...ready, verified: false }, { ...dismiss, verified: true },
-    { ...dismiss, verified: true, decision: 'navigate', target: '主界面' }]) {
-    const f = simulate([dismiss, gate, next])
-    const result = await f.run(sample({ recovery: { ...limits, max_actions: next.target === '主界面' ? 1 : 3 } }))
-    assert.equal(result.outcome, 'blocked')
-    assert.equal(f.log.filter(s => s === '恢复点击').length, 1)
-    assert.ok(!f.log.includes('查询'))
+test('blocked recovery shares one native retry with beforeEach and formal steps', async () => {
+  const block = () => { throw new Error('无法确认弹窗') }
+  for (const second of ['pass', 'blocked', 'failed']) {
+    let restarts = 0
+    const first = simulate([block])
+    const next = simulate(second === 'blocked' ? [block] : [['关闭']], { pass: second !== 'failed' })
+    const result = await first.run(sample({ setup: second !== 'failed' }), { allowed: () => true,
+      restart: async failure => {
+        assert.equal(failure.outcome, 'blocked')
+        assert.equal(first.device.beforeDispatch, undefined)
+        restarts++
+        return { agent: next.agent, device: next.device, targetName: '重启窗口' }
+      } })
+    assert.equal(restarts, 1)
+    assert.deepEqual(first.log, ['Midscene 恢复'])
+    assert.equal(first.events[0].step, '页面恢复 · 阻塞')
+    assert.ok(!first.events.some(e => e.step.startsWith('首次 · ')))
+    if (second === 'pass') {
+      assert.equal(result.passed, true)
+      assert.deepEqual(next.log, ['Midscene 恢复', '关闭', '已就绪', '查询', '显示结果'])
+    } else {
+      assert.equal(result.outcome, second)
+      assert.equal(Boolean(result.unsettled), second === 'blocked')
+    }
+    assert.equal(next.device.beforeDispatch, undefined)
   }
 })
 
 test('manual stop and timeout do not dispatch a pending action', async () => {
-  const f = simulate([dismiss, gate], { waitForControl: () => f.controller.abort() })
+  const f = simulate([['确定']], { waitForControl: () => f.controller.abort() })
   await assert.rejects(f.run(), { name: 'AbortError' })
-  assert.ok(!f.log.includes('恢复点击'))
-  const slow = simulate([({ abortSignal }) => new Promise((resolve, reject) => {
-    const timer = setTimeout(() => resolve(ready), 1800)
+  assert.ok(!f.log.includes('确定'))
+  assert.equal(f.device.beforeDispatch, undefined)
+  const slow = simulate([abortSignal => new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, 1800)
     abortSignal.addEventListener('abort', () => { clearTimeout(timer); reject(abortSignal.reason) })
   })])
   const result = await slow.run(sample({ recovery: { ...limits, timeout_seconds: 1 } }))
@@ -140,18 +146,63 @@ test('manual stop and timeout do not dispatch a pending action', async () => {
   assert.ok(!slow.log.includes('查询'))
 })
 
-test('after a restart, inspect the new device and stop the retry on an unsafe screen', async () => {
-  const first = simulate([ready], { pass: false })
-  const next = simulate([{ decision: 'blocked', reason: '操作需要确认' }])
+test('a retry uses the new agent and device for recovery', async () => {
+  const first = simulate([], { pass: false })
+  const next = simulate([['知道了']])
   const result = await first.run(sample(), { allowed: () => true,
     restart: async () => ({ agent: next.agent, device: next.device, targetName: '重启窗口' }) })
-  assert.equal(result.outcome, 'blocked', result.actual)
-  assert.deepEqual(next.log, ['检查页面'])
+  assert.ok(result.passed, result.actual)
+  assert.deepEqual(next.log, ['Midscene 恢复', '知道了', '查询', '显示结果'])
+  assert.equal(first.device.beforeDispatch, undefined)
+  assert.equal(next.device.beforeDispatch, undefined)
 })
 
-test('two consecutive cases on one device: clear an empty overlay but pause on dirty data instead of restarting', async () => {
+test('a failed or manually stopped case cannot make the next case recovery read-only', async () => {
+  for (const previous of ['failed', 'stopped']) {
+    const f = simulate([['收起遗留菜单']])
+    const first = sample({ recovery: null })
+    first.policy.failure_recovery = 'preserve'
+    const events = []
+    const prompts = []
+    const restore = f.agent.aiAct
+    f.agent.aiAct = async (prompt, options) => {
+      prompts.push(prompt)
+      return restore(prompt, options)
+    }
+    let checks = 0
+    f.agent.aiAssert = async () => ({ pass: previous === 'stopped' || ++checks > 1 })
+    await runTask({ engine: 'midscene-desktop', windowsLaunch: { path: 'demo.exe' } }, {
+      id: 5, vision_model: { name: 'offline', family: 'qwen3' }, failure_strategy: 'continue',
+      cases: [first, sample({ id: 43, setup: true })],
+    }, {
+      async startWindowsApp() {},
+      async createDesktop() {
+        return {
+          async verify() {}, async close() {}, async screenshot() { return Buffer.from(frames[0], 'base64') },
+          execute(item, record, signal, onPreparation, retry, waitForControl) {
+            return executeDesktopCase(f.agent, '离线测试', item, record, signal, { device: f.device, onPreparation, retry, waitForControl })
+          },
+        }
+      },
+      async request(config, path, data) {
+        if (data.event) events.push(data.event)
+        if (previous === 'stopped' && data.operation === 'start_case' && data.case_id === 42) {
+          return { status: 'running', stop_case_id: 42 }
+        }
+        return { status: 'running' }
+      },
+    })
+    assert.deepEqual(events.filter(e => e.is_result).map(e => [e.case_id, e.outcome]), [[42, previous], [43, 'passed']])
+    assert.equal(prompts.length, 1)
+    assert.match(prompts[0], /恢复本条用例的起始页面/)
+    assert.deepEqual(f.log, [...(previous === 'failed' ? ['查询'] : []), 'Midscene 恢复', '收起遗留菜单', '查询'])
+    assert.ok(events.find(e => e.case_id === 43 && e.step === '页面恢复 · aiAct')?.screenshot)
+  }
+})
+
+test('two consecutive cases on one device: log actual recovery results and keep screenshot evidence', async () => {
   for (const dirty of [false, true]) {
-    const f = simulate([ready, dirty ? { decision: 'blocked', reason: '存在未保存的修改' } : dismiss, gate, ready])
+    const f = simulate([[], dirty ? () => { throw new Error('存在未保存的修改') } : ['关闭']])
     const events = []
     let finish, closed = false
     await runTask({ engine: 'midscene-desktop', windowsLaunch: { path: 'demo.exe' } }, {
@@ -175,39 +226,73 @@ test('two consecutive cases on one device: clear an empty overlay but pause on d
     })
     assert.deepEqual(events.filter(e => e.is_result).map(e => [e.case_id, e.outcome]),
       [[42, 'passed'], [43, dirty ? 'blocked' : 'passed']])
-    assert.equal(events.filter(e => e.step === '页面恢复 · 检查').length, dirty ? 1 : 2)
+    const recovery = events.filter(e => e.step.startsWith('页面恢复'))
+    assert.deepEqual(recovery.map(e => e.outcome), ['passed', dirty ? 'blocked' : 'passed'])
+    assert.ok(recovery.every(e => e.screenshot.length > 0))
     assert.equal(f.log.filter(s => s === '查询').length, dirty ? 1 : 2)
-    assert.equal(f.log.filter(s => s === '恢复点击').length, dirty ? 0 : 1)
+    assert.equal(f.log.filter(s => s === '关闭').length, dirty ? 0 : 1)
     assert.equal(finish.requires_review, dirty)
     assert.equal(closed, !dirty)
   }
 })
 
-test('real ComputerAgent sees the upcoming case and Skill in the preflight query, independent of YAML', async t => {
-  const requests = []
-  const taps = []
-  const device = new WindowDevice({}, {
-    async request(command) {
-      if (command.op === 'tap') taps.push(command)
-      return { width: 320, height: 200, image: frames[taps.length] }
-    }, close() {},
+for (const android of [false, true]) {
+  const Agent = android ? AndroidAgent : ComputerAgent
+  test(Agent.name + ' dismisses only the #73668 warning and keeps Settings for beforeEach', async t => {
+    const requests = [], taps = []
+    const device = android ? Object.assign(new AppDevice('offline'), {
+      async getAdb() { assert.fail('unexpected ADB call') },
+      async guardApp() {},
+      async size() { return { width: 320, height: 200 } },
+      async screenshotBase64() { return 'data:image/jpeg;base64,' + frames[taps.length] },
+      async tapPoint(point) { taps.push(point) },
+    }) : new WindowDevice({}, {
+      async request(command) {
+        if (command.op === 'tap') taps.push(command)
+        return { width: 320, height: 200, image: frames[taps.length] }
+      }, close() {},
+    })
+    const item = sample({ id: 73668, setup: true })
+    item.title = '端口含字母时拒绝连接'
+    item.module = '登录与退出'
+    item.skills = [{ kind: 'module', module: item.module, body: '保留设置窗口' }]
+    item.actions = ['读取工控机IP和端口号']
+    item.expected = '端口可读'
+    item.preconditions = '设置弹窗位于最上层'
+    item.policy.ready_condition = []
+    item.policy.preparation = { mode: 'goal', max_actions: 1, timeout_seconds: 10 }
+    item.midscene_yaml = [
+      'beforeEach:', '  - aiAct: 准备设置弹窗，已满足时不操作', '  - aiAssert: ' + item.preconditions,
+      'cases:', '  - name: "#73668 · ' + item.title + '"', '    steps:',
+      '      - aiAct: ' + item.actions[0], '      - aiAssert: ' + item.expected,
+    ].join('\n')
+    item.yaml_sha256 = createHash('sha256').update(item.midscene_yaml).digest('hex')
+    const ok = '<observation>可见</observation><data-json>{"result":true}</data-json>'
+    const done = '<planning>完成</planning><complete success="true">完成</complete>'
+    const target = android ? '端口号验证不正确警告的×' : '端口号验证不正确警告的确定按钮'
+    const replies = [
+      '<planning>收起提示</planning><log>关闭提示</log><action-type>Tap</action-type>' +
+        '<action-param-json>' + JSON.stringify({ locate: { prompt: target, point: [500, 500] } }) + '</action-param-json>',
+      done, done, ok, done, ok,
+    ]
+    const model = platformModelOptions({ name: 'offline', family: 'qwen4' }, async body => {
+      requests.push(JSON.stringify(body.messages))
+      assert.ok(replies.length)
+      return { choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: replies.shift() } }] }
+    })
+    const agent = new Agent(device, { generateReport: false, ...model })
+    t.after(() => agent.destroy())
+    const events = []
+    const result = await executeDesktopCase(agent, '离线测试', item, e => events.push(e),
+      new AbortController().signal, { device, checkAndroidApp: device.guardApp })
+    assert.ok(result.passed, result.actual)
+    assert.equal(requests.length, 6)
+    assert.equal(taps.length, 1)
+    assert.match(requests[0], /端口含字母时拒绝连接/)
+    assert.match(requests[0], /保留设置窗口/)
+    assert.doesNotMatch(requests[0], /仅正式步骤可见/)
+    assert.doesNotMatch(requests.join('\n'), /独立复核红圈|inModule|只允许一次明确定位/)
+    assert.match(requests[2], /仅正式步骤可见/)
+    assert.equal(events[2].expected, item.preconditions)
   })
-  const json = data => '<observation>观察界面</observation><data-json>' + JSON.stringify(data) + '</data-json>'
-  const replies = [json(dismiss), '{"bbox_2d":[450,450,550,550]}', json(gate), json(ready),
-    '{"bbox_2d":[200,200,500,400]}', '<observation>可见</observation><data-json>{"result":true}</data-json>']
-  const model = platformModelOptions({ name: 'offline', family: 'qwen3' }, async body => {
-    requests.push(JSON.stringify(body.messages))
-    return { choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: replies.shift() } }] }
-  })
-  const agent = new ComputerAgent(device, { generateReport: false, ...model })
-  t.after(() => agent.destroy())
-  const result = await executeDesktopCase(agent, '离线测试', sample(), () => {}, new AbortController().signal, { device })
-  assert.ok(result.passed, result.actual)
-  assert.equal(requests.length, 6)
-  assert.equal(taps.length, 2)
-  assert.match(requests[0], /查看客户/)
-  assert.match(requests[0], /查询入口在右侧/)
-  assert.doesNotMatch(requests[0], /仅正式步骤可见/)
-  assert.match(requests[2], /红圈/)
-  assert.match(requests[4], /仅正式步骤可见/)
-})
+}

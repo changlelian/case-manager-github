@@ -4,6 +4,7 @@ const path = 'automation/tasks/'
 
 export const getAutomationTasks = params => api.get(path, { params })
 export const getAutomationTask = id => api.get(`${path}${id}/`)
+export const getExecutionCase = (id, caseId, signal) => api.get(`${path}${id}/cases/${caseId}/`, { signal })
 export const getAutomationReports = params => api.get(`${path}reports/`, { params })
 export const batchDeleteReports = rows => api.post(path + 'reports/batch-delete/', { ids: rows.map(row => row.id) })
 export const getReportCases = id => api.get(`${path}${id}/report/`)

@@ -232,7 +232,7 @@
                 <el-option v-for="(name, key) in recoveryLabels" :key="key" :value="key" :label="name" />
               </el-select>
             </el-form-item>
-            <div class="rule-note">任一层选择「保留现场」即禁止清理。执行器 1.22 起仅在明确授权且确认安全时取消一次。人工停止和操作权限不明确时保留现场。</div>
+            <div class="rule-note">「保留现场」仅约束本条用例失败时的清理。执行器 v1.39.1 起，下一条用例仍可按自身需要恢复页面。</div>
             <el-form-item v-if="editor.kind === 'overview'" label="传感器首次连接（Windows）">
               <el-select v-model="editor.sensorMode" aria-label="传感器连接方式">
                 <el-option value="check" label="不自动搜索或首次连接" />

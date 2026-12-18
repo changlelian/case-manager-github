@@ -134,17 +134,19 @@ def _before_each(case):
     """One document per case. Preparation is bounded by the published permissions."""
     policy = case['policy']
     result = [{'aiAssert': text} for text in policy.get('ready_condition', [])]
+    starts = list(range(len(result)))
     conditions = re.split(r'\r\n?|\n|<br\s*/?>', case.get('preconditions') or '', flags=re.I)
     for line in map(str.strip, conditions):
         if not line:
             continue
+        starts.append(len(result))
         action, cleanup = preparation_for(case, line)
         if action:
             result.append({'aiAct': action})
         result.append({'aiAssert': line})
         if cleanup:
             result.append({'aiAct': cleanup})
-    return result
+    return result, starts
 
 
 def _test_nodes(action, fields, expected):
@@ -187,7 +189,7 @@ def _document(case):
     fields = _fields(case.get('test_data'))
     actions = case['actions']
     per_step = case['policy']['verification'] == 'step'
-    before = _before_each(case)
+    before, starts = _before_each(case)
     steps, sizes = [], []
     for i, action in enumerate(actions):
         expected = case['assertions'][i] if per_step else case['expected'] if i == len(actions) - 1 else ''
@@ -200,7 +202,7 @@ def _document(case):
     doc = {'beforeEach': [_literal_inputs(s) for s in before]} if before else {}
     doc['cases'] = [{'name': f"#{case['id']} · {case['title']}", 'steps': [_literal_inputs(s) for s in steps]}]
     script = yaml.dump(doc, Dumper=ScriptDumper, sort_keys=False, allow_unicode=True, width=10**7)
-    return script.replace('$' + '{', r'\x24{'), sizes
+    return script.replace('$' + '{', r'\x24{'), sizes, starts
 
 
 def build_yaml(case):
@@ -211,8 +213,9 @@ def freeze_yaml(case, *, android=False, native=True):
     if case.get('midscene_yaml') and (not native or case.get('yaml_format') == NATIVE_FORMAT):
         return case
     if native:
-        script, sizes = _document(case)
-        case = dict(case, yaml_format=NATIVE_FORMAT, yaml_step_sizes=sizes)
+        script, sizes, starts = _document(case)
+        case = dict(case, yaml_format=NATIVE_FORMAT, yaml_step_sizes=sizes,
+                    yaml_precondition_starts=starts)
     else:
         script = _legacy_yaml(case, android=android)
     policy = dict(case['policy'])

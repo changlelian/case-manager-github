@@ -5,7 +5,7 @@ const transient = new Set([
   'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH',
 ])
 
-function transportCode(error) {
+export function transportCode(error) {
   if (error.status) return [408, 502, 503, 504].includes(error.status) ? 'HTTP ' + error.status : ''
   if (error.name === 'TimeoutError') return '请求超时'
   const code = error.cause?.code ?? error.code
@@ -13,11 +13,10 @@ function transportCode(error) {
 }
 
 // Only wrap repeatable HTTP exchanges. Never wrap a UI action, a task claim or a ticket exchange.
-export async function retryPlatform(label, send, { signal, retries = 2, onRecovered, beforeRetry, previous } = {}) {
-  // Midscene may invoke us again for the same inference. Count that as a
-  // retry too, without opening another round of transport retries.
-  const prior = previous?.transportAttempts ?? 0
-  let code = previous?.transportCode
+export async function retryPlatform(label, send, {
+  signal, retries = 2, onRecovered, beforeRetry, onRetry, classify = transportCode,
+} = {}) {
+  let code
   for (let attempt = 0; ; attempt++) {
     signal?.throwIfAborted()
     if (attempt) {
@@ -27,22 +26,24 @@ export async function retryPlatform(label, send, { signal, retries = 2, onRecove
     try {
       const result = await send()
       signal?.throwIfAborted()
-      if (attempt + prior) {
-        const message = `${label}连接已恢复（${code}），已重试 ${attempt + prior} 次。`
+      if (attempt) {
+        const message = `${label}连接已恢复（${code}），已重试 ${attempt} 次。`
         console.info(message)
         onRecovered?.(message)
       }
       return result
     } catch (error) {
       signal?.throwIfAborted()
-      code = transportCode(error)
+      code = classify(error)
       if (!code) throw error
-      if (prior || attempt >= retries) {
-        const failure = new Error(`${label}连接失败（${code}），已重试 ${attempt + prior} 次。请检查执行器到平台的网络和反向代理。`)
-        throw Object.assign(failure, { transportCode: code, transportAttempts: attempt + prior + 1 })
+      if (attempt >= retries) {
+        const failure = new Error(`${label}连接失败（${code}），已重试 ${attempt} 次。请检查执行器到平台的网络和反向代理。`)
+        throw Object.assign(failure, { transportCode: code })
       }
-      const delay = attempt ? 2000 : 750
-      console.warn(`${label}连接异常（${code}），${delay} ms 后重试 ${attempt + 1}/${retries}。`)
+      const delay = attempt ? Math.min(30000, 2000 * 2 ** (attempt - 1)) : 750
+      const message = `${label}连接异常（${code}），${delay / 1000} 秒后第 ${attempt + 1} 次重试。`
+      console.warn(message)
+      if (attempt === 0 || (attempt + 1) % 5 === 0) await onRetry?.(message)
       try { await sleep(delay, undefined, { signal }) }
       catch (abort) { throw signal?.reason ?? abort }
     }

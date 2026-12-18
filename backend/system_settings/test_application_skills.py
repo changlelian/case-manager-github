@@ -188,7 +188,7 @@ class ApplicationSkillTests(TestCase):
             return response.data['policy']
 
         self.assertEqual(policy()['preparation'], {
-            'mode': 'goal', 'planner': 'midscene', 'list_mode': 'select', 'max_actions': 10, 'timeout_seconds': 180,
+            'mode': 'goal', 'planner': 'midscene', 'list_mode': 'select', 'max_actions': 10, 'timeout_seconds': 600,
         })
         settings = {'enabled': True, 'max_actions': 2, 'timeout_seconds': 80}
         self.assertEqual(self.member.post(policy_url, settings, format='json').status_code, 403)

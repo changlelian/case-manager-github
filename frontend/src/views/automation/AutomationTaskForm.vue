@@ -186,7 +186,7 @@
         <el-table-column prop="title" label="用例" min-width="190" />
         <el-table-column label="前置准备" width="142">
           <template #default="{ row }">
-            <span v-if="row.preparation">{{ row.preparation.planner === 'midscene' ? 'Midscene' : '自动' }} · {{ row.preparation.max_actions }} 次 / {{ row.preparation.timeout_seconds }} 秒</span>
+            <span v-if="row.preparation">{{ row.preparation.planner === 'midscene' ? 'Midscene' : '自动' }} · 每条 {{ row.preparation.timeout_seconds }} 秒 / {{ row.preparation.max_actions }} 次</span>
             <span v-else>—</span>
             <div v-if="row.preparation?.sensor">首次连接时仅允许 {{ row.preparation.sensor.ip || '唯一授权设备，多台时停止' }}</div>
             <div v-else-if="row.preparation?.sensor_check_reason">仅核对连接状态。{{ row.preparation.sensor_check_reason }}</div>

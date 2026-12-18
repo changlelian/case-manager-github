@@ -452,10 +452,23 @@ class AutomationTaskViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
         return Response({**self.get_serializer(task).data, 'cases': [case_metadata(case) for case in task.cases],
                          'events': events, 'explorations': task.explorations})
 
+    def _task_case(self, pk, case_id):
+        task = get_object_or_404(self.scoped_tasks().only('cases'), pk=pk)
+        return next((c for c in task.cases if c['id'] == int(case_id)), None)
+
+    @action(detail=True, methods=['get'], url_path=r'cases/(?P<case_id>\d+)')
+    def case_preview(self, request, pk=None, case_id=None):
+        case = self._task_case(pk, case_id)
+        if not case:
+            raise NotFound('该任务中没有此用例的执行快照。')
+        fields = ('id', 'title', 'module', 'test_item', 'preconditions', 'test_data',
+                  'steps', 'expected', 'actions', 'assertions')
+        return Response({key: case[key] for key in fields if key in case},
+                        headers={'Cache-Control': 'private, no-store'})
+
     @action(detail=True, methods=['get'], url_path=r'yaml/(?P<case_id>\d+)')
     def case_yaml(self, request, pk=None, case_id=None):
-        task = get_object_or_404(self.scoped_tasks().only('cases'), pk=pk)
-        case = next((c for c in task.cases if c['id'] == int(case_id)), None)
+        case = self._task_case(pk, case_id)
         if not case or not case.get('midscene_yaml'):
             raise NotFound('该用例没有执行脚本快照。')
         return Response({'yaml': case['midscene_yaml']}, headers={'Cache-Control': 'private, no-store'})
@@ -721,7 +734,8 @@ class WorkerVisionView(WorkerView):
         try:
             result = vision_completion(task.vision_model, request.data.get('completion'))
         except VisionError as exc:
-            return Response({'detail': str(exc)}, status=400, headers={'Cache-Control': 'no-store'})
+            return Response({'detail': str(exc), 'retryable': exc.retryable},
+                            status=400, headers={'Cache-Control': 'no-store'})
         # Cancellation may have arrived while the model was processing a screenshot.
         if not active.filter(lease_until__gt=timezone.now()).exists():
             raise TaskConflict('当前用例已结束、任务已取消或执行权限已超时。')

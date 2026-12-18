@@ -24,7 +24,7 @@
         </el-form-item>
       </div>
       <p v-if="form.failure_strategy === 'retry'" class="strategy-note">
-        Midscene 重启软件后，从前置条件和第 1 步重试当前用例一次。再次失败则记录结果，有下一条时重启后继续。已提交的数据不会回滚，请确认用例可重复执行。
+        重启软件后，Midscene 从头重试当前用例一次。执行器 v1.39.0 起，无法确认、页面恢复阻塞、前置准备超限、模型请求超时或通信故障也会触发重试。已提交的数据不会回滚，请确认用例可重复执行。
       </p>
       <p v-else-if="form.failure_strategy === 'restart'" class="strategy-note">
         用例失败且还有下一条时，执行器会重启指定应用，包括任务开始前已打开的实例。请先保存工作。重启失败将中断任务。

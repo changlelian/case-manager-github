@@ -12,7 +12,7 @@ from .sensor_intent import check_only_reason, connection_goal, needs_initial_con
 
 PREPARATION_KEY = 'automation.preconditions'
 DEFAULT_PREPARATION = {
-    'enabled': True, 'max_actions': 10, 'timeout_seconds': 180, 'list_mode': 'select',
+    'enabled': True, 'max_actions': 10, 'timeout_seconds': 600, 'list_mode': 'select',
 }
 
 

@@ -64,6 +64,30 @@ class AutomationTaskTests(DjangoTestCase):
         self.assertEqual(result.status_code, 201, result.data)
         return result.data['id']
 
+    def test_case_preview_reads_the_task_snapshot_and_respects_project_access(self):
+        self.case.preconditions = '已打开设置'
+        self.case.test_data = '名称 A  工位'
+        self.case.save()
+        pk = self.create()
+        self.case.steps = '修改后的步骤'
+        self.case.test_data = '修改后的数据'
+        self.case.save()
+        url = f'{self.path}{pk}/cases/'
+        preview = self.client.get(f'{url}{self.case.pk}/')
+        self.assertEqual(preview.status_code, 200)
+        self.assertIn('no-store', preview['Cache-Control'])
+        self.assertEqual(preview.data['id'], self.case.pk)
+        self.assertEqual(preview.data['test_data'], '名称 A  工位')
+        self.assertEqual(preview.data['preconditions'], '已打开设置')
+        self.assertEqual(preview.data['steps'], '填写并保存')
+        self.assertEqual(preview.data['expected'], '预期端口 8801')
+        self.assertNotIn('skills', preview.data)
+        self.assertNotIn('midscene_yaml', preview.data)
+        self.assertNotIn('test_data', self.client.get(f'{self.path}{pk}/').data['cases'][0])
+        self.assertEqual(self.client.get(f'{url}{self.case.pk + 1}/').status_code, 404)
+        self.project.members.remove(self.tester)
+        self.assertEqual(self.client.get(f'{url}{self.case.pk}/').status_code, 404)
+
     def test_delete_result_removes_events_and_screenshots_but_keeps_sources(self):
         plan = AutomationPlan.objects.create(project=self.project, version=self.version, name='保留计划')
         pk = self.create()
@@ -211,8 +235,8 @@ class AutomationTaskTests(DjangoTestCase):
         self.assertEqual(job['cases'][0]['policy']['preparation']['list_mode'], 'select')
 
     def test_preparation_requires_capable_worker_and_records_blocked_separately(self):
-        spec = {'mode': 'goal', 'planner': 'midscene', 'list_mode': 'select', 'max_actions': 10, 'timeout_seconds': 180}
-        self.case.preconditions = '已进入设置页'
+        spec = {'mode': 'goal', 'planner': 'midscene', 'list_mode': 'select', 'max_actions': 10, 'timeout_seconds': 600}
+        self.case.preconditions = '已进入设置页\n输入框可编辑'
         self.case.save()
         self.node.agent_version = 'automation-runner/1.17/midscene-desktop'
         self.node.save()
@@ -228,6 +252,7 @@ class AutomationTaskTests(DjangoTestCase):
         job = self.claim(self.worker).data
         self.assertEqual(job['cases'][0]['preconditions'], self.case.preconditions)
         self.assertEqual(job['cases'][0]['policy']['preparation'], spec)
+        self.assertEqual(job['cases'][0]['yaml_precondition_starts'], [0, 2])
         issue = dict(field='preconditions', index=0, quote='已进入设置页', status='violation', reason='当前仍在首页')
         event = dict(case_id=self.case.pk, step='前置条件准备结束', outcome='blocked', actual='未进入设置页')
         first = self.send_update(job, 'event', event=dict(event, sequence=1, rule_issues=[issue]))
@@ -621,8 +646,11 @@ class AutomationTaskTests(DjangoTestCase):
             self.node.android_serial = 'emulator-5554'
             self.node.android_package = 'com.example.test'
             self.target = dict(engine='midscene-android', target=self.node.android_target, model_source='platform')
-        if version == '1.26':
+        runner_version = tuple(map(int, version.split('.')))
+        if runner_version >= (1, 24):
             self.target.update(midscene_yaml=True, midscene_test='midscene-test/v1')
+        if runner_version >= (1, 36):
+            self.target.update(page_recovery=True, goal_preparation=runner_version >= (1, 37))
         self.node.agent_version = f'automation-runner/{version}/' + self.target['engine']
         self.node.save()
         pk = self.create()
@@ -678,7 +706,36 @@ class AutomationTaskTests(DjangoTestCase):
         result = self.worker.post(self.vision_url, self.body, format='json')
         self.assertEqual(result.status_code, 400)
         self.assertIn('单次请求超时（42 秒）', result.data['detail'])
+        self.assertIs(result.data['retryable'], True)
         self.assertNotIn('300', result.data['detail'])
+
+    @override_settings(AI_MODEL_ENCRYPTION_KEY=Fernet.generate_key().decode())
+    @patch('ai_assistant.vision.requests.post')
+    def test_vision_errors_distinguish_transient_failures_from_rejected_requests(self, post):
+        self.create_model()
+        self.claim_vision(version='1.39')
+        for status in (401, 403, 404, 408, 429, 503):
+            with self.subTest(status=status):
+                post.return_value.status_code = status
+                result = self.worker.post(self.vision_url, self.body, format='json')
+                self.assertEqual(result.status_code, 400)
+                self.assertIs(result.data['retryable'], status in (408, 429, 503))
+        post.return_value.status_code = 429
+        post.return_value.json.return_value = {'error': {'code': 'insufficient_quota'}}
+        result = self.worker.post(self.vision_url, self.body, format='json')
+        self.assertFalse(result.data['retryable'])
+        for error, reason, retry in [
+            (requests.ConnectionError(ConnectionResetError('secret')), '连接被重置', True),
+            (requests.exceptions.ProxyError('secret'), '代理', True),
+            (requests.exceptions.SSLError('secret'), 'TLS', False),
+            (requests.exceptions.InvalidURL('secret'), '地址', False),
+            (requests.ReadTimeout('secret'), '读取响应', True),
+        ]:
+            post.side_effect = error
+            result = self.worker.post(self.vision_url, self.body, format='json')
+            self.assertIs(result.data['retryable'], retry)
+            self.assertIn(reason, result.data['detail'])
+            self.assertNotIn('secret', result.data['detail'])
 
     @override_settings(AI_MODEL_ENCRYPTION_KEY=Fernet.generate_key().decode())
     @patch('ai_assistant.vision.requests.post')
