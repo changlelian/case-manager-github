@@ -25,6 +25,14 @@ function validateSensorPlan(item, beforeEach, android) {
   const bySkill = sensor.mode === 'skill'
   const authorized = grants.length && grants.every(r => (r.prepare_sensor === true) === bySkill &&
     (r.reuse_sensor_ip || '') === (sensor.ip || ''))
+  // A project grant applies to preparation only. Midscene interprets each original condition.
+  if (bySkill && sensor.scope === 'preconditions') {
+    if (android || !authorized || item.policy.preparation.mode !== 'goal' ||
+        (sensor.ip && !isIPv4(sensor.ip)) || !beforeEach.some(s => s.node === 'aiAssert')) {
+      throw new Error('前置条件缺少匹配的 Windows 目标或应用概览授权。')
+    }
+    return
+  }
   const index = beforeEach.findIndex((s, i) => s.node === 'aiAct' &&
     (!sensor.ip || s.input.prompt.includes(sensor.ip)) && beforeEach[i + 1]?.node === 'aiAssert' &&
     beforeEach[i + 1].input.prompt === sensor.condition)

@@ -63,7 +63,13 @@ export function applySkillContext(agent, targetName, android, testCase, preparin
   const goal = prep?.sensor?.condition
   const skillConnection = prep?.sensor?.mode === 'skill'
   const preparationScope = preparing && [
-    goal
+    skillConnection && prep.sensor.scope === 'preconditions'
+      ? '结合当前前置条件原文、用例背景和应用 Skill 判断是否需要首次连接传感器。仅在该条确实需要连接时准备。' +
+        '若连接本身是待测操作、只需观察或目标不明确，不提前连接。目标已连接时复用，确认断开后才搜索。' +
+        (sensor ? '仅允许唯一匹配 IP ' + sensor + ' 的授权设备，复用时也须核对。' :
+          '仅允许搜索结果中唯一且已获授权的测试设备。发现多台时停止并提示指定 IP。') +
+        '核对已选设备，连接后等待通讯稳定。目标不符或授权不明时停止并说明原因。'
+      : goal
       ? '仅在准备「' + goal + '」时可搜索并首次连接传感器，按该节点给出的应用授权和目标执行。'
       : '本条未授权搜索或首次连接传感器。',
     prep.list_mode === 'select' ? '可查找、选择列表记录，结合用例和记录详情区分同名项，按需创建缺失记录。'
@@ -80,7 +86,7 @@ export function applySkillContext(agent, targetName, android, testCase, preparin
     native && '当前模块：' + testCase.module,
     preparationScope,
     // Frozen pre-1.37 scripts retain their original preparation context.
-    native && !preparing && (skillConnection
+    native && !preparing && (skillConnection && goal
       ? '仅在准备「' + goal + '」时按应用 Skill 操作传感器。授权范围取自本次任务和已发布的 Skill，无需界面额外显示测试授权标签。' +
         (prep.sensor.ip ? '只允许唯一匹配 ' + prep.sensor.ip + ' 的授权测试设备，复用已有连接时也要核对该 IP。' :
           '只允许搜索结果中唯一且已获授权的测试设备。发现多台时停止并提示指定 IP，禁止默认选第一台。') +

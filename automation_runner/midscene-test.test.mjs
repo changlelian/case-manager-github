@@ -182,6 +182,24 @@ function skillFixture(ip = '') {
   return sign(item)
 }
 
+test('Skill scope applies during preparation without requiring an exact sensor clause', async () => {
+  const item = skillFixture('192.0.2.1')
+  item.policy.preparation.mode = 'goal'
+  delete item.policy.preparation.sensor.condition
+  item.policy.preparation.sensor.scope = 'preconditions'
+  const seen = []
+  const f = simulate(item, {
+    async aiAct() { seen.push(f.contexts.at(-1)) },
+    async aiInput() { seen.push(f.contexts.at(-1)) },
+  })
+  assert.ok((await f.run()).passed)
+  assert.match(seen[0], /判断是否需要首次连接传感器/)
+  assert.match(seen[0], /唯一匹配 IP 192.0.2.1/)
+  assert.doesNotMatch(seen[1], /判断是否需要首次连接传感器|undefined/)
+  item.policy.preparation.sensor.ip = '192.0.2.2'
+  await assert.rejects(readNativeCase(item, false), /应用概览授权/)
+})
+
 test('goal preparation changes the live context only for beforeEach, including Android and context reuse', async () => {
   for (const android of [false, true]) {
     const item = fixture()

@@ -29,11 +29,11 @@ class SensorIntentTests(SimpleTestCase):
         ]:
             with self.subTest(change=change):
                 preparation, before = self.prepare(**change)
-                self.assertEqual(preparation['sensor'], {'mode': 'skill', 'condition': '传感器已连接'})
+                self.assertEqual(preparation['sensor'], {'mode': 'skill', 'scope': 'preconditions'})
                 self.assertIn('aiAct', before[0])
                 self.assertEqual(before[1:], [{'aiAssert': '传感器已连接'}])
 
-    def test_connection_operations_and_ambiguous_mentions_stay_check_only(self):
+    def test_reviewed_text_does_not_revoke_skill_scope(self):
         for change in [
             {'title': '验证搜索传感器功能'}, {'module': '传感器连接测试'}, {'test_item': '切换传感器'},
             {'actions': ['点击“搜索传感器”按钮并确认列表可见']},
@@ -49,21 +49,14 @@ class SensorIntentTests(SimpleTestCase):
         ]:
             with self.subTest(change=change):
                 preparation, before = self.prepare(**change)
-                self.assertNotIn('sensor', preparation)
-                self.assertTrue(preparation.get('sensor_check_reason'))
-                self.assertEqual(before, [{'aiAssert': '传感器已连接'}])
+                self.assertEqual(preparation['sensor']['scope'], 'preconditions')
+                self.assertIn('若搜索或连接本身是待测操作，只核对状态', before[0]['aiAct'])
+                self.assertEqual(before[1], {'aiAssert': '传感器已连接'})
 
     def test_never_infer_permission_from_observations(self):
         for change in [
             {'skills': []}, {'skills': [{'kind': 'overview', 'rules': {'prepare_sensor': False}}]},
             {'policy': {'verification': 'final', 'forbidden_actions': ['禁止连接传感器']}},
-            {'preconditions': '传感器已连接，禁止自动连接'},
-            {'preconditions': '传感器状态可见，机器人已连接'},
-            {'preconditions': '传感器状态可见且机器人已连接'},
-            {'preconditions': '传感器未连接或已连接'},
-            {'preconditions': '检查传感器是否已连接'},
-            {'preconditions': '传感器已连接，传感器已连接'},
-            {'preconditions': '传感器已连接\n另一台传感器已连接'},
         ]:
             with self.subTest(change=change):
                 preparation, before = self.prepare(expected='传感器连接状态不变', **change)
@@ -72,7 +65,7 @@ class SensorIntentTests(SimpleTestCase):
 
     def test_connection_and_state_changes_are_independent_goals(self):
         preparation, before = self.prepare(preconditions='传感器已连接\n传感器保持断开')
-        self.assertEqual(preparation['sensor']['condition'], '传感器已连接')
+        self.assertEqual(preparation['sensor']['scope'], 'preconditions')
         self.assertEqual([next(iter(s)) for s in before], ['aiAct', 'aiAssert'] * 2)
         self.assertIn('传感器保持断开', before[2]['aiAct'])
         for goal in ['传感器未连接', '传感器已断开', '切换到传感器B', '重新连接传感器', '传感器重连成功']:
@@ -81,12 +74,22 @@ class SensorIntentTests(SimpleTestCase):
             self.assertIn(goal, before[0]['aiAct'])
             self.assertEqual(before[1:], [{'aiAssert': goal}])
 
-    def test_authorized_goal_is_bound_to_the_sensor_clause(self):
+    def test_original_multiline_goals_survive_without_a_phrase_match(self):
+        goals = ['1、激光跟踪软件启动并且连接传感器，关闭激光', '2、确认探头已联机', '3、检查传感器是否已连接']
+        policy, before = self.prepare(preconditions='\n'.join(goals))
+        self.assertNotIn('sensor_check_reason', policy)
+        self.assertEqual(len(before), 6)
+        for i, goal in enumerate(goals):
+            self.assertIn('准备前置条件「' + goal + '」', before[i * 2]['aiAct'])
+            self.assertNotIn('留给断言核对', before[i * 2]['aiAct'])
+            self.assertEqual(before[i * 2 + 1], {'aiAssert': goal})
+
+    def test_authorized_goal_keeps_original_assertion(self):
         for goal in ['1、激光跟踪软件已经启动，传感器已连接', '已连接一台真实传感器',
                      '测试传感器连接成功', '传感器通讯显示“已连接”']:
             with self.subTest(goal=goal):
                 preparation, before = self.prepare(preconditions=goal)
-                self.assertEqual(preparation['sensor']['condition'], goal)
+                self.assertEqual(preparation['sensor']['scope'], 'preconditions')
                 self.assertIn('查看当前工件库', before[0]['aiAct'])
                 self.assertNotRegex(before[0]['aiAct'], '不切换|不重连|不操作激光')
                 self.assertIn('已授权测试设备', before[0]['aiAct'])

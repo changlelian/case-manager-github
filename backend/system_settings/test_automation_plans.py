@@ -794,8 +794,8 @@ class AutomationPlanTests(DjangoTestCase):
         self.node.agent_version = 'automation-runner/1.32.1/midscene-desktop'
         self.node.save()
         preview = self.client.post(self.tasks + 'preview/', body, format='json')
-        self.assertIn('1.37', str(preview.data['issues']))
-        self.node.agent_version = 'automation-runner/1.37.0/midscene-desktop'
+        self.assertIn('1.42', str(preview.data['issues']))
+        self.node.agent_version = 'automation-runner/1.42.0/midscene-desktop'
         self.node.save()
         task = self.client.post(self.tasks, body, format='json')
         self.assertEqual(task.status_code, 201, task.data)
@@ -803,11 +803,13 @@ class AutomationPlanTests(DjangoTestCase):
                        midscene_yaml=True, midscene_test='midscene-test/v1', skill_catalog=True, page_recovery=True, goal_preparation=True, sensor_preparation=True)
         claim = '/api/automation/worker/claim/'
         self.assertEqual(self.worker.post(claim, payload, format='json').status_code, 409)
-        job = self.worker.post(claim, dict(payload, skill_connection=True), format='json')
+        payload['skill_connection'] = True
+        self.assertEqual(self.worker.post(claim, payload, format='json').status_code, 409)
+        job = self.worker.post(claim, dict(payload, skill_sensor_scope=True), format='json')
         self.assertEqual(job.status_code, 200, job.data)
         case = job.data['cases'][0]
         self.assertEqual(case['midscene_yaml'], source)
-        self.assertEqual(case['policy']['preparation']['sensor'], {'mode': 'skill', 'condition': self.case.preconditions})
+        self.assertEqual(case['policy']['preparation']['sensor'], {'mode': 'skill', 'scope': 'preconditions'})
 
     def test_skill_connection_respects_target_and_application_scope(self):
         from .midscene_yaml import build_yaml
@@ -829,7 +831,7 @@ class AutomationPlanTests(DjangoTestCase):
                 self.assertEqual(issues, [])
             if overrides.get('preconditions') == '传感器未连接':
                 self.assertIn('传感器未连接', before[0]['aiAct'])
-            elif not overrides:
+            elif not overrides or 'actions' in overrides:
                 self.assertIn('唯一匹配 IP 192.0.2.2', before[0]['aiAct'])
                 self.assertEqual(before[1], {'aiAssert': '传感器已连接'})
             else:

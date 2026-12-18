@@ -54,6 +54,8 @@ def requires_midscene(cases):
 def preparation_version(cases):
     # A retry uses the protocol of its original snapshot, including 1.16 allowlists.
     configs = [case.get('policy', {}).get('preparation') for case in cases]
+    if any(spec and (spec.get('sensor') or {}).get('scope') == 'preconditions' for spec in configs):
+        return 42
     if any(spec and spec.get('mode') == 'goal' for spec in configs):
         return 37
     if any(spec and spec.get('planner') == 'midscene' for spec in configs):
@@ -681,6 +683,8 @@ class WorkerClaimView(WorkerView):
         ):
             raise TaskConflict('任务要求执行失败恢复规则，请重启 1.22 或更高版本的 Midscene 执行器。')
         minor = preparation_version(task.cases)
+        if minor >= 42 and request.data.get('skill_sensor_scope') is not True:
+            raise TaskConflict('按前置条件原文判断传感器连接需要 Windows 执行器 1.42 或更高版本。')
         if minor >= 37 and (not native or request.data.get('goal_preparation') is not True):
             raise TaskConflict('该任务按目标准备前置条件，请使用 Midscene 执行器 1.37 或更高版本。')
         if not native and minor and (not platform_model or request.data.get('preparation') is not True or

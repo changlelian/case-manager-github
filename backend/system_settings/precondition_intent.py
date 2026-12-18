@@ -25,9 +25,12 @@ def _intent_prompt(case, goal, scope):
     purpose = {name: case[key] for key, name in (
         ('module', '模块'), ('test_item', '测试项'), ('title', '标题')
     ) if case.get(key)}
+    sensor = case['policy']['preparation'].get('sensor') or {}
+    if sensor.get('scope') == 'preconditions':
+        scope += '仅当本条确实要求传感器处于连接状态时，' + connection_scope(sensor)
     context = json.dumps(purpose, ensure_ascii=False, separators=(',', ':'))
     return (
-        f'用例背景（仅供判断，不执行）{context}。结合当前画面和已加载的 Skill 判断本项意图。'
+        f'用例背景（用于理解目标，勿提前执行正式步骤）{context}。结合当前画面和已加载的 Skill 判断本项意图。'
         f'{goal}已满足时不操作。区分所需状态和待测操作，控件名称不代表点击要求。'
         f'{scope}保留已满足的条件，不提前执行正式步骤。遵守已发布 Skill 的禁止操作。'
     )
@@ -42,7 +45,7 @@ def preparation_for(case, line):
     sensor = config.get('sensor') or {}
     if sensor.get('condition') == line:
         return _intent_prompt(case, goal, connection_scope(sensor)), None
-    if needs_initial_connection(line):
+    if sensor.get('scope') != 'preconditions' and needs_initial_connection(line):
         # A missing connection grant must not suppress an independent goal on the same line.
         other = [part.strip() for part in re.split(r'[，,；;。]', line)
                  if part.strip() and not re.search(r'传感器|连接|连上|接通|搜索|\bsensor\b', part, re.I)]

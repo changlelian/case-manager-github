@@ -47,28 +47,33 @@ def platform_preparation():
 
 
 def _sensor_preparation(snapshot, issues):
-    """Return a single authorized goal or a non-blocking explanation for the preview."""
+    """Bind the published Skill scope or a legacy fixed-IP goal to the snapshot."""
     pre = snapshot['preconditions']
-    candidates = [s for s in lines(pre) if needs_initial_connection(s)]
-    if not candidates or snapshot['policy'].get('sensor_setup'):
+    if snapshot['policy'].get('sensor_setup'):
         return {}
-    if len(candidates) != 1:
-        return {'sensor_check_reason': '存在多条传感器连接条件，无法确定唯一目标'}
-    goal = candidates[0]
     grants = [(s.get('rules') or {}) for s in snapshot.get('skills', []) if s['kind'] == 'overview']
     targets = {(r.get('prepare_sensor') is True, r.get('reuse_sensor_ip') or '') for r in grants
                if r.get('prepare_sensor') or r.get('reuse_sensor_ip')}
-    if not targets:
-        return {'sensor_check_reason': '匹配的已发布应用概览未授权自动连接'}
-    if reason := check_only_reason(snapshot, goal):
-        return {'sensor_check_reason': reason}
+    # A published Skill grants a scope, never a specific sentence. Only the
+    # legacy fixed-IP workflow binds TCP verification to a single assertion.
+    if not any(mode for mode, _ in targets):
+        candidates = [s for s in lines(pre) if needs_initial_connection(s)]
+        if not candidates:
+            return {}
+        if not targets:
+            return {'sensor_check_reason': '匹配的已发布应用概览未授权自动连接'}
+        if len(candidates) != 1:
+            return {'sensor_check_reason': '存在多条传感器连接条件，无法确定唯一目标'}
+        goal = candidates[0]
+        if reason := check_only_reason(snapshot, goal):
+            return {'sensor_check_reason': reason}
+        if not connection_goal(goal, legacy=True):
+            return {'sensor_check_reason': '前置条件没有明确要求目标传感器处于已连接状态'}
     if len(targets) != 1:
         if any(mode for mode, _ in targets):
             issues.append('应用概览 Skill 的传感器连接方式或目标 IP 不一致，请统一后再执行')
         return {'sensor_check_reason': '应用概览中的连接方式或目标 IP 不一致'}
     by_skill, ip = targets.pop()
-    if not connection_goal(goal, legacy=not by_skill):
-        return {'sensor_check_reason': '前置条件没有明确要求目标传感器处于已连接状态'}
     if ip:
         try:
             ipaddress.IPv4Address(ip)
@@ -83,8 +88,8 @@ def _sensor_preparation(snapshot, issues):
     data = snapshot.get('test_data') or ''
     if by_skill:
         # Do not treat an application version or an unrelated server address as the device.
-        declarations = [goal, *(line for line in lines(data)
-                        if re.search(r'传感器|目标|设备|^\s*(?:IP\b|\d+\.)', line, re.I))]
+        declarations = [line for line in lines(pre + '\n' + data)
+                        if re.search(r'传感器|目标|设备|^\s*(?:IP\b|\d+\.)', line, re.I)]
         address_text = re.sub(r'(?:版本|version|v)\s*[:：]?\s*\d+(?:\.\d+){3}', '', '\n'.join(declarations), flags=re.I)
     else:
         address_text = pre + '\n' + data
@@ -94,7 +99,7 @@ def _sensor_preparation(snapshot, issues):
             issues.append('用例中有未匹配的 IP，请核对前置条件、测试数据与应用概览 Skill 的目标 IP')
         return {'sensor_check_reason': '用例与应用概览的目标 IP 不一致'}
     if by_skill:
-        return {'sensor': {'mode': 'skill', 'condition': goal, **({'ip': ip} if ip else {})}}
+        return {'sensor': {'mode': 'skill', 'scope': 'preconditions', **({'ip': ip} if ip else {})}}
     return {'sensor': {'ip': ip, 'condition': goal}}
 
 

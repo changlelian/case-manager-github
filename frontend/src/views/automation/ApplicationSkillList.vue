@@ -242,7 +242,7 @@
               <el-input v-if="editor.sensorMode !== 'check'" v-model="editor.rules.reuse_sensor_ip" aria-label="传感器目标 IP"
                 class="sensor-ip" clearable maxlength="15" :placeholder="editor.sensorMode === 'skill' ? '目标 IPv4（可选）' : '旧版需要填写目标 IPv4'" />
               <div v-if="editor.sensorMode === 'skill'" class="rule-note">
-                此设置用于搜索和首次连接。请在 Skill 正文写明授权设备和连接方法。已连接时复用。未填 IP 时只连接唯一的授权设备，发现多台就停止。填写后只连接匹配的设备。新任务需要 Windows 执行器 1.37 或更高版本。
+                此设置用于搜索和首次连接。请在 Skill 正文写明授权设备和连接方法。已连接时复用。未填 IP 时只连接唯一的授权设备，发现多台就停止。填写后只连接匹配的设备。Midscene 依据前置条件原文判断是否需要连接。新任务需要 Windows 执行器 1.42 或更高版本。
               </div>
               <div v-else-if="editor.sensorMode === 'legacy'" class="rule-note">旧版按固定 IP 连接。切换到「按 Skill 自动准备」后，IP 可留空。</div>
             </el-form-item>
