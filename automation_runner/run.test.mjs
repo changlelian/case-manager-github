@@ -44,6 +44,7 @@ test('simulator claims without a version and Android retains its bound target', 
   assert.equal(android.skill_connection, false)
   assert.equal(android.page_recovery, true)
   assert.equal(android.goal_preparation, true)
+  assert.equal(android.skill_preparation, true)
   assert.equal('version' in android, false)
 })
 

@@ -46,7 +46,7 @@ export class AppDevice extends AndroidDevice {
             throw new Error('测试中不允许切换应用。')
           }
           const accepted = this.beforeDispatch ? await this.beforeDispatch() : await this.guardAction?.(action.name, args[0])
-          if (this.guardApp) await this.guardApp()
+          if (this.guardApp) await this.guardApp(args[1]?.signal)
           args[1]?.signal?.throwIfAborted()
           const result = await action.call(...args)
           accepted?.()
@@ -68,12 +68,58 @@ async function connect(target, modelOptions) {
   }
 }
 
-export async function createAndroid(target, open = connect, modelOptions = {}) {
+// Racing only a read-only ADB probe lets cancellation interrupt a slow dumpsys.
+async function probeFocus(read, signal) {
+  signal.throwIfAborted()
+  let abort
+  const stopped = new Promise((_, reject) => {
+    abort = () => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+  })
+  try {
+    return await Promise.race([read(), stopped])
+  } catch (error) {
+    signal.throwIfAborted()
+    if (error.message === 'Could not retrieve the currently focused package and activity') return false
+    throw new Error(`ADB 前台应用查询失败：${error.message}`, { cause: error })
+  } finally {
+    signal.removeEventListener('abort', abort)
+  }
+}
+
+export async function createAndroid(target, open = connect, modelOptions = {}, runtime = {}) {
   validateTarget(target)
   const { device, agent } = await open(target, modelOptions)
   const focused = async () => (await (await device.getAdb()).getFocusedPackageAndActivity()).appPackage === target.package
-  const checkApp = async () => {
-    if (!await focused()) throw new Error(`前台应用已改变，已停止操作 ${target.package}。`)
+  let sessionSignal, caseSignal, expired = false
+  const checkApp = async (actionSignal) => {
+    const signals = [runtime.signal?.() ?? caseSignal ?? sessionSignal, actionSignal].filter(Boolean)
+    const deadline = AbortSignal.timeout(15000)
+    const signal = AbortSignal.any([...signals, deadline])
+    const timeout = () => new Error(`前台应用恢复超时，15 秒内未确认 ${target.package} 稳定返回前台，已停止操作。`)
+    try {
+      if (expired) throw timeout()
+      if (await probeFocus(focused, signal)) return
+      if (!device.guardApp) throw new Error('前台应用不匹配，尚未完成启动检查。')
+      const start = performance.now()
+      await runtime.note?.('等待应用恢复', `目标应用暂时离开前台，暂停操作，最多等待 15 秒。`)
+      let stable = 0
+      do {
+        while (stable < 2) {
+          await sleep(500, undefined, { signal })
+          stable = await probeFocus(focused, signal) ? stable + 1 : 0
+        }
+        await runtime.note?.('应用恢复前台', `连续两次确认目标应用已返回前台，耗时 ${((performance.now() - start) / 1000).toFixed(1)} 秒。`)
+        stable = 0
+        // The log acknowledgement can take time. Recheck before dispatch.
+      } while (runtime.note && !await probeFocus(focused, signal))
+      signal.throwIfAborted()
+    } catch (error) {
+      for (const source of signals) source.throwIfAborted()
+      if (!deadline.aborted) throw error
+      expired = true
+      throw timeout()
+    }
   }
   return {
     takeReport: caseReporter(agent),
@@ -82,6 +128,7 @@ export async function createAndroid(target, open = connect, modelOptions = {}) {
       await device.terminate(target.package)
     },
     async verify(task, signal) {
+      sessionSignal = signal
       if (task.android_target?.serial !== target.serial || task.android_target?.package !== target.package
           || task.android_target?.project !== target.project) throw new Error('任务与 Android 目标不匹配。')
       signal.throwIfAborted()
@@ -108,14 +155,19 @@ export async function createAndroid(target, open = connect, modelOptions = {}) {
       throw new Error('Android 截图超过大小限制。')
     },
     async explore(testCase, spec, record, signal, checkControl) {
+      expired = false
+      caseSignal = signal
       return exploreModule({ agent, device, checkControl, signal, check: checkApp,
         capture: () => this.screenshot() }, testCase, spec, record)
     },
-    async nativeSession() {
+    async nativeSession(signal) {
+      caseSignal = signal
       await checkApp()
       return { agent, device, targetName: target.package }
     },
     async execute(testCase, record, signal, onPreparation, retry, waitForControl) {
+      expired = false
+      caseSignal = signal
       await checkApp()
       return executeDesktopCase(agent, target.package, testCase, record, signal, {
         checkAndroidApp: checkApp, capture: () => this.screenshot(), device, onPreparation, retry, waitForControl,

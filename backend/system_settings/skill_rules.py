@@ -46,61 +46,71 @@ def platform_preparation():
     return settings.validated_data
 
 
-def _sensor_preparation(snapshot, issues):
-    """Bind the published Skill scope or a legacy fixed-IP goal to the snapshot."""
-    pre = snapshot['preconditions']
+def _legacy_sensor_preparation(snapshot, targets):
+    """Only legacy Windows workflows bind TCP verification to one assertion."""
     if snapshot['policy'].get('sensor_setup'):
         return {}
-    grants = [(s.get('rules') or {}) for s in snapshot.get('skills', []) if s['kind'] == 'overview']
-    targets = {(r.get('prepare_sensor') is True, r.get('reuse_sensor_ip') or '') for r in grants
-               if r.get('prepare_sensor') or r.get('reuse_sensor_ip')}
-    # A published Skill grants a scope, never a specific sentence. Only the
-    # legacy fixed-IP workflow binds TCP verification to a single assertion.
-    if not any(mode for mode, _ in targets):
-        candidates = [s for s in lines(pre) if needs_initial_connection(s)]
-        if not candidates:
-            return {}
-        if not targets:
-            return {'sensor_check_reason': '匹配的已发布应用概览未授权自动连接'}
-        if len(candidates) != 1:
-            return {'sensor_check_reason': '存在多条传感器连接条件，无法确定唯一目标'}
-        goal = candidates[0]
-        if reason := check_only_reason(snapshot, goal):
-            return {'sensor_check_reason': reason}
-        if not connection_goal(goal, legacy=True):
-            return {'sensor_check_reason': '前置条件没有明确要求目标传感器处于已连接状态'}
+    pre = snapshot['preconditions']
+    candidates = [s for s in lines(pre) if needs_initial_connection(s)]
+    if not candidates:
+        return {}
+    if not targets:
+        return {'sensor_check_reason': '匹配的已发布应用概览未授权自动连接'}
+    if len(candidates) != 1 or len(targets) != 1:
+        return {'sensor_check_reason': '无法确定唯一的传感器连接条件或目标 IP'}
+    goal = candidates[0]
+    if reason := check_only_reason(snapshot, goal):
+        return {'sensor_check_reason': reason}
+    if not connection_goal(goal, legacy=True):
+        return {'sensor_check_reason': '前置条件没有明确要求目标传感器处于已连接状态'}
+    _, ip = targets.pop()
+    try:
+        ipaddress.IPv4Address(ip)
+    except ValueError:
+        return {'sensor_check_reason': '目标 IP 格式无效'}
+    forbidden = '\n'.join(snapshot['policy'].get('forbidden_actions', []))
+    if re.search(r'搜索传感器|连接|切换设备|断开|掉线|重连|通讯测试|操作设备', forbidden):
+        return {'sensor_check_reason': '已发布的 Skill 禁止相关设备操作'}
+    addresses = re.findall(r'(?:\d{1,3}\.){3}\d{1,3}', pre + '\n' + (snapshot.get('test_data') or ''))
+    if any(address != ip for address in addresses):
+        return {'sensor_check_reason': '用例与应用概览的目标 IP 不一致'}
+    return {'sensor': {'ip': ip, 'condition': goal}}
+
+
+def _overview_preparation(snapshot, issues):
+    # Existing published grants work without editing revisions or frozen tasks.
+    targets = set()
+    for skill in snapshot.get('skills', []):
+        if skill['kind'] != 'overview':
+            continue
+        rules = skill.get('rules') or {}
+        ip = rules.get('reuse_sensor_ip') or ''
+        mode = rules.get('preparation_mode') or ('skill' if rules.get('prepare_sensor') else 'legacy' if ip else '')
+        if mode:
+            targets.add((mode, ip))
+    if all(mode == 'legacy' for mode, _ in targets):
+        return _legacy_sensor_preparation(snapshot, targets)
     if len(targets) != 1:
-        if any(mode for mode, _ in targets):
-            issues.append('应用概览 Skill 的传感器连接方式或目标 IP 不一致，请统一后再执行')
-        return {'sensor_check_reason': '应用概览中的连接方式或目标 IP 不一致'}
-    by_skill, ip = targets.pop()
+        issues.append('应用概览 Skill 的前置准备方式或目标 IP 不一致，请统一后再执行')
+        return None
+    mode, ip = targets.pop()
+    if mode == 'check':
+        return None
+    scope = {}
     if ip:
         try:
             ipaddress.IPv4Address(ip)
         except ValueError:
-            return {'sensor_check_reason': '目标 IP 格式无效'}
-    forbidden = '\n'.join(snapshot['policy'].get('forbidden_actions', []))
-    if by_skill:
-        # A ban on disconnecting an existing device does not ban a first connection.
-        forbidden = re.sub(r'断开(?:已有|当前)?(?:传感器)?连接|重新连接|重连|切换设备|断开', '', forbidden)
-    if re.search(r'搜索传感器|连接|切换设备|断开|掉线|重连|通讯测试|操作设备', forbidden):
-        return {'sensor_check_reason': '已发布的 Skill 禁止相关设备操作'}
-    data = snapshot.get('test_data') or ''
-    if by_skill:
-        # Do not treat an application version or an unrelated server address as the device.
-        declarations = [line for line in lines(pre + '\n' + data)
-                        if re.search(r'传感器|目标|设备|^\s*(?:IP\b|\d+\.)', line, re.I)]
-        address_text = re.sub(r'(?:版本|version|v)\s*[:：]?\s*\d+(?:\.\d+){3}', '', '\n'.join(declarations), flags=re.I)
-    else:
-        address_text = pre + '\n' + data
-    addresses = re.findall(r'(?:\d{1,3}\.){3}\d{1,3}', address_text)
-    if any(address != ip for address in addresses):
-        if by_skill:
+            issues.append('目标 IP 格式无效')
+            return None
+        declarations = [line for line in lines(snapshot['preconditions'] + '\n' + (snapshot.get('test_data') or ''))
+                        if re.search(r'传感器|目标|设备|工控机|^\s*(?:IP\b|\d+\.)', line, re.I)]
+        text = re.sub(r'(?:版本|version|v)\s*[:：]?\s*\d+(?:\.\d+){3}', '', '\n'.join(declarations), flags=re.I)
+        if any(address != ip for address in re.findall(r'(?:\d{1,3}\.){3}\d{1,3}', text)):
             issues.append('用例中有未匹配的 IP，请核对前置条件、测试数据与应用概览 Skill 的目标 IP')
-        return {'sensor_check_reason': '用例与应用概览的目标 IP 不一致'}
-    if by_skill:
-        return {'sensor': {'mode': 'skill', 'scope': 'preconditions', **({'ip': ip} if ip else {})}}
-    return {'sensor': {'ip': ip, 'condition': goal}}
+            return None
+        scope['ip'] = ip
+    return {'skill_scope': scope}
 
 
 def apply_preparation(snapshot, settings, *, for_plan=False, issues=None):
@@ -108,18 +118,23 @@ def apply_preparation(snapshot, settings, *, for_plan=False, issues=None):
     if not settings['enabled'] or not lines(snapshot.get('preconditions') or ''):
         return
     policy = snapshot['policy']
+    scope = _overview_preparation(snapshot, issues if issues is not None else [])
+    policy['check_preconditions'] = True
+    if scope is None:
+        policy.pop('preparation', None)
+        return
     policy['preparation'] = {
+        **scope,
         'mode': 'goal', 'planner': 'midscene', 'list_mode': settings.get('list_mode', 'off'),
         'max_actions': settings['max_actions'], 'timeout_seconds': settings['timeout_seconds'],
     }
-    policy['preparation'].update(_sensor_preparation(snapshot, issues if issues is not None else []))
-    policy['check_preconditions'] = True
     if not for_plan and policy['verification'] == 'auto':
         policy['verification'] = 'final'
 
 
 class SkillRulesSerializer(serializers.Serializer):
     failure_recovery = serializers.ChoiceField(choices=['inherit', 'preserve', 'cancel_empty'], required=False)
+    preparation_mode = serializers.ChoiceField(choices=['skill', 'check'], required=False)
     prepare_sensor = serializers.BooleanField(required=False)
     reuse_sensor_ip = serializers.IPAddressField(protocol='ipv4', required=False, allow_blank=True)
     require_data = serializers.BooleanField(required=False)
@@ -170,7 +185,7 @@ def sensor_setup(case, actions, skills, issues):
     """Only a leading, dedicated preparation block can be replaced by a state check."""
     targets = {s['rules']['reuse_sensor_ip'] for s in skills
                if s['kind'] == 'overview' and s.get('rules', {}).get('reuse_sensor_ip')
-               and not s['rules'].get('prepare_sensor')}
+               and not s['rules'].get('prepare_sensor') and not s['rules'].get('preparation_mode')}
     if not targets or not actions:
         return
     intent = '\n'.join((case.module, case.title, getattr(case, 'test_item', '') or ''))

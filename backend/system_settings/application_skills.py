@@ -69,8 +69,8 @@ class ApplicationSkillSerializer(serializers.ModelSerializer):
         if platform:
             if any(attrs.get(key) for key in ('project', 'library', 'software_version', 'module')):
                 raise serializers.ValidationError({'kind': '平台规则适用于所有项目，请勿指定项目、用例库、版本或模块。'})
-            if any(attrs.get('rules', {}).get(key) for key in ('reuse_sensor_ip', 'prepare_sensor')):
-                raise serializers.ValidationError({'rules': '仅应用概览可设置传感器连接。'})
+            if any(attrs.get('rules', {}).get(key) for key in ('reuse_sensor_ip', 'prepare_sensor', 'preparation_mode')):
+                raise serializers.ValidationError({'rules': '仅应用概览可设置前置准备方式。'})
         else:
             self.validate_project_scope(attrs)
         module = attrs.get('module', getattr(self.instance, 'module', ''))
@@ -85,6 +85,11 @@ class ApplicationSkillSerializer(serializers.ModelSerializer):
             attrs.setdefault('rules', dict(getattr(self.instance, 'rules', {})))
             attrs['rules'].pop('reuse_sensor_ip', None)
             attrs['rules'].pop('prepare_sensor', None)
+            attrs['rules'].pop('preparation_mode', None)
+        elif attrs['rules'].get('preparation_mode'):
+            attrs['rules'].pop('prepare_sensor', None)
+            if attrs['rules']['preparation_mode'] == 'check':
+                attrs['rules'].pop('reuse_sensor_ip', None)
         elif attrs['rules'].get('prepare_sensor') is False:
             # Explicitly disabling the new grant must not re-enable legacy IP mode on PATCH.
             attrs['rules'].pop('reuse_sensor_ip', None)

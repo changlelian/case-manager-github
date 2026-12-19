@@ -1,7 +1,7 @@
 export const skillLabels = {
   application: {
     title: '应用skill',
-    help: '在这里按项目、用例库和版本管理自动化测试说明。发布后，执行器会根据用例加载匹配的内容。',
+    help: '用例库固定为「用例执行」。按项目和版本管理自动化测试说明，发布后执行器会根据用例加载匹配的内容。',
   },
   all: {
     title: '全部skill',
@@ -9,7 +9,7 @@ export const skillLabels = {
   },
   platform: {
     title: '平台执行规则skill',
-    help: '可选。发布后对所有项目和版本生效，先于应用概览和模块技能加载。仅保存草稿时，继续使用上次发布的内容。',
+    help: '',
   },
   overview: {
     title: '应用概览skill',

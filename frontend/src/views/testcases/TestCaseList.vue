@@ -189,10 +189,11 @@
             <span>已选择 {{ selectedIds.length }} 项</span>
           </div>
           <div class="batch-right">
-            <el-button v-if="canDelete" type="danger" plain icon="Delete" @click="handleBatchDelete">批量删除</el-button>
+            <el-button v-if="canDelete" type="danger" plain icon="Delete"
+              :disabled="batchDeleting || batchUpdating" @click="handleBatchDelete">批量删除</el-button>
             <el-popover v-model:visible="batchUpdateVisible" placement="bottom-end" :width="390" trigger="click">
               <template #reference>
-                <el-button type="primary" plain :loading="batchUpdating">
+                <el-button type="primary" plain :loading="batchUpdating" :disabled="batchDeleting">
                   批量更新 <el-icon class="el-icon--right"><arrow-down /></el-icon>
                 </el-button>
               </template>
@@ -521,6 +522,7 @@ import { getPageSizePreference, setPageSizePreference } from '@/composables/page
 import { getProjectVersions } from '@/composables/projectVersionFilters'
 import { buildHistoryVersionParams } from '@/composables/historyImportOptions'
 import { caseTypeOptions } from '@/composables/testCaseTypes'
+import { confirmBatchDelete } from '@/composables/confirmBatchDelete'
 import { getCaseTypes } from '@/api/caseTypes'
 import { getTestDevices } from '@/api/testDevices'
 
@@ -708,6 +710,7 @@ function openAutomation() {
 }
 const batchUpdateVisible = ref(false)
 const batchUpdating = ref(false)
+const batchDeleting = ref(false)
 const batchDevices = ref([])
 const checkedDevices = ref([])
 const deviceLoading = ref(false)
@@ -1076,15 +1079,12 @@ const fetchTestCases = async () => {
     // If page is out of range (e.g. 404), reset to page 1
     if (error.response && error.response.status === 404 && pagination.page > 1) {
       pagination.page = 1
-      fetchTestCases()
+      await fetchTestCases()
       return
     }
     console.error(error)
     ElMessage.error('获取用例列表失败')
   } finally {
-    // Only turn off loading if we didn't retry (which would have turned it back on)
-    // But since retry is async, we can't easily know. 
-    // Simplest is to just let it turn off, then retry turns it on.
     loading.value = false
   }
 }
@@ -1207,25 +1207,26 @@ const handleDelete = (row) => {
   })
 }
 
-const handleBatchDelete = () => {
-   ElMessageBox.confirm(
-    `确定要删除选中的 ${selectedIds.value.length} 个测试用例吗？`,
-    '警告',
-    {
-      confirmButtonText: '删除',
-      cancelButtonText: '取消',
-      type: 'warning',
-    }
-  ).then(async () => {
-    try {
-      await batchDeleteTestCases(selectedIds.value)
-      ElMessage.success('批量删除成功')
-      fetchTestCases()
-      selectedIds.value = []
-    } catch (error) {
-      ElMessage.error('批量删除失败')
-    }
-  })
+const handleBatchDelete = async () => {
+  if (batchDeleting.value || batchUpdating.value || !selectedIds.value.length) return
+  const ids = [...selectedIds.value]
+  batchDeleting.value = true
+  try {
+    const { deleted } = await confirmBatchDelete({
+      label: '测试用例',
+      count: ids.length,
+      message: `确定要删除选中的 ${ids.length} 个测试用例吗？`,
+      remove: () => batchDeleteTestCases(ids),
+    })
+    ElMessage.success(`已删除 ${deleted} 条测试用例`)
+    selectedIds.value = []
+    await fetchTestCases()
+  } catch (error) {
+    if (error === 'cancel' || error === 'close') return
+    ElMessage.error(error.response?.data?.error || '批量删除失败')
+  } finally {
+    batchDeleting.value = false
+  }
 }
 
 const clearBatchDevices = async () => {
@@ -1237,7 +1238,7 @@ const clearBatchDevices = async () => {
 }
 
 const handleBatchUpdate = async (data, ids = selectedIds.value) => {
-  if (batchUpdating.value || !ids.length) return
+  if (batchDeleting.value || batchUpdating.value || !ids.length) return
   batchUpdateVisible.value = false
   batchUpdating.value = true
   try {

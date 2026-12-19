@@ -1,5 +1,6 @@
 import { computed, reactive, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmBatchDelete } from '../../composables/confirmBatchDelete.js'
 
 export function pageAfterDelete(page, total, removed, pageSize) {
   return Math.min(page, Math.max(1, Math.ceil((total - removed) / pageSize)))
@@ -35,9 +36,12 @@ export function useBatchDelete(rows, { label, warning, remove, reload, disabledR
     const targets = [...chosen.value]
     busy.value = true
     try {
-      await ElMessageBox.confirm(`确定删除选中的 ${targets.length} 条${label}吗？${warning}`, '批量删除' + label,
-        { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger' })
-      const { deleted } = await remove(targets)
+      const { deleted } = await confirmBatchDelete({
+        label,
+        count: targets.length,
+        message: `确定删除选中的 ${targets.length} 条${label}吗？${warning}`,
+        remove: () => remove(targets),
+      })
       selected.clear()
       ElMessage.success(`已删除 ${deleted} 条${label}`)
       await reload(targets)

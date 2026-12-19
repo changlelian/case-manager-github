@@ -115,10 +115,20 @@ class ApplicationSkillTests(TestCase):
             self.assertEqual(result.data['issues'], [])
             policy = result.data['policy']['preparation']
             if project == first:
-                self.assertEqual(policy['sensor']['mode'], 'skill')
+                self.assertEqual(policy['skill_scope'], {})
             else:
                 self.assertNotIn('sensor', policy)
                 self.assertIn('未授权', policy['sensor_check_reason'])
+
+    def test_preparation_mode_is_scoped_to_overview_and_clears_old_grant(self):
+        skill = self.create_skill(self.projects[0], kind='overview', rules={'prepare_sensor': True})
+        path = f"{self.path}{skill['id']}/"
+        result = self.admin.patch(path, {'rules': {'preparation_mode': 'skill', 'reuse_sensor_ip': '192.0.2.5'}}, format='json')
+        self.assertEqual(result.data['rules'], {'preparation_mode': 'skill', 'reuse_sensor_ip': '192.0.2.5'})
+        result = self.admin.patch(path, {'rules': {'preparation_mode': 'check'}}, format='json')
+        self.assertEqual(result.data['rules'], {'preparation_mode': 'check'})
+        module = self.create_skill(self.projects[0], rules={'preparation_mode': 'skill'})
+        self.assertNotIn('preparation_mode', module['rules'])
 
     def test_failure_recovery_requires_explicit_published_permission_and_preserve_wins(self):
         project = self.projects[0]

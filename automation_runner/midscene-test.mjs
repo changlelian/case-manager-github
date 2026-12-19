@@ -18,7 +18,19 @@ function resolver(agentClass, getAgent) {
 
 // Validate the published task once. Midscene owns the actions within the node.
 function validateSensorPlan(item, beforeEach, android) {
-  const sensor = item.policy.preparation?.sensor
+  const prep = item.policy.preparation
+  if (prep?.skill_scope) {
+    const grants = item.skills.filter(s => s.kind === 'overview').map(s => s.rules)
+      .filter(r => r?.preparation_mode || r?.prepare_sensor || r?.reuse_sensor_ip)
+    const target = prep.skill_scope.ip || ''
+    if (prep.mode !== 'goal' || prep.sensor || !grants.length || (target && !isIPv4(target)) ||
+        !grants.every(r => (r.preparation_mode === 'skill' || (!r.preparation_mode && r.prepare_sensor === true)) &&
+          (r.reuse_sensor_ip || '') === target)) {
+      throw new Error('前置准备与已发布的应用概览授权或目标不一致。')
+    }
+    return
+  }
+  const sensor = prep?.sensor
   if (!sensor) return
   const grants = item.skills.filter(s => s.kind === 'overview').map(s => s.rules)
     .filter(r => r?.prepare_sensor || r?.reuse_sensor_ip)

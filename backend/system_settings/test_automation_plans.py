@@ -768,6 +768,41 @@ class AutomationPlanTests(DjangoTestCase):
         self.assertEqual(case['midscene_yaml'], source)
         self.assertEqual(case['policy']['preparation']['sensor']['ip'], '192.0.2.1')
 
+    def test_android_skill_plan_previews_creates_and_claims_without_windows_capabilities(self):
+        self.node.platform = 'android'
+        self.node.android_project = self.project
+        self.node.android_serial = 'emulator-5554'
+        self.node.android_package = 'com.example.test'
+        self.node.agent_version = 'automation-runner/1.43.0/midscene-android'
+        self.node.save()
+        self.case.preconditions = '设置弹窗在最上层，工控机 IP 192.168.16.184 可见\n按钮显示断开连接'
+        self.case.save()
+        ApplicationSkill.objects.create(project=self.project, kind='overview', name='应用', revisions=[{
+            'number': 1, 'name': '应用', 'kind': 'overview', 'module': '', 'software_version': 'v1',
+            'body': '仅操作测试应用', 'rules': {'prepare_sensor': True},
+        }])
+        self.create()
+        self.parse()
+        self.post('approve')
+        body = self.task(midscene_yaml=True)
+        preview = self.client.post(self.tasks + 'preview/', body, format='json')
+        self.assertEqual(preview.data['issues'], [])
+        task = self.client.post(self.tasks, body, format='json')
+        self.assertEqual(task.status_code, 201, task.data)
+        payload = dict(engine='midscene-android', target=self.node.android_target, model_source='platform',
+                       midscene_yaml=True, midscene_test='midscene-test/v1', skill_catalog=True,
+                       page_recovery=True, goal_preparation=True, skill_preparation=True)
+        claim = '/api/automation/worker/claim/'
+        self.assertEqual(self.worker.post(claim, dict(payload, skill_preparation=False), format='json').status_code, 409)
+        job = self.worker.post(claim, payload, format='json')
+        self.assertEqual(job.status_code, 200, job.data)
+        case = job.data['cases'][0]
+        self.assertEqual(case['policy']['preparation']['skill_scope'], {})
+        self.assertNotIn('sensor', case['policy']['preparation'])
+        self.assertNotIn('传感器', case['midscene_yaml'])
+        self.assertEqual([next(iter(s)) for s in yaml.safe_load(case['midscene_yaml'])['beforeEach']],
+                         ['aiAct', 'aiAssert'] * 2)
+
     def test_skill_connection_without_ip_survives_review_and_requires_capability(self):
         # A connection indicator and a toolbar label describe the UI in case #40191.
         self.case.title = '创建后查看当前工件库和 JOB 数量'
@@ -786,7 +821,7 @@ class AutomationPlanTests(DjangoTestCase):
         self.post('approve')
         source = self.client.get(self.path).data['items'][0]['midscene_yaml']
         before = yaml.safe_load(source)['beforeEach']
-        self.assertIn('发现多台时停止', before[0]['aiAct'])
+        self.assertIn('应用 Skill 明确授权', before[0]['aiAct'])
         self.assertIn(self.case.title, before[0]['aiAct'])
         self.assertIn(self.case.test_item, before[0]['aiAct'])
         self.assertEqual(before[1], {'aiAssert': self.case.preconditions})
@@ -794,8 +829,8 @@ class AutomationPlanTests(DjangoTestCase):
         self.node.agent_version = 'automation-runner/1.32.1/midscene-desktop'
         self.node.save()
         preview = self.client.post(self.tasks + 'preview/', body, format='json')
-        self.assertIn('1.42', str(preview.data['issues']))
-        self.node.agent_version = 'automation-runner/1.42.0/midscene-desktop'
+        self.assertIn('1.43', str(preview.data['issues']))
+        self.node.agent_version = 'automation-runner/1.43.0/midscene-desktop'
         self.node.save()
         task = self.client.post(self.tasks, body, format='json')
         self.assertEqual(task.status_code, 201, task.data)
@@ -805,11 +840,11 @@ class AutomationPlanTests(DjangoTestCase):
         self.assertEqual(self.worker.post(claim, payload, format='json').status_code, 409)
         payload['skill_connection'] = True
         self.assertEqual(self.worker.post(claim, payload, format='json').status_code, 409)
-        job = self.worker.post(claim, dict(payload, skill_sensor_scope=True), format='json')
+        job = self.worker.post(claim, dict(payload, skill_preparation=True), format='json')
         self.assertEqual(job.status_code, 200, job.data)
         case = job.data['cases'][0]
         self.assertEqual(case['midscene_yaml'], source)
-        self.assertEqual(case['policy']['preparation']['sensor'], {'mode': 'skill', 'scope': 'preconditions'})
+        self.assertEqual(case['policy']['preparation']['skill_scope'], {})
 
     def test_skill_connection_respects_target_and_application_scope(self):
         from .midscene_yaml import build_yaml
@@ -837,18 +872,18 @@ class AutomationPlanTests(DjangoTestCase):
             else:
                 self.assertEqual(before, [{'aiAssert': case['preconditions']}])
 
-    def test_skill_sensor_connection_honors_only_the_permitted_operation(self):
+    def test_generic_scope_preserves_published_prohibitions(self):
         from .skill_rules import apply_preparation, DEFAULT_PREPARATION
 
-        for forbidden, allowed in [('禁止断开已有连接、重连或切换设备', True), ('禁止连接传感器', False),
-                                   ('禁止连接和断开', False), ('禁止断开后重新连接，禁止搜索传感器', False)]:
+        for forbidden in ['禁止断开已有连接、重连或切换设备', '禁止连接传感器', '禁止连接和断开', '禁止搜索传感器']:
             case = dict(title='查看名称', module='设置', preconditions='客户端版本 5.0.1.14，测试传感器已连接',
                         test_data='报告服务器 192.0.2.5',
                         policy={'verification': 'final', 'forbidden_actions': [forbidden]},
                         skills=[dict(kind='overview', rules={'prepare_sensor': True})],
                         actions=['点击详情'], expected='展示名称')
             apply_preparation(case, DEFAULT_PREPARATION)
-            self.assertEqual('sensor' in case['policy']['preparation'], allowed, forbidden)
+            self.assertNotIn('sensor', case['policy']['preparation'])
+            self.assertEqual(case['policy']['forbidden_actions'], [forbidden])
 
     def test_midscene_prepares_each_case_goal_but_not_the_application_gate(self):
         from .midscene_yaml import freeze_yaml

@@ -11,7 +11,7 @@ const testCase = {
   assertions: ['已保存'], policy: { verification: 'step', check_preconditions: true },
 }
 
-async function fixture() {
+async function fixture(runtime) {
   const state = { active: '', calls: [], events: [], loads: 0 }
   const agent = {
     setAIContext(key, value) {
@@ -37,10 +37,49 @@ async function fixture() {
       return 'data:image/png;base64,' + png.toString('base64')
     },
   }
-  const executor = await createAndroid(target, async () => ({ agent, device }))
+  const executor = await createAndroid(target, async () => ({ agent, device }), {}, runtime)
   const signal = new AbortController().signal
-  return { state, executor, signal, run: () => executor.execute(testCase, data => state.events.push(data), signal) }
+  return { state, device, executor, signal, run: () => executor.execute(testCase, data => state.events.push(data), signal) }
 }
+
+test('transient Android focus loss requires two consecutive matches and never repeats a tap', async () => {
+  const notes = []
+  const { executor, device, state, signal, run } = await fixture({ note: step => notes.push(step) })
+  await executor.verify(task, signal)
+  const sequence = [null, target.package, 'com.example.other', target.package, target.package]
+  device.getAdb = async () => ({ getFocusedPackageAndActivity: async () =>
+    ({ appPackage: state.calls.length > 1 && sequence.length ? sequence.shift() : target.package }) })
+  assert.equal((await run()).passed, true)
+  assert.deepEqual(sequence, [])
+  assert.deepEqual(notes, ['等待应用恢复', '应用恢复前台'])
+  assert.equal(state.calls.length, 2)
+  await executor.close()
+})
+
+test('Android cancellation interrupts an outstanding ADB read and offline errors remain distinct', async () => {
+  const { executor, device, signal } = await fixture()
+  await executor.verify(task, signal)
+  const controller = new AbortController()
+  device.getAdb = async () => new Promise(() => {})
+  const pending = device.guardApp(controller.signal)
+  controller.abort(new Error('手动停止'))
+  await assert.rejects(pending, /手动停止/)
+  device.getAdb = async () => { throw new Error('device offline') }
+  await assert.rejects(executor.screenshot(), /ADB.*offline/)
+  await executor.close()
+})
+
+test('Android focus timeout blocks input and evidence capture without a second wait', async () => {
+  const { executor, state, signal, run } = await fixture()
+  await executor.verify(task, signal)
+  state.active = 'com.example.other'
+  await assert.rejects(run(), /前台应用恢复超时/)
+  await assert.rejects(executor.screenshot(), /前台应用恢复超时/)
+  assert.deepEqual(state.calls, [target.package])
+  state.active = target.package
+  assert.equal((await run()).passed, true)
+  await executor.close()
+})
 
 test('Only an explicitly named, available Android instance with the installed package can connect', async () => {
   const commands = []

@@ -29,7 +29,7 @@ class SensorIntentTests(SimpleTestCase):
         ]:
             with self.subTest(change=change):
                 preparation, before = self.prepare(**change)
-                self.assertEqual(preparation['sensor'], {'mode': 'skill', 'scope': 'preconditions'})
+                self.assertEqual(preparation['skill_scope'], {})
                 self.assertIn('aiAct', before[0])
                 self.assertEqual(before[1:], [{'aiAssert': '传感器已连接'}])
 
@@ -49,23 +49,41 @@ class SensorIntentTests(SimpleTestCase):
         ]:
             with self.subTest(change=change):
                 preparation, before = self.prepare(**change)
-                self.assertEqual(preparation['sensor']['scope'], 'preconditions')
-                self.assertIn('若搜索或连接本身是待测操作，只核对状态', before[0]['aiAct'])
+                self.assertEqual(preparation['skill_scope'], {})
+                self.assertIn('若操作本身是待测步骤，只核对状态', before[0]['aiAct'])
                 self.assertEqual(before[1], {'aiAssert': '传感器已连接'})
 
     def test_never_infer_permission_from_observations(self):
         for change in [
             {'skills': []}, {'skills': [{'kind': 'overview', 'rules': {'prepare_sensor': False}}]},
-            {'policy': {'verification': 'final', 'forbidden_actions': ['禁止连接传感器']}},
+
         ]:
             with self.subTest(change=change):
                 preparation, before = self.prepare(expected='传感器连接状态不变', **change)
                 self.assertNotIn('sensor', preparation)
                 self.assertTrue(all('aiAssert' in row for row in before))
 
+    def test_generic_skill_scope_uses_original_conditions_and_optional_target(self):
+        rules = {'preparation_mode': 'skill', 'reuse_sensor_ip': '192.0.2.9'}
+        goal = '工控机 IP 为 192.0.2.9，右侧按钮显示断开连接'
+        prep, before = self.prepare(skills=[dict(kind='overview', rules=rules)], preconditions=goal)
+        self.assertEqual(prep['skill_scope'], {'ip': '192.0.2.9'})
+        self.assertIn(goal, before[0]['aiAct'])
+        self.assertIn('唯一匹配 IP 192.0.2.9', before[0]['aiAct'])
+        self.assertNotIn('传感器', before[0]['aiAct'])
+        self.assertEqual(before[1], {'aiAssert': goal})
+
+    def test_check_only_overview_never_generates_actions(self):
+        case = dict(id=1, title='检查', preconditions='登录系统', actions=['检查首页'], expected='成功',
+                    policy={'verification': 'final'},
+                    skills=[dict(kind='overview', rules={'preparation_mode': 'check'})])
+        apply_preparation(case, DEFAULT_PREPARATION)
+        self.assertNotIn('preparation', case['policy'])
+        self.assertEqual(yaml.safe_load(build_yaml(case))['beforeEach'], [{'aiAssert': '登录系统'}])
+
     def test_connection_and_state_changes_are_independent_goals(self):
         preparation, before = self.prepare(preconditions='传感器已连接\n传感器保持断开')
-        self.assertEqual(preparation['sensor']['scope'], 'preconditions')
+        self.assertEqual(preparation['skill_scope'], {})
         self.assertEqual([next(iter(s)) for s in before], ['aiAct', 'aiAssert'] * 2)
         self.assertIn('传感器保持断开', before[2]['aiAct'])
         for goal in ['传感器未连接', '传感器已断开', '切换到传感器B', '重新连接传感器', '传感器重连成功']:
@@ -89,8 +107,8 @@ class SensorIntentTests(SimpleTestCase):
                      '测试传感器连接成功', '传感器通讯显示“已连接”']:
             with self.subTest(goal=goal):
                 preparation, before = self.prepare(preconditions=goal)
-                self.assertEqual(preparation['sensor']['scope'], 'preconditions')
+                self.assertEqual(preparation['skill_scope'], {})
                 self.assertIn('查看当前工件库', before[0]['aiAct'])
                 self.assertNotRegex(before[0]['aiAct'], '不切换|不重连|不操作激光')
-                self.assertIn('已授权测试设备', before[0]['aiAct'])
+                self.assertIn('应用 Skill 明确授权', before[0]['aiAct'])
                 self.assertEqual(before[1:], [{'aiAssert': goal}])

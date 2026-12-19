@@ -37,7 +37,7 @@
         <p class="operation-note">前置准备可能登录或切换账号、增删业务数据、提交订单或操作硬件。请使用测试环境，并在 Skill 中写明禁止操作。</p>
         <p v-if="policy.list_mode === 'select'">需要的记录不存在时可按用例创建。同名时结合测试数据和记录详情选择。</p>
         <p v-else-if="policy.list_mode === 'read'">列表仅可只读查找，不切换选项。</p>
-        <p>搜索和首次连接传感器仍需在应用概览 Skill 的「执行约束」中配置。</p>
+        <p>在应用概览 Skill 的「执行约束」中选择前置条件准备方式。Windows 和 Android 均支持按 Skill 自动准备。</p>
       </template>
       <p v-else-if="!loading">关闭后只核验前置条件，未通过时阻塞当前用例。</p>
       <p>保存后对新建任务生效。重跑保留原任务的脚本和规则。</p>

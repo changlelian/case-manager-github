@@ -12,8 +12,8 @@
           </div>
           <div class="filter-group library-filter">
             <span>用例库</span>
-            <el-select v-model="library" aria-label="用例库" :disabled="!projectId" @change="softwareVersion = ''">
-              <el-option v-for="(label, value) in libraries" :key="value" :label="label" :value="value" />
+            <el-select :model-value="executionLibrary" aria-label="用例库" disabled>
+              <el-option :value="executionLibrary" :label="libraries[executionLibrary]" />
             </el-select>
           </div>
           <div class="filter-group">
@@ -53,7 +53,7 @@
         </el-tab-pane>
       </el-tabs>
       <div v-if="layer === 'platform'" class="platform-tools">
-        <span>适用于所有项目和版本。发布后对新任务生效，重跑沿用原任务的规则。</span>
+        <span></span>
         <el-button :icon="Setting" size="small" @click="policyOpen = true">前置条件设置</el-button>
       </div>
       <el-table :key="layer === 'platform' ? 'platform' : 'project'" v-loading="loadingProjects || loadingSkills"
@@ -105,7 +105,7 @@
           <div v-if="!loadingProjects && !loadingSkills" class="empty-skills">
             <strong>{{ layer === 'platform' ? '暂无平台执行规则' : !projectId ? '请选择项目' : !versions.length ? '当前用例库暂无版本' : '当前范围暂无技能' }}</strong>
             <template v-if="!loadError && (layer === 'platform' || (projectId && versions.length))">
-              <span v-if="layer === 'platform'">可选。可以编写通用规则，也可以直接导入 Markdown 文件。</span>
+              <span v-if="layer === 'platform'"></span>
               <span v-else>{{ layer === 'overview' ? '在这里说明软件入口、界面和通用限制。' : '先选择模块，编写操作说明和验证规则。已有 Markdown 文件也可以直接导入。' }}</span>
               <el-button type="primary" link :icon="Plus" @click="openEditor()">编写{{ skillLabels[newKind].title }}</el-button>
             </template>
@@ -157,15 +157,15 @@
           </el-form-item>
           <el-form-item v-else label="所属项目"><el-input :model-value="selectedProject?.name" readonly /></el-form-item>
           <el-form-item v-if="editor.kind !== 'platform'" label="用例库">
-            <el-select v-model="editor.library" :empty-values="[null, undefined]" aria-label="技能用例库" @change="resetEditorVersion">
-              <el-option v-if="activeSkill && !activeSkill.library" label="项目通用" value="" />
-              <el-option v-for="(label, value) in libraries" :key="value" :label="label" :value="value" />
+            <el-select :model-value="editor.library" :empty-values="[null, undefined]" aria-label="技能用例库" disabled>
+              <el-option v-if="!editor.library" label="项目通用" value="" />
+              <el-option v-else :value="executionLibrary" :label="libraries[executionLibrary]" />
             </el-select>
           </el-form-item>
           <el-form-item v-if="editor.kind !== 'platform'" label="用例版本" required>
             <el-select v-model="editor.software_version" aria-label="用例版本" placeholder="请选择用例版本"
               no-data-text="当前用例库暂无版本">
-              <el-option v-for="version in editorVersions" :key="version" :label="version" :value="version" />
+              <el-option v-for="version in versions" :key="version" :label="version" :value="version" />
             </el-select>
           </el-form-item>
           <el-form-item label="技能名称" required>
@@ -208,47 +208,65 @@
               placeholder="使用 Markdown 编写技能，或点击上方「插入模板」开始。" show-word-limit />
           </el-tab-pane>
           <el-tab-pane name="rules" :label="ruleCount ? `执行约束 (${ruleCount})` : '执行约束'">
-            <div class="rule-options">
+            <div class="rule-checks">
               <el-form-item label="提交前检查">
                 <el-checkbox v-model="editor.rules.require_data">必须填写测试数据</el-checkbox>
                 <el-checkbox v-model="editor.rules.require_device">必须选择测试设备</el-checkbox>
               </el-form-item>
+              <el-form-item>
+                <template #label>
+                  执行前核对<HelpHint title="前置条件" help="准备目标取自每条用例的「前置条件」。自动准备的开关、列表权限、次数和时限在「平台执行规则skill」中统一设置。" />
+                </template>
+                <el-checkbox v-model="editor.rules.check_preconditions">必须填写并核对前置条件</el-checkbox>
+              </el-form-item>
+            </div>
+            <div class="rule-section">
+              界面检查
+              <HelpHint title="界面检查">
+                <div>界面检查需要 Midscene 桌面或 Android 执行器，通过识别应用截图核对预期。默认在最后一步完成后核对。</div>
+                <div v-if="editor.kind === 'module'">逐步验证时，步骤与预期须逐行对应。某一步未通过时，停止当前用例。</div>
+              </HelpHint>
+              <span v-if="desktopRequired">需要 Midscene 执行器</span>
+            </div>
+            <div class="rule-options">
               <el-form-item v-if="editor.kind === 'module'" label="验证方式">
                 <el-select v-model="editor.rules.verification" aria-label="验证方式">
                   <el-option v-for="(name, key) in verificationLabels" :key="key" :value="key" :label="name" />
                 </el-select>
               </el-form-item>
+              <el-form-item>
+                <template #label>
+                  用例失败后<HelpHint title="用例失败后" help="「保留现场」仅约束本条用例失败时的清理。执行器 v1.39.1 起，下一条用例仍可按自身需要恢复页面。" />
+                </template>
+                <el-select v-model="editor.rules.failure_recovery" aria-label="用例失败后">
+                  <el-option v-for="(name, key) in recoveryLabels" :key="key" :value="key" :label="name" />
+                </el-select>
+              </el-form-item>
+              <el-form-item v-if="editor.kind === 'overview'">
+                <template #label>
+                  前置条件准备方式<HelpHint title="前置条件准备方式">
+                    <div>按 Skill 自动准备支持 Windows 和 Android 执行器 v1.43.0 及以上版本。请在应用概览中说明允许的操作和目标，并在平台开启「按用例自动准备」。目标 IP 可留空。</div>
+                    <div v-if="editor.sensorMode === 'legacy'">旧版按固定 IP 连接，需要填写目标 IPv4。</div>
+                  </HelpHint>
+                </template>
+                <el-select v-model="editor.sensorMode" aria-label="前置条件准备方式">
+                  <el-option value="check" label="仅检查前置条件" />
+                  <el-option value="skill" label="按 Skill 自动准备" />
+                  <el-option v-if="editor.sensorMode === 'legacy'" value="legacy" label="指定 IP 并核对 TCP 连接（旧版 Windows）" />
+                </el-select>
+                <el-input v-if="editor.sensorMode !== 'check'" v-model="editor.rules.reuse_sensor_ip" aria-label="目标 IP"
+                  class="sensor-ip" clearable maxlength="15" :placeholder="editor.sensorMode === 'skill' ? '目标 IPv4（可选）' : '旧版需要填写目标 IPv4'" />
+              </el-form-item>
             </div>
-            <div class="rule-note">
-              <strong>{{ desktopRequired ? '需要 Midscene 桌面或 Android 执行器' : '可选的界面检查' }}</strong>
-              {{ editor.kind === 'module' && editor.rules.verification === 'step' ? '步骤与预期须逐行对应。某一步未通过时，停止当前用例。' :
-                '填写下方任一项后，执行器会识别应用截图。默认在最后一步完成后核对预期。' }}
-              禁止操作由模型判断，不能替代设备权限控制。
-            </div>
-            <el-checkbox v-model="editor.rules.check_preconditions">要求用例填写前置条件并在执行前核对</el-checkbox>
-            <div class="rule-note">准备目标取自每条用例的「前置条件」。自动准备的开关、列表权限、次数和时限在「平台执行规则skill」中统一设置。</div>
-            <el-form-item label="用例失败后">
-              <el-select v-model="editor.rules.failure_recovery" aria-label="用例失败后">
-                <el-option v-for="(name, key) in recoveryLabels" :key="key" :value="key" :label="name" />
-              </el-select>
-            </el-form-item>
-            <div class="rule-note">「保留现场」仅约束本条用例失败时的清理。执行器 v1.39.1 起，下一条用例仍可按自身需要恢复页面。</div>
-            <el-form-item v-if="editor.kind === 'overview'" label="传感器首次连接（Windows）">
-              <el-select v-model="editor.sensorMode" aria-label="传感器连接方式">
-                <el-option value="check" label="不自动搜索或首次连接" />
-                <el-option value="skill" label="按 Skill 自动准备" />
-                <el-option v-if="editor.sensorMode === 'legacy'" value="legacy" label="指定 IP 并核对 TCP 连接（旧版）" />
-              </el-select>
-              <el-input v-if="editor.sensorMode !== 'check'" v-model="editor.rules.reuse_sensor_ip" aria-label="传感器目标 IP"
-                class="sensor-ip" clearable maxlength="15" :placeholder="editor.sensorMode === 'skill' ? '目标 IPv4（可选）' : '旧版需要填写目标 IPv4'" />
-              <div v-if="editor.sensorMode === 'skill'" class="rule-note">
-                此设置用于搜索和首次连接。请在 Skill 正文写明授权设备和连接方法。已连接时复用。未填 IP 时只连接唯一的授权设备，发现多台就停止。填写后只连接匹配的设备。Midscene 依据前置条件原文判断是否需要连接。新任务需要 Windows 执行器 1.42 或更高版本。
-              </div>
-              <div v-else-if="editor.sensorMode === 'legacy'" class="rule-note">旧版按固定 IP 连接。切换到「按 Skill 自动准备」后，IP 可留空。</div>
-            </el-form-item>
-            <el-form-item v-for="item in editorFields" :key="item.key" :label="item.title">
+            <el-form-item v-for="item in editorFields" :key="item.key">
+              <template #label>
+                {{ item.title }}<HelpHint :title="item.title">
+                  <div>{{ item.placeholder }}</div>
+                  <div v-if="item.key === 'forbidden_actions'">禁止操作由模型判断，不能替代设备权限控制。</div>
+                </HelpHint>
+              </template>
               <el-input v-model="editor.rules[item.key]" type="textarea" :aria-label="item.title" :rows="2"
-                maxlength="800" :placeholder="item.placeholder" />
+                maxlength="800" placeholder="选填" />
             </el-form-item>
           </el-tab-pane>
         </el-tabs>
@@ -261,7 +279,7 @@
     </el-dialog>
 
     <el-drawer v-model="previewOpen" title="用例预检" size="min(780px, 100vw)" destroy-on-close>
-      <SkillPrecheck v-if="previewOpen && selectedProject" :project="selectedProject" :library="library"
+      <SkillPrecheck v-if="previewOpen && selectedProject" :project="selectedProject" :library="executionLibrary"
         :version-name="trialVersion" :initial-module="trialModule" />
     </el-drawer>
   </section>
@@ -287,12 +305,12 @@ import { desktopFields, recoveryLabels, sensorMode, skillDraft, skillTemplate, v
 
 const renderMarkdown = createAiAssistantMarkdownRenderer()
 const libraries = { case_library: '用例基线', dev_library: '用例执行' }
+const executionLibrary = 'dev_library'
 const skillNameLimit = 80
 const skillBodyLimit = 12000
 const projects = ref([])
 const projectId = ref(null)
 const skills = ref([])
-const library = ref('case_library')
 const softwareVersion = ref('')
 const trialVersion = ref('')
 const loadingProjects = ref(false)
@@ -325,17 +343,18 @@ const showRendered = ref(false)
 
 const selectedProject = computed(() => projects.value.find(project => project.id === projectId.value))
 const projectVersions = computed(() => selectedProject.value?.versions ?? [])
-const versions = computed(() => versionsInLibrary(library.value))
-const editorVersions = computed(() => versionsInLibrary(editor.library))
-const validVersion = computed(() => editorVersions.value.includes(editor.software_version))
+const versions = computed(() => [...new Set(projectVersions.value
+  .filter(version => version.name && version.category === executionLibrary)
+  .map(version => version.name))])
+const validVersion = computed(() => versions.value.includes(editor.software_version))
 const filterVersions = computed(() => {
   const storedNames = skills.value.flatMap(skill => [skill, publishedRevision(skill)])
-    .filter(skill => skill?.software_version && belongsToLibrary(skill, library.value))
+    .filter(skill => skill?.software_version && belongsToExecutionLibrary(skill))
     .map(skill => skill.software_version)
   return [...new Set([...versions.value, ...storedNames])]
 })
 const scopedSkills = computed(() => skills.value.filter(skill => skill.kind === 'platform' ||
-  belongsToLibrary(skill, library.value) && (
+  belongsToExecutionLibrary(skill) && (
     !softwareVersion.value || !skill.software_version || skill.software_version === softwareVersion.value
   )))
 const originalModule = computed(() => {
@@ -385,20 +404,13 @@ function scopeLabel(skill) {
 function canPreview(revision) {
   if (!revision || !versions.value.length) return false
   return revision.kind === 'platform' || (versions.value.includes(revision.software_version)
-    && belongsToLibrary(revision, library.value))
+    && belongsToExecutionLibrary(revision))
 }
 
-function belongsToLibrary(skill, category) {
-  if (!category) return true
-  if (skill.library) return skill.library === category
+function belongsToExecutionLibrary(skill) {
+  if (skill.library) return skill.library === executionLibrary
   const matchingVersions = projectVersions.value.filter(version => version.name === skill.software_version)
-  return !matchingVersions.length || matchingVersions.some(version => version.category === category)
-}
-
-function versionsInLibrary(category) {
-  const projectNames = projectVersions.value.filter(version => version.name && (!category || version.category === category))
-    .map(version => version.name)
-  return [...new Set(projectNames)]
+  return !matchingVersions.length || matchingVersions.some(version => version.category === executionLibrary)
 }
 
 function errorText(error, fallback) {
@@ -407,7 +419,7 @@ function errorText(error, fallback) {
   return messages(data).filter(Boolean).join('、') || fallback
 }
 
-watch([editorOpen, projectId, () => editor.library, () => editor.software_version, () => editor.kind], loadModules)
+watch([editorOpen, projectId, () => editor.software_version, () => editor.kind], loadModules)
 
 async function loadModules() {
   const request = ++moduleRequest
@@ -418,7 +430,7 @@ async function loadModules() {
   try {
     const result = await getModules({
       project: projectId.value,
-      category: editor.library || undefined,
+      category: executionLibrary,
       version_name: editor.software_version,
     })
     if (request !== moduleRequest) return
@@ -475,11 +487,6 @@ function changeProject() {
   loadSkills()
 }
 
-function resetEditorVersion() {
-  editor.software_version = ''
-  editor.module = ''
-}
-
 function openDetails(skill) {
   activeSkill.value = skill
   activeTab.value = 'content'
@@ -492,13 +499,14 @@ function openEditor(skill, importedDraft) {
   editorTab.value = 'body'
   showRendered.value = false
   Object.assign(editor, {
-    library: skill?.library ?? library.value,
+    // Keep existing project-wide skills in their original scope.
+    library: skill?.library ?? executionLibrary,
     name: skill?.name ?? importedDraft?.name ?? '',
     body: skill?.body ?? importedDraft?.body ?? '',
     kind: skill?.kind ?? newKind.value,
     module: skill?.module ?? '',
     software_version: skill?.software_version ?? softwareVersion.value,
-    sensorMode: sensorMode(skill?.rules),
+    sensorMode: skill ? sensorMode(skill.rules) : 'skill',
     rules: {
       require_device: false, require_data: false, check_preconditions: false, verification: 'auto',
       ready_condition: '', forbidden_actions: '', completion_condition: '', failure_recovery: 'inherit', ...skill?.rules,
@@ -541,7 +549,6 @@ async function importSkillFile(event) {
 
   importing.value = true
   const currentProject = projectId.value
-  const currentLibrary = library.value
   const currentVersion = softwareVersion.value
   const currentLayer = layer.value
   try {
@@ -554,7 +561,7 @@ async function importSkillFile(event) {
       ElMessage.error(bodyLimitMessage)
       return
     }
-    if (currentProject === projectId.value && currentLibrary === library.value
+    if (currentProject === projectId.value
       && currentVersion === softwareVersion.value && currentLayer === layer.value && !editorOpen.value) {
       openEditor(null, { name: importedSkillName(file.name, body), body })
     }
@@ -570,18 +577,20 @@ async function saveDraft() {
   saving.value = true
   const data = skillDraft(editor, projectId.value)
   try {
-    if (activeSkill.value) await updateApplicationSkill(activeSkill.value.id, data)
-    else await createApplicationSkill(data)
+    const saved = activeSkill.value
+      ? await updateApplicationSkill(activeSkill.value.id, data)
+      : await createApplicationSkill(data)
     editorOpen.value = false
     if (layer.value !== 'all') layer.value = data.kind
-    if (data.library && data.library !== library.value) {
-      library.value = data.library
-      softwareVersion.value = ''
-    } else if (softwareVersion.value && data.software_version) {
+    if (softwareVersion.value && data.software_version) {
       softwareVersion.value = data.software_version
     }
-    ElMessage.success('草稿已保存')
-    await loadSkills()
+    if (saved.has_draft) {
+      await Promise.all([loadSkills(), publishDraft(saved, true)])
+    } else {
+      ElMessage.success('内容未变，当前版本已发布')
+      await loadSkills()
+    }
   } catch (error) {
     ElMessage.error(errorText(error, '保存技能失败'))
   } finally {
@@ -589,18 +598,24 @@ async function saveDraft() {
   }
 }
 
-async function publishDraft(skill) {
+async function publishDraft(skill, afterSave = false) {
   if (changingSkill.value) return
-  if (skill.kind !== 'platform' && !versionsInLibrary(skill.library).includes(skill.software_version)) {
+  if (skill.kind !== 'platform' && !versions.value.includes(skill.software_version)) {
     openEditor(skill)
     ElMessage.warning('请先选择用例版本并保存草稿')
     return
   }
   changingSkill.value = true
   try {
-    if (skill.kind === 'platform') {
-      await ElMessageBox.confirm(`发布「${skill.name}」后，所有项目的新任务都将使用这份规则。已有执行计划需要重新解析和审核，Midscene 执行器需要 1.28 或以上版本。继续发布吗？`,
-        '发布平台执行规则', { confirmButtonText: '发布', cancelButtonText: '取消' })
+    const platform = skill.kind === 'platform'
+    if (afterSave || platform) {
+      const message = platform
+        ? `发布「${skill.name}」后，所有项目的新任务都将使用这份规则。已有执行计划需要重新解析和审核，Midscene 执行器需要 1.28 或以上版本。是否立即发布？`
+        : `是否立即发布「${skill.name}」？发布后对新任务生效。`
+      await ElMessageBox.confirm(message, afterSave ? '草稿已保存' : '发布平台执行规则', {
+        confirmButtonText: afterSave ? '确定发布' : '发布',
+        cancelButtonText: afterSave ? '仅保存草稿' : '取消',
+      })
     }
     const published = await publishApplicationSkill(skill.id)
     ElMessage.success(`已发布修订 ${publishedRevision(published).number}`)
@@ -697,13 +712,14 @@ onMounted(loadProjects)
 .skill-form :deep(.el-checkbox__label) { white-space: normal; }
 .body-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 0 9px; font-size: 13px; color: var(--el-text-color-regular); }
 .body-preview { min-height: 246px; padding: 0 14px; border: 1px solid var(--el-border-color); border-radius: 4px; }
-.rule-options { display: grid; grid-template-columns: 1.4fr 1fr; gap: 0 16px; }
-.rule-note { margin-bottom: 12px; padding: 9px 12px; color: var(--el-text-color-regular); background: var(--el-fill-color-light); font-size: 13px; line-height: 1.6; border-radius: 4px; }
-.rule-note strong { margin-right: 8px; color: var(--el-text-color-primary); }
+.rule-checks, .rule-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 20px; }
+.rule-options > :only-child { grid-column: 1 / -1; }
+.rule-section { display: flex; align-items: center; border-top: 1px solid var(--el-border-color-lighter); padding: 14px 0 12px; font-size: 14px; font-weight: 600; }
+.rule-section span { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--el-text-color-secondary); }
 .sensor-ip { margin: 8px 0; }
 .draft-note { float: left; color: var(--el-text-color-secondary); font-size: 13px; line-height: 32px; }
 @media (max-width: 640px) {
-  .rule-options { grid-template-columns: 1fr; }
+  .rule-checks, .rule-options { grid-template-columns: 1fr; }
   .draft-note { display: none; }
   .filter-group { width: 100%; justify-content: space-between; }
   .filter-group :deep(.el-select) { width: calc(100% - 70px); }

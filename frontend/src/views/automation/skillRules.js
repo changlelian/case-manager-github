@@ -10,12 +10,13 @@ export const desktopFields = [
 
 export function verificationMode(rules) {
   if (rules?.verification === 'step') return 'step'
-  return rules?.verification === 'final' || rules?.check_preconditions || rules?.prepare_sensor || rules?.reuse_sensor_ip || rules?.sensor_setup
+  return rules?.verification === 'final' || rules?.check_preconditions || rules?.preparation_mode || rules?.prepare_sensor || rules?.reuse_sensor_ip || rules?.sensor_setup
     || ['preserve', 'cancel_empty'].includes(rules?.failure_recovery)
     || desktopFields.some(({ key }) => rules?.[key]?.length) ? 'final' : 'auto'
 }
 
 export function sensorMode(rules) {
+  if (rules?.preparation_mode) return rules.preparation_mode
   return rules?.prepare_sensor ? 'skill' : rules?.reuse_sensor_ip ? 'legacy' : 'check'
 }
 
@@ -25,9 +26,11 @@ export function skillDraft(editor, projectId) {
   if (editor.kind !== 'overview') {
     delete rules.reuse_sensor_ip
     delete rules.prepare_sensor
+    delete rules.preparation_mode
   } else if (editor.sensorMode && editor.sensorMode !== 'legacy') {
-    rules.prepare_sensor = editor.sensorMode === 'skill'
-    rules.reuse_sensor_ip = rules.prepare_sensor ? rules.reuse_sensor_ip?.trim() || '' : ''
+    delete rules.prepare_sensor
+    rules.preparation_mode = editor.sensorMode
+    rules.reuse_sensor_ip = editor.sensorMode === 'skill' ? rules.reuse_sensor_ip?.trim() || '' : ''
   }
   return {
     project: platform ? null : projectId,

@@ -187,8 +187,9 @@
         <el-table-column label="前置准备" width="142">
           <template #default="{ row }">
             <span v-if="row.preparation">{{ row.preparation.planner === 'midscene' ? 'Midscene' : '自动' }} · 每条 {{ row.preparation.timeout_seconds }} 秒 / {{ row.preparation.max_actions }} 次</span>
-            <span v-else>—</span>
-            <div v-if="row.preparation?.sensor">首次连接时仅允许 {{ row.preparation.sensor.ip || '唯一授权设备，多台时停止' }}</div>
+            <span v-else>{{ row.has_preconditions ? '仅检查前置条件' : '—' }}</span>
+            <div v-if="row.preparation?.skill_scope">按 Skill 自动准备 {{ row.preparation.skill_scope.ip || '' }}</div>
+            <div v-else-if="row.preparation?.sensor">首次连接时仅允许 {{ row.preparation.sensor.ip || '唯一授权设备，多台时停止' }}</div>
             <div v-else-if="row.preparation?.sensor_check_reason">仅核对连接状态。{{ row.preparation.sensor_check_reason }}</div>
             <div v-if="row.preparation?.list_mode">{{ listLabels[row.preparation.list_mode] }}</div>
           </template>

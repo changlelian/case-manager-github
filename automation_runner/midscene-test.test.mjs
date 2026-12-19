@@ -182,6 +182,28 @@ function skillFixture(ip = '') {
   return sign(item)
 }
 
+test('generic preparation is scoped to published project rules on both platforms', async () => {
+  for (const android of [true, false]) {
+    const item = skillFixture()
+    item.skills[0].rules = android ? { prepare_sensor: true } : { preparation_mode: 'skill' }
+    delete item.policy.preparation.sensor
+    Object.assign(item.policy.preparation, { mode: 'goal', skill_scope: {} })
+    const seen = []
+    const f = simulate(item, {
+      async aiAct() { seen.push(f.contexts.at(-1)) },
+      async aiInput() { seen.push(f.contexts.at(-1)) },
+    }, android ? { checkAndroidApp() {} } : {})
+    assert.ok((await f.run()).passed)
+    assert.match(seen[0], /仅在应用 Skill 的授权范围内/)
+    assert.doesNotMatch(seen[0], /首次连接传感器|未授权搜索/)
+    assert.doesNotMatch(seen[1], /仅在应用 Skill 的授权范围内/)
+    item.policy.preparation.skill_scope.ip = '192.0.2.1'
+    await assert.rejects(readNativeCase(item, android), /授权或目标不一致/)
+    item.skills[0].rules = {}
+    await assert.rejects(readNativeCase(item, android), /授权或目标不一致/)
+  }
+})
+
 test('Skill scope applies during preparation without requiring an exact sensor clause', async () => {
   const item = skillFixture('192.0.2.1')
   item.policy.preparation.mode = 'goal'

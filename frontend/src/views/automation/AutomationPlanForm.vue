@@ -2,7 +2,7 @@
   <el-dialog :model-value="true" :title="initial.id ? '编辑执行计划' : '新建执行计划'" width="min(980px, 96vw)"
     align-center :close-on-click-modal="false" :show-close="!saving" :close-on-press-escape="!saving" @close="emit('close')">
     <el-form label-position="top" :disabled="saving" @submit.prevent>
-      <div class="plan-fields">
+      <div class="plan-fields" :class="{ editing: initial.id }">
         <el-form-item label="计划名称" required>
           <el-input v-model="form.name" maxlength="120" placeholder="例如：新建工件库回归" clearable />
         </el-form-item>
@@ -17,16 +17,13 @@
             <el-option v-for="item in versions" :key="item.id" :value="item.id" :label="item.name" />
           </el-select>
         </el-form-item>
-        <el-form-item label="用例失败处理策略">
+        <el-form-item v-if="!initial.id" label="用例失败处理策略">
           <el-select v-model="form.failure_strategy" aria-label="用例失败处理策略">
             <el-option v-for="(label, value) in failureStrategies" :key="value" :value="value" :label="label" />
           </el-select>
         </el-form-item>
       </div>
-      <p v-if="form.failure_strategy === 'retry'" class="strategy-note">
-        重启软件后，Midscene 从头重试当前用例一次。执行器 v1.39.0 起，无法确认、页面恢复阻塞、前置准备超限、模型请求超时或通信故障也会触发重试。已提交的数据不会回滚，请确认用例可重复执行。
-      </p>
-      <p v-else-if="form.failure_strategy === 'restart'" class="strategy-note">
+      <p v-if="!initial.id && form.failure_strategy === 'restart'" class="strategy-note">
         用例失败且还有下一条时，执行器会重启指定应用，包括任务开始前已打开的实例。请先保存工作。重启失败将中断任务。
       </p>
     </el-form>
@@ -89,10 +86,26 @@
       <div class="footer">
         <span>已选 <b>{{ selectedModules }}</b> 个模块，<b>{{ checked.size }}</b> 条用例</span>
         <el-button :disabled="saving" @click="emit('close')">取消</el-button>
-        <el-button type="primary" :loading="saving" :disabled="!form.name.trim() || !checked.size || loading || !!errorText" @click="save">
+        <el-button type="primary" :loading="saving" :disabled="!form.name.trim() || !checked.size || loading || !!errorText" @click="requestSave">
           {{ initial.id ? '保存计划' : '创建计划' }}
         </el-button>
       </div>
+    </template>
+  </el-dialog>
+  <el-dialog v-if="initial.id" v-model="strategyOpen" title="选择用例失败处理策略"
+    width="min(440px, 94vw)" align-center append-to-body :close-on-click-modal="false"
+    :close-on-press-escape="!saving" :show-close="!saving">
+    <el-radio-group v-model="pendingStrategy" class="strategy-options" aria-label="用例失败处理策略" :disabled="saving">
+      <el-radio v-for="(label, value) in failureStrategies" :key="value" :value="value" border>{{ label }}</el-radio>
+    </el-radio-group>
+    <p v-if="pendingStrategy === 'restart'" class="strategy-note">
+      用例失败且还有下一条时，执行器会重启指定应用，包括任务开始前已打开的实例。请先保存工作。重启失败将中断任务。
+    </p>
+    <el-alert v-if="initial.status === 'approved'" type="warning" :closable="false" show-icon
+      title="保存后需要重新审核，已提交的任务不受影响。" />
+    <template #footer>
+      <el-button :disabled="saving" @click="strategyOpen = false">取消</el-button>
+      <el-button type="primary" :loading="saving" :disabled="!failureStrategies[pendingStrategy]" @click="save">确认保存</el-button>
     </template>
   </el-dialog>
 </template>
@@ -100,7 +113,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { Edit, Search } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { createPlan, updatePlan, getPlanOptions, planError } from '@/api/automationPlans'
 import { executionVersions, failureStrategies } from './planUi'
 
@@ -186,17 +199,22 @@ async function loadOptions(preserve = false) {
   }
 }
 defineExpose({ refreshCases: () => loadOptions(true) })
+const strategyOpen = ref(false)
+const pendingStrategy = ref('')
+function requestSave() {
+  if (!props.initial.id) return save()
+  pendingStrategy.value = form.failure_strategy
+  strategyOpen.value = true
+}
+
 async function save() {
+  if (saving.value) return
   const selected = rows.value.filter(item => checked.value.has(item.id))
   saving.value = true
   try {
-    if (props.initial.status === 'approved') {
-      await ElMessageBox.confirm('保存后需要重新审核，已提交的任务不受影响。', '编辑已审核计划',
-        { confirmButtonText: '继续保存', cancelButtonText: '取消' })
-    }
     const data = { ...form, name: form.name.trim(), cases: selected.map(item => item.id) }
     const result = props.initial.id
-      ? await updatePlan(props.initial.id, { ...data, revision: props.initial.revision })
+      ? await updatePlan(props.initial.id, { ...data, failure_strategy: pendingStrategy.value, revision: props.initial.revision })
       : await createPlan(data)
     emit('saved', result)
   } catch (error) {
@@ -213,6 +231,12 @@ onMounted(() => {
 
 <style scoped>
 .plan-fields { display: grid; grid-template-columns: 1.2fr 1fr 1fr 172px; gap: 0 14px; }
+@media (min-width: 841px) {
+  .plan-fields.editing { grid-template-columns: 1.2fr 1fr 1fr; }
+}
+.strategy-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.strategy-options :deep(.el-radio.is-bordered) { margin: 0; height: 42px; }
+.strategy-options + .strategy-note, .strategy-options + .el-alert { margin-top: 14px; }
 .strategy-note { margin: -6px 0 14px; line-height: 1.6; color: var(--el-text-color-regular); font-size: 13px; }
 @media (max-width: 840px) {
   .plan-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }

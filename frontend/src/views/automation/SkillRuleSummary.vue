@@ -9,9 +9,11 @@
       </dd>
     </div>
     <div v-else-if="rules?.check_preconditions"><dt>用例前置</dt><dd>逐条核对，无法确认时停止该用例</dd></div>
-    <div v-if="rules?.preparation?.sensor"><dt>首次连接</dt><dd>已连接时复用，需要连接时仅允许 {{ rules.preparation.sensor.ip || '唯一授权设备，多台时停止' }}</dd></div>
+    <div v-if="rules?.preparation?.skill_scope"><dt>准备方式</dt><dd>按 Skill 自动准备 {{ rules.preparation.skill_scope.ip || '' }}</dd></div>
+    <div v-else-if="rules?.preparation?.sensor"><dt>首次连接</dt><dd>已连接时复用，需要连接时仅允许 {{ rules.preparation.sensor.ip || '唯一授权设备，多台时停止' }}</dd></div>
     <div v-else-if="rules?.preparation?.sensor_check_reason"><dt>仅核对连接</dt><dd>{{ rules.preparation.sensor_check_reason }}</dd></div>
-    <div v-else-if="rules?.prepare_sensor"><dt>传感器连接</dt><dd>按 Skill 自动准备，{{ rules.reuse_sensor_ip || '仅限唯一授权设备，多台时停止' }}</dd></div>
+    <div v-else-if="rules?.preparation_mode === 'check'"><dt>准备方式</dt><dd>仅检查前置条件</dd></div>
+    <div v-else-if="rules?.preparation_mode === 'skill' || rules?.prepare_sensor"><dt>准备方式</dt><dd>按 Skill 自动准备 {{ rules.reuse_sensor_ip || '' }}</dd></div>
     <div v-else-if="rules?.reuse_sensor_ip || rules?.sensor_setup"><dt>连接复用</dt><dd>核对传感器 {{ rules.reuse_sensor_ip || rules.sensor_setup.ip }}，已连接时跳过连接准备</dd></div>
     <div v-if="rules?.require_data || rules?.require_device">
       <dt>提交前必填</dt>

@@ -36,10 +36,14 @@ test('log YAML is loaded on demand by task and case, not inferred from a matchin
   assert.doesNotMatch(view('MidsceneYaml'), /v-html/)
 })
 
-test('preparation settings describe goal actions and keep the list and first connection controls', () => {
+test('preparation settings describe goal actions and support generic Windows and Android preparation', () => {
   assert.match(view('SkillPlatformRules'), /同名.*记录详情/)
   assert.match(view('SkillPlatformRules'), /policy.list_mode/)
   assert.doesNotMatch(view('SkillPlatformRules'), /allow_test_data|不会自动创建|不会代为登录|唯一匹配的已有记录/)
   assert.match(view('AutomationTaskForm'), /前置准备可按用例登录/)
-  assert.match(view('ApplicationSkillList'), /首次连接/)
+  assert.match(view('ApplicationSkillList'), /前置条件准备方式/)
+  assert.match(view('ApplicationSkillList'), /仅检查前置条件/)
+  assert.match(view('ApplicationSkillList'), /支持 Windows 和 Android/)
+  assert.match(view('AutomationTaskForm'), /row\.preparation\?\.skill_scope/)
+  assert.doesNotMatch(view('ApplicationSkillList'), /传感器首次连接（Windows）/)
 })

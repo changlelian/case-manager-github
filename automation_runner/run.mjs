@@ -244,7 +244,10 @@ export async function runTask(config, task, services = {}) {
       lastFrame = undefined
       if (android) {
         const createAndroid = services.createAndroid ?? (await import('./android.mjs')).createAndroid
-        executor = await createAndroid(androidTarget, undefined, modelOptions)
+        executor = await createAndroid(androidTarget, undefined, modelOptions, {
+          signal: () => preparationSignal ?? explorationSignal ?? activeCase?.signal ?? signal,
+          note: (step, actual) => event({ step, actual }, activeCase?.id),
+        })
         await executor.verify(task, sessionSignal)
         if (!restarting) await event({ step: '启动 Android App', actual: `${androidTarget.package} 已进入前台`, screenshot: await screenshot() })
         return
@@ -454,6 +457,7 @@ export function buildClaim(config) {
     claim.midscene_test = nativeFormat
     claim.page_recovery = true
     claim.goal_preparation = true
+    claim.skill_preparation = true
     claim.case_failure_strategy = true
     claim.midscene_restart_retry = true
     claim.sensor_preparation = config.engine === 'midscene-desktop'

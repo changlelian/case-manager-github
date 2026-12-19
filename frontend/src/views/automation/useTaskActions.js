@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { batchDeleteAutomationTasks, cancelAutomationTask, deleteAutomationTask } from '@/api/automationTasks'
+import { confirmBatchDelete } from '@/composables/confirmBatchDelete'
 
 export const canDelete = row => ['completed', 'cancelled', 'interrupted'].includes(row.status)
 
@@ -18,11 +19,17 @@ export function useTaskActions(onChange) {
     const target = batch ? `选中的 ${ids.length} 条执行记录` : `「${rows[0].name}」的执行记录（#${ids[0]}）`
     changing.value = true
     try {
-      await ElMessageBox.confirm(`确定永久删除${target}？测试报告、执行日志和截图将一并删除，无法恢复。执行计划和原用例会保留。`,
-        batch ? '批量删除执行结果' : '删除执行结果',
-        { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger' })
-      if (batch) await batchDeleteAutomationTasks(ids)
-      else await deleteAutomationTask(ids[0])
+      const message = `确定永久删除${target}？测试报告、执行日志和截图将一并删除，无法恢复。执行计划和原用例会保留。`
+      if (batch) {
+        await confirmBatchDelete({
+          title: '批量删除执行结果', label: '执行记录', count: ids.length, message,
+          remove: () => batchDeleteAutomationTasks(ids),
+        })
+      } else {
+        await ElMessageBox.confirm(message, '删除执行结果',
+          { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger' })
+        await deleteAutomationTask(ids[0])
+      }
       ElMessage.success(`已删除 ${ids.length} 条执行记录`)
       await onChange(ids)
     } catch (error) {
