@@ -1,6 +1,10 @@
 import base64
 import gzip
 import json
+import tempfile
+from pathlib import Path
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -27,6 +31,8 @@ class AutomationTaskTests(DjangoTestCase):
     worker_path = '/api/automation/worker/'
 
     def setUp(self):
+        self.files = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(override_settings(AUTOMATION_MEDIA_ROOT=self.files))
         users = get_user_model()
         self.admin = users.objects.create_user(username='auto_admin', role='admin')
         self.tester = users.objects.create_user(username='auto_tester', role='tester')
@@ -416,6 +422,61 @@ class AutomationTaskTests(DjangoTestCase):
         self.target['engine'] = 'midscene-desktop'
         return self.claim(self.worker).data
 
+    @override_settings(AUTOMATION_SLOW_REQUEST_MS=0, AUTOMATION_SLOW_SQL_MS=0)
+    def test_timing_headers_and_redacted_diagnostics(self):
+        with self.assertLogs('automation.performance', level='WARNING') as records:
+            response = self.client.get(self.path, {'search': 'private-search-value'})
+        self.assertIn('queue;dur=', response['Server-Timing'])
+        self.assertIn('model;dur=', response['Server-Timing'])
+        self.assertIn('slow_sql=', records.output[0])
+        self.assertNotIn('private-search-value', records.output[0])
+
+    def test_poll_is_read_only_between_renewals_and_still_detects_stop(self):
+        claim = self.rule_task()
+        tasks = AutomationTask.objects.filter(pk=claim['id'])
+        tasks.update(current_case_id=self.case.pk, stop_case_requested=True)
+        with CaptureQueriesContext(connection) as queries:
+            response = self.send_update(claim, 'poll')
+        self.assertEqual(response.data['stop_case_id'], self.case.pk)
+        self.assertFalse(any(q['sql'].startswith('UPDATE') for q in queries))
+        tasks.update(lease_until=timezone.now() + timedelta(seconds=100))
+        self.assertEqual(self.send_update(claim, 'poll').status_code, 200)
+        self.assertGreater(tasks.get().lease_until, timezone.now() + timedelta(seconds=115))
+        tasks.update(lease_until=timezone.now() - timedelta(seconds=1))
+        self.assertEqual(self.send_update(claim, 'poll').status_code, 409)
+
+    def test_delta_list_log_and_private_screenshot(self):
+        claim = self.rule_task()
+        pk = claim['id']
+        url = f'{self.path}{pk}/'
+        first = self.client.get(self.path, {'known': ''}).data
+        self.assertEqual(first['ids'], [pk])
+        known = {'known': next(iter(first['versions'].values()))}
+        self.assertEqual(self.client.get(self.path, known).data['results'], [])
+        image = bytes.fromhex('ffd8ff00ffd9')
+        event = dict(sequence=2, step='检查', outcome='passed', screenshot=base64.b64encode(image).decode())
+        for _ in range(2):
+            self.assertEqual(self.send_update(claim, 'event', event=event).status_code, 200)
+        self.assertEqual(len(list(Path(self.files).rglob('*.jpg'))), 1)
+        row = AutomationEvent.objects.get(task_id=pk)
+        self.assertNotEqual(bytes(row.screenshot), image)
+        evidence = url + f'evidence/{row.pk}/'
+        self.assertEqual(self.client.get(evidence).content, image)
+        self.assertEqual(len(self.client.get(url).data['events']), 1)
+        self.assertEqual(self.client.get(url, {'after_id': row.pk}).data['events'], [])
+        event.update(sequence=1, case_id=self.case.pk, is_result=True)
+        self.assertEqual(self.send_update(claim, 'event', event=event).status_code, 200)
+        delta = self.client.get(url, {'after_id': row.pk}).data
+        self.assertNotIn('cases', delta)
+        self.assertEqual([e['sequence'] for e in delta['events']], [1])
+        self.assertEqual(self.client.get(url, {'after_id': '-1'}).status_code, 400)
+        self.assertEqual(self.client.get(self.path, known).data['results'][0]['result_count'], 1)
+        self.send_update(claim, 'finish')
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.client.delete(url).status_code, 204)
+        self.assertFalse(list(Path(self.files).rglob('*.jpg')))
+        self.assertEqual(self.client.get(self.path, known).data['ids'], [])
+
     def test_retired_element_library_ignores_legacy_worker_fields_and_keeps_logs(self):
         scope = dict(project=self.project, version=self.version, node=self.node, module=self.case.module)
         archived = AutomationElement.objects.create(**scope, name='旧控件', key='a' * 64, kind='tap')
@@ -455,6 +516,8 @@ class AutomationTaskTests(DjangoTestCase):
         self.assertEqual(upload().status_code, 204)
         self.assertEqual(upload().status_code, 204)
         self.assertEqual(AutomationCaseReport.objects.count(), 1)
+        self.assertEqual(len(list(Path(self.files).rglob('*.json.gz'))), 1)
+        self.assertNotEqual(bytes(AutomationCaseReport.objects.get().dump_gzip), body)
         self.assertTrue(self.client.get(url).data[0]['native'])
         data = self.client.get(case_url)
         self.assertEqual(data['Content-Encoding'], 'gzip')
@@ -466,8 +529,34 @@ class AutomationTaskTests(DjangoTestCase):
         self.assertEqual(self.client.get(case_url).status_code, 404)
         self.assertEqual(self.client.get(self.path + 'reports/').data['count'], 0)
         self.client.force_authenticate(self.admin)
-        self.assertEqual(self.client.delete(f'{self.path}{pk}/').status_code, 204)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.client.delete(f'{self.path}{pk}/').status_code, 204)
         self.assertFalse(AutomationCaseReport.objects.exists())
+        self.assertFalse(list(Path(self.files).rglob('*.json.gz')))
+
+    def test_report_only_removal_keeps_private_screenshot_and_discards_rejected_upload(self):
+        claim = self.rule_task()
+        pk = claim['id']
+        case_id = self.case.pk
+        body = gzip.compress(json.dumps({'sdkVersion': '1', 'executions': [{'tasks': []}]}).encode())
+        upload = self.worker.post(f'{self.worker_path}tasks/{pk}/report/{case_id}/', body,
+                                  content_type='application/gzip', HTTP_X_TASK_LEASE=claim['lease'])
+        self.assertEqual(upload.status_code, 204)
+        event = dict(sequence=1, step='截图', outcome='passed', screenshot='/9j/AP/Z', case_id=case_id)
+        invalid = dict(event, case_id=case_id + 99)
+        self.assertEqual(self.send_update(claim, 'event', event=invalid).status_code, 400)
+        self.assertFalse(list(Path(self.files).rglob('*.jpg')))
+        self.assertEqual(self.send_update(claim, 'event', event=event).status_code, 200)
+        self.send_update(claim, 'finish')
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(self.path + 'reports/batch-delete/', {'ids': [pk]}, format='json')
+            self.assertEqual(response.status_code, 200)
+        self.assertFalse(list(Path(self.files).rglob('*.json.gz')))
+        row = AutomationEvent.objects.get(task_id=pk)
+        url = f'{self.path}{pk}/evidence/{row.pk}/'
+        self.assertEqual(self.client.get(url).content, base64.b64decode(event['screenshot']))
+        self.project.members.remove(self.tester)
+        self.assertEqual(self.client.get(url).status_code, 404)
 
     def test_guard_interruption_is_visible_even_on_last_case_and_allows_retry(self):
         pk = self.create()

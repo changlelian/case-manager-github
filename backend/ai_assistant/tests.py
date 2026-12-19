@@ -5302,7 +5302,9 @@ class AiAssistantServiceTests(TestCase):
                 format='json',
             )
             next(iter(response.streaming_content))
-            response.close()
+            # Keep the TestCase transaction open when simulating a client disconnect.
+            with patch('django.core.signals.request_finished.send'):
+                response.close()
 
         session.close.assert_called_once()
 

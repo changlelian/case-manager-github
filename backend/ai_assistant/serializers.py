@@ -19,6 +19,9 @@ class AiModelConfigSerializer(serializers.ModelSerializer):
         trim_whitespace=True,
     )
     api_key_configured = serializers.SerializerMethodField()
+    gateway_concurrency = serializers.IntegerField(min_value=1, max_value=100, required=False)
+    gateway_per_node = serializers.IntegerField(min_value=1, max_value=100, required=False)
+    gateway_queue = serializers.IntegerField(min_value=0, max_value=500, required=False)
     timeout_seconds = serializers.IntegerField(min_value=1, max_value=120)
     step_timeout_seconds = serializers.IntegerField(min_value=1, max_value=3600, required=False)
 
@@ -35,6 +38,7 @@ class AiModelConfigSerializer(serializers.ModelSerializer):
             'api_key_configured',
             'timeout_seconds',
             'step_timeout_seconds',
+            'gateway_concurrency', 'gateway_per_node', 'gateway_queue',
             'is_enabled',
             'is_current',
             'created_at',
@@ -68,6 +72,9 @@ class AiModelConfigSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
+        if attrs.get('gateway_per_node', getattr(self.instance, 'gateway_per_node', 1)) > attrs.get(
+                'gateway_concurrency', getattr(self.instance, 'gateway_concurrency', 10)):
+            raise serializers.ValidationError({'gateway_per_node': '单节点并发不能超过模型总并发。'})
         if (
             self.instance is not None
             and 'endpoint' in attrs

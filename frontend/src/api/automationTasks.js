@@ -3,7 +3,7 @@ import api from './index'
 const path = 'automation/tasks/'
 
 export const getAutomationTasks = params => api.get(path, { params })
-export const getAutomationTask = id => api.get(`${path}${id}/`)
+export const getAutomationTask = (id, after_id) => api.get(`${path}${id}/`, { params: { after_id } })
 export const getExecutionCase = (id, caseId, signal) => api.get(`${path}${id}/cases/${caseId}/`, { signal })
 export const getAutomationReports = params => api.get(`${path}reports/`, { params })
 export const batchDeleteReports = rows => api.post(path + 'reports/batch-delete/', { ids: rows.map(row => row.id) })

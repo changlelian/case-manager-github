@@ -178,7 +178,8 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { useVisiblePoll } from './useVisiblePoll'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { Delete, Download, Edit, Plus, Refresh, RefreshRight, Search } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { batchDeleteNodes, createExecutionNode, getExecutionNodes, rotateExecutionNodeCredential, updateExecutionNode } from '@/api/executionNodes'
@@ -222,7 +223,6 @@ const rules = {
   android_package: [{ required: true, pattern: /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/, message: '请输入有效的 Android 包名', trigger: 'blur' }],
   environments: [{ type: 'array', required: true, message: '请选择支持的环境', trigger: 'change' }],
 }
-let refreshTimer
 let fetching = false
 let requestId = 0
 let revision = 0
@@ -388,9 +388,8 @@ async function rotateCredential(node) {
 
 onMounted(() => {
   loadNodes()
-  refreshTimer = setInterval(() => loadNodes(true), 15000)
 })
-onBeforeUnmount(() => clearInterval(refreshTimer))
+useVisiblePoll(15000, () => loadNodes(true))
 </script>
 
 <style scoped>

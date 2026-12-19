@@ -44,23 +44,34 @@ export function groupExecutionLogs(report) {
     ...spec, id: 'explore-' + (i + 1), title: '自主探索 · ' + spec.module, events: [],
   }))
   const cases = new Map((report?.cases ?? []).map(item => [item.id, { ...item, events: [] }]))
-  for (const event of report?.events ?? []) {
+  return appendExecutionEvents({ task, explorations, cases }, report, report?.events ?? [])
+}
+
+// Index new events once. Keep existing arrays and case rows stable for the open drawer.
+export function appendExecutionEvents(groups, report, events) {
+  const { task, explorations, cases } = groups
+  const add = (list, event) => {
+    if (list.length && list.at(-1).sequence > event.sequence) {
+      list.splice(list.findIndex(e => e.sequence > event.sequence), 0, event)
+    } else list.push(event)
+  }
+  for (const event of events) {
     if (event.exploration && explorations[event.exploration - 1]) {
-      explorations[event.exploration - 1].events.push(event)
+      add(explorations[event.exploration - 1].events, event)
       continue
     }
     if (event.case_id == null) {
-      task.events.push(event)
+      add(task.events, event)
       continue
     }
     if (!cases.has(event.case_id)) {
       cases.set(event.case_id, { id: event.case_id, title: '历史用例', events: [] })
     }
     const item = cases.get(event.case_id)
-    item.events.push(event)
+    add(item.events, event)
     if (event.is_result) item.result = event.outcome
   }
-  const rows = [...cases.values()]
+  const rows = groups.rows?.length === cases.size ? groups.rows : [...cases.values()]
   const live = ['queued', 'running', 'cancelling'].includes(report?.status)
   const active = live ? cases.get(report.current_case_id) : undefined
   for (const item of rows) {
@@ -70,7 +81,7 @@ export function groupExecutionLogs(report) {
   }
   const exploring = live && !active && explorations.find(item => item.events.length &&
     !['探索结束', '探索中止', '跳过探索'].includes(item.events.at(-1).step))
-  return { task, rows, active, explorations, exploring }
+  return Object.assign(groups, { rows, active, exploring })
 }
 
 export function selectLogGroup({ task, rows, active, explorations, exploring }, selectedId) {

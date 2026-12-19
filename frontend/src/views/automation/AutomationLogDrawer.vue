@@ -144,6 +144,7 @@
 </template>
 
 <script setup>
+import { useVisiblePoll } from './useVisiblePoll'
 import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowDown, ArrowLeft, ArrowRight, CircleClose, Delete, Loading, Refresh, SwitchButton, Tickets, View } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -152,7 +153,7 @@ import AutomationStatus from './AutomationStatus.vue'
 import AutomationCaseTree from './AutomationCaseTree.vue'
 import ExecutionCasePreview from './ExecutionCasePreview.vue'
 import {
-  caseStatusLabels, groupExecutionLogs, interruptionReason, isLogIssue, logLocation, matchingLogCases,
+  appendExecutionEvents, caseStatusLabels, groupExecutionLogs, interruptionReason, isLogIssue, logLocation, matchingLogCases,
   preparationEventLabel, selectLogGroup, taskLogKey,
 } from './executionLogs'
 import SkillRuleIssues from './SkillRuleIssues.vue'
@@ -190,7 +191,9 @@ const { changing, cancelTask, deleteResults } = useTaskActions(async (deleted = 
   else if (reportOpen.value) await loadReport(true)
 })
 
-const groups = computed(() => groupExecutionLogs(report.value))
+const groups = ref(groupExecutionLogs(null))
+let cursor = 0
+let fetching = false
 const caseRows = computed(() => groups.value.rows)
 const currentCase = computed(() => groups.value.active)
 const issues = computed(() => caseRows.value.filter(isLogIssue))
@@ -215,20 +218,42 @@ const canRetry = computed(() => (['completed', 'interrupted'].includes(report.va
   && caseRows.value.some(item => item.result !== 'passed'))
 
 async function loadReport(silent = false) {
+  fetching = true
   const request = ++reportRequest
   if (!silent) reportLoading.value = true
   try {
-    const result = await getAutomationTask(reportId.value)
+    // The first claim can upgrade a queued task's frozen script metadata.
+    const after = silent && report.value && report.value.status !== 'queued' ? cursor : undefined
+    const result = await getAutomationTask(reportId.value, after)
     if (request === reportRequest && reportOpen.value) {
       // Keep the last live case visible between cases and when execution ends.
       if (result.current_case_id) lastActiveId.value = result.current_case_id
-      report.value = result
+      const { events, after_id, ...summary } = result
+      if (after_id == null) {
+        cursor = 0
+        report.value = result
+        groups.value = groupExecutionLogs(report.value)
+      } else {
+        const refreshGroups = events.length || ['current_case_id', 'status', 'stop_case_requested']
+          .some(key => summary[key] !== report.value[key])
+        for (const [key, value] of Object.entries(summary)) {
+          if (typeof value !== 'object' || JSON.stringify(value) !== JSON.stringify(report.value[key])) {
+            report.value[key] = value
+          }
+        }
+        for (const event of events) report.value.events.push(event)
+        if (refreshGroups) appendExecutionEvents(groups.value, report.value, events)
+      }
+      for (const event of events) cursor = Math.max(cursor, event.id)
       reportError.value = ''
     }
   } catch (error) {
     if (request === reportRequest && !silent) reportError.value = errorText(error, '加载执行日志失败')
   } finally {
-    if (request === reportRequest) reportLoading.value = false
+    if (request === reportRequest) {
+      reportLoading.value = false
+      fetching = false
+    }
   }
 }
 
@@ -310,25 +335,25 @@ function closeEvidence() {
 watch(reportId, (id, _, onCleanup) => {
   if (!id) return
   report.value = null
+  groups.value = groupExecutionLogs(null)
   selectedId.value = null
   lastActiveId.value = null
   query.value = ''
   onlyIssues.value = false
   reportError.value = ''
   loadReport()
-  const timer = setInterval(() => {
-    if (!reportLoading.value && !changing.value && ['queued', 'running', 'cancelling'].includes(report.value?.status)) {
-      loadReport(true)
-    }
-  }, 2000)
   onCleanup(() => {
-    clearInterval(timer)
     reportRequest++
     previewCase.value = null
     evidenceOpen.value = false
     closeEvidence()
   })
 }, { immediate: true })
+useVisiblePoll(2000, () => {
+  if (reportOpen.value && !fetching && !changing.value && ['queued', 'running', 'cancelling'].includes(report.value?.status)) {
+    return loadReport(true)
+  }
+})
 </script>
 
 <style scoped>

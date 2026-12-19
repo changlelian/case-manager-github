@@ -37,6 +37,11 @@ automation_runner/automation-node.json
 automation_runner/midscene_run/
 .worktrees/
 backend/.ai-model-encryption.key
+backend/.env
+.runtime/
+backend/backups/
+backend/media/automation/
+backend/automation-performance.log*
 dist/
 npm-debug.log*
 yarn-debug.log*

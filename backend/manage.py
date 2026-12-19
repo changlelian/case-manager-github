@@ -15,6 +15,13 @@ def main():
             "available on your PYTHONPATH environment variable? Did you "
             "forget to activate a virtual environment?"
         ) from exc
+    if sys.argv[1:2] == ['test']:
+        # Isolate test IDs and transactional fixtures from any live Redis instance.
+        os.environ['AUTOMATION_REDIS_URL'] = ''
+    if sys.argv[1:2] == ['runserver'] and os.environ.get('RUN_MAIN') != 'true':
+        from django.conf import settings
+        from config.database import ensure_local_postgres
+        ensure_local_postgres(settings)
     execute_from_command_line(sys.argv)
 
 

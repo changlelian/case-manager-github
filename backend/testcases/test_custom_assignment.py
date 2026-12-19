@@ -172,7 +172,8 @@ class CustomAssignmentTest(TestCase):
         self.assertEqual(TestCaseLog.objects.count(), 0)
         self.assertEqual(self.client.post(BASE + 'confirm/', {'preview_token': 'invalid'}, format='json').status_code, 400)
 
-    def test_confirm_returns_conflict_and_rolls_back_on_sqlite_lock(self):
+    @patch('testcases.custom_assignment.connection', vendor='sqlite')
+    def test_confirm_returns_conflict_and_rolls_back_on_sqlite_lock(self, _sqlite):
         preview = self.client.post(BASE + 'preview/', self.selection([self.pending.pk]), format='json')
         with patch('testcases.custom_assignment.TestCaseLog.objects.bulk_create', side_effect=OperationalError('database is locked')):
             response = self.client.post(BASE + 'confirm/', {'preview_token': preview.data['preview_token']}, format='json')

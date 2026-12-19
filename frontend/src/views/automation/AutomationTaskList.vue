@@ -81,7 +81,8 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useVisiblePoll } from './useVisiblePoll'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { CircleClose, Delete, Plus, Refresh, SwitchButton, Tickets, View } from '@element-plus/icons-vue'
 import { getPlan } from '@/api/automationPlans'
@@ -115,7 +116,8 @@ const initial = ref(null)
 const logId = ref(null)
 const { changing, cancelTask, deleteResults } = useTaskActions(afterTaskChange)
 let listRequest = 0
-let poll
+let fetching = false
+let versions = {}
 
 function formatTime(value) {
   return value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—'
@@ -132,13 +134,27 @@ async function loadProjects() {
 }
 
 async function loadTasks(silent = false) {
+  fetching = true
   const request = ++listRequest
   if (!silent) loading.value = true
   try {
-    const data = await getAutomationTasks({ page: page.value, page_size: pageSize, project: filters.project || undefined, status: filters.status || undefined })
+    const data = await getAutomationTasks({
+      known: silent ? Object.values(versions).join(',') : '',
+      page: page.value, page_size: pageSize, project: filters.project || undefined, status: filters.status || undefined,
+    })
     if (request === listRequest) {
-      tasks.value = data.results
-      // Polling replaces row objects. Retain only checked IDs still visible and eligible.
+      versions = data.versions ?? {}
+      if (!data.ids) tasks.value = data.results
+      else {
+        const byId = new Map(tasks.value.map(row => [row.id, row]))
+        for (const row of data.results) {
+          if (byId.has(row.id)) Object.assign(byId.get(row.id), row)
+          else byId.set(row.id, row)
+        }
+        if (tasks.value.length !== data.ids.length || data.ids.some((id, i) => tasks.value[i].id !== id)) {
+          tasks.value = data.ids.map(id => byId.get(id))
+        }
+      }
       for (const id of checkedIds.value) {
         if (!finishedRows.value.some(row => row.id === id)) checkedIds.value.delete(id)
       }
@@ -151,7 +167,10 @@ async function loadTasks(silent = false) {
     }
     if (request === listRequest && !silent) loadError.value = errorText(error, '加载任务失败')
   } finally {
-    if (request === listRequest) loading.value = false
+    if (request === listRequest) {
+      fetching = false
+      loading.value = false
+    }
   }
 }
 
@@ -250,12 +269,12 @@ onMounted(() => {
     logId.value = initialLog
     router.replace({ name: 'AutomationTaskList' })
   }
-  poll = setInterval(() => {
-    if (!loading.value && !changing.value) loadTasks(true)
-  }, 2000)
+})
+useVisiblePoll(2000, () => {
+  if (!fetching && !changing.value && !logId.value && !formOpen.value) return loadTasks(true)
 })
 watch(() => route.query.create, openFromCases)
-onUnmounted(() => clearInterval(poll))
+watch(logId, id => { if (!id && !fetching && !document.hidden) loadTasks(true) })
 </script>
 
 <style scoped>

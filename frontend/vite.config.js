@@ -34,6 +34,12 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 5173,
     proxy: {
+      // The specific worker endpoint must precede the generic Django proxy.
+      '^/api/automation/worker/tasks/[0-9]+/vision/(?:[?].*)?$': {
+        target: 'http://127.0.0.1:8001',
+        changeOrigin: true,
+        proxyTimeout: 610000,
+      },
       '/api': {
         target: 'http://localhost:8000',
         changeOrigin: true,

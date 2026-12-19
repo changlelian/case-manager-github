@@ -20,6 +20,7 @@ from rest_framework.views import APIView
 
 from accounts.permissions import IsPasswordChangeDone
 
+from . import runtime_cache
 from .automation_scope import BatchDeleteInput, TaskConflict, accessible_projects
 from .models import AutomationTask, ExecutionNode, ExecutionNodeAccess
 from .runner_packages import package_path, package_source, package_version, platform_origin, stream_package
@@ -206,6 +207,10 @@ class ExecutionNodeViewSet(mixins.ListModelMixin, mixins.UpdateModelMixin, views
     permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone, CanManageExecutionNodes]
     http_method_names = ['get', 'post', 'patch', 'head', 'options']
     pagination_class = None
+
+    def list(self, request, *args, **kwargs):
+        nodes = runtime_cache.refresh_nodes(self.filter_queryset(self.get_queryset()))
+        return Response(self.get_serializer(nodes, many=True).data)
 
     def get_queryset(self):
         nodes = super().get_queryset()
@@ -421,6 +426,10 @@ class ExecutionNodeHeartbeatView(APIView):
         )):
             raise serializers.ValidationError('执行器与节点配置不一致，请刷新 Android 配置。')
         last_seen_at = timezone.now()
+        cached = runtime_cache.heartbeat(node, last_seen_at)
+        if (cached and node.last_seen_at and last_seen_at - node.last_seen_at < timedelta(seconds=60)
+                and all(getattr(node, k) == v for k, v in serializer.validated_data.items())):
+            return Response({'id': node.pk, 'last_seen_at': last_seen_at, 'interval_seconds': HEARTBEAT_INTERVAL})
         updated = ExecutionNode.objects.filter(pk=node.pk, is_enabled=True, credential_hash=node.credential_hash).update(
             last_seen_at=last_seen_at, **serializer.validated_data,
         )

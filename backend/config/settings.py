@@ -12,6 +12,8 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 
 import os
 from pathlib import Path
+from dotenv import dotenv_values
+from .database import database_config
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management.utils import get_random_secret_key
 
@@ -26,6 +28,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 _configured_secret_key = os.environ.get('DJANGO_SECRET_KEY')
 
 # SECURITY WARNING: don't run with debug turned on in production!
+AUTOMATION_MEDIA_ROOT = Path(os.environ.get('AUTOMATION_MEDIA_ROOT') or BASE_DIR / 'media' / 'automation')
+
 DEBUG = os.environ.get('DJANGO_DEBUG', 'false').lower() in {'1', 'true', 'yes'}
 
 ALLOWED_HOSTS = [host.strip() for host in os.environ.get(
@@ -62,7 +66,23 @@ INSTALLED_APPS = [
     'external_api.apps.ExternalApiConfig',
 ]
 
+AUTOMATION_SLOW_REQUEST_MS = int(os.getenv('AUTOMATION_SLOW_REQUEST_MS', '1000'))
+AUTOMATION_SLOW_SQL_MS = int(os.getenv('AUTOMATION_SLOW_SQL_MS', '100'))
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {'performance': {'format': '%(asctime)s %(message)s'}},
+    'handlers': {'performance': {
+        'class': 'logging.handlers.RotatingFileHandler',
+        'filename': BASE_DIR / 'automation-performance.log',
+        'encoding': 'utf-8', 'delay': True, 'maxBytes': 5 * 1024 * 1024, 'backupCount': 3,
+        'formatter': 'performance',
+    }},
+    'loggers': {'automation.performance': {'handlers': ['performance'], 'level': 'WARNING', 'propagate': False}},
+}
+
 MIDDLEWARE = [
+    'system_settings.performance.AutomationTimingMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'corsheaders.middleware.CorsMiddleware',
@@ -97,12 +117,14 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.0/ref/settings/#databases
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
-    }
-}
+_db_values = {**dotenv_values(BASE_DIR / '.env', interpolate=False), **os.environ}
+DATABASES = {'default': database_config(BASE_DIR, _db_values)}
+PG_BIN_DIR = _db_values.get('PG_BIN_DIR', '')
+PG_LOCAL_DATA_DIR = _db_values.get('PG_LOCAL_DATA_DIR', '')
+# Tests must opt in to cache usage with an isolated namespace.
+AUTOMATION_REDIS_URL = _db_values.get('AUTOMATION_REDIS_URL') or ''
+AUTOMATION_CACHE_PREFIX = _db_values.get('AUTOMATION_CACHE_PREFIX') or 'case-manager'
+del _db_values
 
 
 # Password validation

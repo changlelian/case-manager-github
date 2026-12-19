@@ -1,6 +1,7 @@
 from django.core.management.base import BaseCommand
 from django.conf import settings
 from django.core.management import call_command
+from .backup_db import backup_suffix
 import time
 import os
 from pathlib import Path
@@ -19,7 +20,7 @@ class Command(BaseCommand):
             try:
                 # 1. Check last backup
                 last_backup_time = None
-                backups = sorted(backup_dir.glob('db_backup_*.sqlite3'), key=os.path.getmtime, reverse=True)
+                backups = sorted(backup_dir.glob(f'db_backup_*{backup_suffix()}'), key=os.path.getmtime, reverse=True)
                 
                 if backups:
                     last_backup_time = datetime.fromtimestamp(os.path.getmtime(backups[0]))

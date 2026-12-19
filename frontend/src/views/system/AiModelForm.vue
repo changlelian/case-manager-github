@@ -77,6 +77,18 @@
             <div class="field-help">仅用于 1.7 至 1.25 版执行器。新版遵循 Midscene Test 默认设置。</div>
           </el-form-item>
         </div>
+        <div class="form-grid">
+          <el-form-item label="视觉代理总并发">
+            <el-input-number v-model="form.gateway_concurrency" :min="1" :max="100" :precision="0" controls-position="right" />
+          </el-form-item>
+          <el-form-item label="单节点并发">
+            <el-input-number v-model="form.gateway_per_node" :min="1" :max="form.gateway_concurrency" :precision="0" controls-position="right" />
+          </el-form-item>
+          <el-form-item label="最大排队请求数">
+            <el-input-number v-model="form.gateway_queue" :min="0" :max="500" :precision="0" controls-position="right" />
+            <div class="field-help">仅用于独立视觉代理。设为 0 时，繁忙请求直接交由执行器稍后重试。</div>
+          </el-form-item>
+        </div>
         <el-form-item label="启用状态" prop="is_enabled">
           <el-switch v-model="form.is_enabled" active-text="启用" inactive-text="禁用" />
         </el-form-item>
@@ -124,6 +136,7 @@ const form = reactive({
   api_key: '',
   timeout_seconds: 30,
   step_timeout_seconds: 300,
+  gateway_concurrency: 10, gateway_per_node: 1, gateway_queue: 100,
   is_enabled: true,
 })
 
@@ -164,6 +177,7 @@ const resetForm = () => {
   form.api_key = ''
   form.timeout_seconds = 30
   form.step_timeout_seconds = 300
+  Object.assign(form, { gateway_concurrency: 10, gateway_per_node: 1, gateway_queue: 100 })
   form.is_enabled = true
   apiKeyConfigured.value = false
   originalBaseUrl.value = ''
@@ -183,6 +197,9 @@ const loadModelConfig = async () => {
     form.midscene_family = config.midscene_family || ''
     form.timeout_seconds = config.timeout_seconds || 30
     form.step_timeout_seconds = config.step_timeout_seconds ?? 300
+    form.gateway_concurrency = config.gateway_concurrency ?? 10
+    form.gateway_per_node = config.gateway_per_node ?? 1
+    form.gateway_queue = config.gateway_queue ?? 100
     form.is_enabled = Boolean(config.is_enabled)
     apiKeyConfigured.value = Boolean(config.api_key_configured)
     originalBaseUrl.value = form.base_url
@@ -215,6 +232,9 @@ const handleSubmit = async () => {
       midscene_family: form.midscene_family,
       timeout_seconds: form.timeout_seconds,
       step_timeout_seconds: form.step_timeout_seconds,
+      gateway_concurrency: form.gateway_concurrency,
+      gateway_per_node: form.gateway_per_node,
+      gateway_queue: form.gateway_queue,
       is_enabled: form.is_enabled,
     }
     if (form.api_key.trim()) payload.api_key = form.api_key.trim()

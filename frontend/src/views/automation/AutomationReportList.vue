@@ -116,6 +116,7 @@
 </template>
 
 <script setup>
+import { useVisiblePoll } from './useVisiblePoll'
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ArrowLeft, DataAnalysis, Delete, Refresh, Search, Tickets } from '@element-plus/icons-vue'
 import { getProjects } from '@/api/projects'
@@ -148,7 +149,7 @@ const batch = useBatchDelete(rows, {
   reload: removed => load(pageAfterDelete(page.value, total.value, removed.length, pageSize)),
 })
 let requestId = 0
-let timer
+let fetching = false
 
 function duration(row) {
   if (!row.finished_at) return '—'
@@ -162,6 +163,7 @@ function submitSearch() {
   load(1)
 }
 async function load(number, silent = false) {
+  fetching = true
   const id = ++requestId
   if (!silent) {
     batch.clear()
@@ -179,7 +181,10 @@ async function load(number, silent = false) {
     if (number > 1 && e.response?.status === 404) return load(1)
     error.value = '加载测试报告失败，请刷新重试'
   } finally {
-    if (id === requestId) loading.value = false
+    if (id === requestId) {
+      fetching = false
+      loading.value = false
+    }
   }
 }
 
@@ -275,10 +280,6 @@ async function showCase(selectedId) {
 
 onMounted(async () => {
   load(1)
-  timer = setInterval(() => {
-    if (visible.value) return refreshIndex()
-    if (!batch.busy && !loading.value && rows.value.some(row => !row.finished_at)) load(page.value, true)
-  }, 5000)
   try {
     for (let n = 1; ; n++) {
       const data = await getProjects({ page: n, page_size: 100 })
@@ -289,8 +290,12 @@ onMounted(async () => {
     error.value = '加载项目列表失败'
   }
 })
+useVisiblePoll(5000, resumed => {
+  if (logId.value) return
+  if (visible.value) return refreshIndex()
+  if (!batch.busy && !fetching && (resumed || rows.value.some(row => !row.finished_at))) return load(page.value, true)
+})
 onUnmounted(() => {
-  clearInterval(timer)
   release()
 })
 </script>

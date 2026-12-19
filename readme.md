@@ -23,6 +23,43 @@ Windows 局域网部署可参考 [MCP 一键启动与 5173 同地址接入说明
 
 **执行日志支持预览用例。** 在「AI自动化 → 自动执行 → 查看执行日志」中，点击左侧用例旁的眼睛图标，即可查看本次执行保存的用例快照，核对前置条件、测试数据、步骤和预期结果。
 
+#### Windows x64 上的独立视觉代理与 Redis 缓存
+
+- 统一入口保留 `5173`。执行器请求 `/api/automation/worker/tasks/<数字ID>/vision/` 时由 Vite 转到 `127.0.0.1:8001`，其他业务接口转到 Django。节点不需要安装 Redis，也不用更换执行器。静态构建部署请在反向代理中按相同顺序分流，保留 Authorization、请求体和原始路径，支持 16 MB 请求并留足超时时间。直接访问 Django 8000 仍会走旧的同步接口。AI 助手和用例解析继续走业务后端。
+- 独立代理使用同一套 Django 设置、数据库和模型密钥。读取任务前校验节点，排队结束后、模型返回后重新核对凭证、任务、租约及当前用例。网络故障和临时限流返回执行器重试，密钥错误、额度不足等返回不可重试。队列等待计入单次请求期限。代理只启动一个工作进程，每个模型独立控制总并发、单节点并发、排队上限（默认 10、1、100），管理员可在「系统设置 → AI 模型管理」中调整。另有 256 MB 的进程内请求体总量限制。
+- PostgreSQL 或 SQLite 持久保存正式数据。Redis 保存 90 秒的节点在线信息、最长 4 秒的运行状态提示和列表进度计数。节点身份每次都验证，停止指令与结果写库后使缓存失效。缓存故障自动切回数据库，5 秒后再尝试使用缓存。禁止向局域网开放代理和 Redis 端口。
+
+**首次部署或升级**　先备份数据库、密钥和附件，停止业务写入。在项目根目录使用 PowerShell 执行以下命令。已有 SQLite 数据需要改用 PostgreSQL 时，请先阅读下一节，按源库和目标库顺序操作。
+
+```powershell
+.\venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+.\venv\Scripts\python.exe backend\manage.py migrate
+.\start_cache.bat --install
+.\start_project.bat
+```
+
+缓存安装器从 [Redis for Windows 社区发布页](https://github.com/redis-windows/redis-windows/releases/tag/8.12.2) 下载 Windows x64 MSYS2 无服务版，验证 SHA-256 后解压到 `.runtime`，首次在 `backend/.env` 未配置 Redis 地址时生成随机密码并写入连接地址。请限制该文件的读取权限，不要提交或转发。离线部署可用 `.\start_cache.bat --install --archive D:\packages\Redis-8.12.2-Windows-x64-msys2.zip`。如果已有 Redis，直接配置 `AUTOMATION_REDIS_URL` 和独立的 `AUTOMATION_CACHE_PREFIX`，跳过安装。未配置时仅使用数据库。
+
+以后使用 `start_project.bat` 或 `start_with_venv.bat`。Redis 以普通进程运行在 `127.0.0.1:16379`，不安装系统服务，内存上限 128 MB，不持久化。可单独用 `start_cache.bat`、`start_gateway.bat` 启动。通过 `http://127.0.0.1:8001/health` 查看代理和 Redis 连接状态。关闭对应窗口即可停止。更新代理程序或 .env 后需重启相应进程。
+
+#### 本地 PostgreSQL 与 SQLite
+
+未配置时继续使用 `backend/db.sqlite3`。多节点部署可用 PostgreSQL。服务端进程的环境变量优先于 `backend/.env`。选择 PostgreSQL 后连接失败会报错，避免写入另一套数据库。
+
+1. 安装 `backend/requirements.txt`。在本机 PostgreSQL 创建专用登录角色及该角色拥有的空数据库，角色无需超级用户权限。
+2. 将 `backend/.env.example` 复制为 `backend/.env`，设置主机、端口、库名、用户和密码。限制配置文件访问权限。工具不在 PATH 时填写 `PG_BIN_DIR`。仅独立本机实例可配置 `PG_LOCAL_DATA_DIR`，用 `manage.py runserver` 时会检查并启动该实例。由系统服务管理的数据库留空。
+3. 全新安装在 backend 目录执行 `python manage.py migrate`。已有 SQLite 数据时，先在原配置下完成迁移，等待任务结束，停掉所有写入服务并备份原库。切换配置后直接执行 `python manage.py import_sqlite db.sqlite3`，不要提前初始化目标库。命令要求空库，检查迁移历史、表结构、行数和外键，保留原 ID 和自增序列。失败会回滚。
+4. 执行 `python manage.py migrate --check`，核对数据后再启动服务。更换机器时也需安全迁移原模型加密密钥、技能文件和附件目录。
+5. `python manage.py backup_db` 使用 pg_dump 生成自定义格式的 .dump 备份。恢复时用 pg_restore 导入独立空库。旧 SQLite 文件是切换时的快照，切换后的新数据只写入 PostgreSQL。回退前先停写并处理新增数据。
+
+#### 多节点并行执行与存储
+
+执行器仍每 1.5 秒检查人工停止指令。没有其他上报时，平台约每 15 秒写入一次续期，任务有效期仍为 120 秒。任务列表只传输变化的行，执行日志按新增记录刷新。切到后台时暂停自动刷新，回到页面后立即同步。
+
+- **部署与备份**　更新后端和前端即可使用这些优化，无需迁移数据库。新增截图和报告默认保存在 `backend/media/automation/task_<任务ID>/`，可通过 `AUTOMATION_MEDIA_ROOT` 指定私有持久化目录。请确保服务账号可读写，所有后端实例共享此目录，禁止通过静态资源服务公开。数据库与目录需要一起备份和还原。旧记录仍从数据库读取。回退到不支持文件索引的版本将无法读取新文件。
+- **删除行为**　删除测试报告保留执行日志和截图。删除执行结果后清理该任务的截图和报告。
+- **排查卡顿**　浏览器网络面板的 `Server-Timing` 显示请求、SQL、写入排队和模型耗时。慢请求、慢 SQL、数据库锁错误及服务器错误记录在 `backend/automation-performance.log`，每个文件 5 MB，保留三份轮转备份。默认慢请求阈值 1000 毫秒，慢 SQL 和写入排队阈值 100 毫秒，可用 `AUTOMATION_SLOW_REQUEST_MS` 和 `AUTOMATION_SLOW_SQL_MS` 调整。写入排队统计仅覆盖当前后端进程内的执行器写入队列，SQLite 内部等待包含在 SQL 耗时中。
+
 #### 执行器 v1.42.0（2026-12-18）
 
 选择「按 Skill 自动准备」并发布应用概览后，Midscene 根据前置条件原文、用例背景和 Skill 判断是否需要首次连接传感器。用例可以写「激光跟踪软件启动并且连接传感器，关闭激光」，无需改成「测试传感器已连接」。准备后按原文断言，搜索或连接本身是待测操作时不提前执行。

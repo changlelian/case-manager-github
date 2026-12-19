@@ -109,7 +109,7 @@ class CustomAssignmentViewSet(viewsets.GenericViewSet):
             pk__in=case_ids, project_id=version.project_id, version_id=version.pk, is_deleted=False,
         ).select_related('assigned_to').order_by('pk')
         if lock:
-            queryset = queryset.select_for_update()
+            queryset = queryset.select_for_update(of=('self',))
         return list(queryset)
 
     @action(detail=False, methods=['get'])

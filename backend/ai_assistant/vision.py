@@ -167,7 +167,7 @@ def _quota_exhausted(response):
     ))
 
 
-def vision_completion(snapshot, completion):
+def prepare_vision(snapshot, completion):
     if not snapshot or not snapshot.get('id'):
         raise VisionError('当前任务没有可用的视觉模型。')
     config = AiModelConfig.objects.filter(pk=snapshot['id'], is_enabled=True).first()
@@ -191,26 +191,37 @@ def vision_completion(snapshot, completion):
     for key in ('temperature', 'top_p', 'max_tokens', 'max_completion_tokens'):
         if type(completion.get(key)) in (float, int):
             payload[key] = completion[key]
+    return config, payload, _key(config)
+
+
+def parse_vision(response):
+    if response.status_code in (401, 403):
+        raise VisionError('视觉模型鉴权失败，请检查平台模型的 API Key 和调用权限。')
+    if response.status_code == 429:
+        if _quota_exhausted(response):
+            raise VisionError('视觉模型额度或账户受限（HTTP 429），请检查账户和 API Key。')
+        raise VisionError('视觉模型触发临时限流（HTTP 429）。', retryable=True)
+    if response.status_code != 200:
+        raise VisionError(
+            f'视觉模型调用失败（HTTP {response.status_code}），请检查模型标识、服务地址和图像输入能力。',
+            retryable=response.status_code == 408 or response.status_code >= 500,
+        )
+    content = response.json()['choices'][0]['message']['content']
+    if not isinstance(content, str) or not content.strip():
+        raise VisionError('视觉模型未返回有效内容。')
+    return content
+
+
+def vision_completion(snapshot, completion):
+    config, payload, key = prepare_vision(snapshot, completion)
+    pinned_model = snapshot
     try:
         response = requests.post(
             f'{config.endpoint.rstrip("/")}/chat/completions',
-            headers={'Authorization': f'Bearer {_key(config)}'},
+            headers={'Authorization': f'Bearer {key}'},
             json=payload, timeout=pinned_model['timeout_seconds'], allow_redirects=False,
         )
-        if response.status_code in (401, 403):
-            raise VisionError('视觉模型鉴权失败，请检查平台模型的 API Key 和调用权限。')
-        if response.status_code == 429:
-            if _quota_exhausted(response):
-                raise VisionError('视觉模型额度或账户受限（HTTP 429），请检查账户和 API Key。')
-            raise VisionError('视觉模型触发临时限流（HTTP 429）。', retryable=True)
-        if response.status_code != 200:
-            raise VisionError(
-                f'视觉模型调用失败（HTTP {response.status_code}），请检查模型标识、服务地址和图像输入能力。',
-                retryable=response.status_code == 408 or response.status_code >= 500,
-            )
-        content = response.json()['choices'][0]['message']['content']
-        if not isinstance(content, str) or not content.strip():
-            raise VisionError('视觉模型未返回有效内容。')
+        content = parse_vision(response)
     except requests.Timeout as exc:
         phase = '等待服务'
         if isinstance(exc, requests.ConnectTimeout):

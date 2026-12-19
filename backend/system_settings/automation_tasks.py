@@ -1,10 +1,13 @@
 import base64
+import hashlib
+import json
 import re
 import secrets
 from datetime import timedelta
 
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Q
+from django.db.models import Count, OuterRef, Subquery
+from django.db.models.functions import Coalesce
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -18,6 +21,9 @@ from accounts.permissions import IsPasswordChangeDone
 from ai_assistant.vision import VisionError, current_vision_model, midscene_defaults, public_model, vision_completion
 from projects.models import ProjectTestDevice
 
+from . import runtime_cache
+from .performance import measure, sqlite_writer
+from .automation_files import read_file, remove_after_commit, stage_file
 from .automation_plans import approved_cases
 from .automation_reports import case_report, report_index, report_list
 from .automation_scope import (
@@ -32,6 +38,7 @@ from .skill_rules import apply_preparation, platform_preparation, prepare_case, 
 
 
 TASK_LEASE = timedelta(seconds=120)
+RENEW_INTERVAL = timedelta(seconds=15)
 ACTIVE = [AutomationTask.Status.RUNNING, AutomationTask.Status.CANCELLING]
 FINISHED = {AutomationTask.Status.COMPLETED, AutomationTask.Status.INTERRUPTED, AutomationTask.Status.CANCELLED}
 MAX_SCREENSHOT_BYTES = 500_000
@@ -149,6 +156,7 @@ def can_run(node):
 
 
 def is_online(node):
+    runtime_cache.refresh_nodes([node])
     return bool(node.last_seen_at and timezone.now() - node.last_seen_at <= ONLINE_WINDOW)
 
 
@@ -305,6 +313,7 @@ class TaskInput(AutomationScopeInput):
 def case_metadata(case):
     return {**{key: case[key] for key in ('id', 'title', 'module', 'expected')},
             'has_yaml': bool(case.get('midscene_yaml')),
+            'has_preconditions': bool((case.get('preconditions') or '').strip()),
             'preparation': case.get('policy', {}).get('preparation'),
             'verification': case.get('policy', {}).get('verification', 'auto'),
             'skills': [{key: skill[key] for key in ('id', 'name', 'number')} for skill in case['skills']]}
@@ -351,8 +360,10 @@ class AutomationTaskViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
     def reports(self, request):
         tasks = self.scoped_reports()
         expire_leases(tasks)
-        rows = report_list(self.filter_queryset(tasks))
-        return self.get_paginated_response(self.paginate_queryset(rows))
+        # Page the task IDs first. Grouping all events before LIMIT makes every
+        # refresh scan even the completed runs on other pages.
+        ids = self.paginate_queryset(self.filter_queryset(tasks).order_by('-id').values_list('pk', flat=True))
+        return self.get_paginated_response(list(report_list(tasks.filter(pk__in=ids))))
 
     @action(detail=True, methods=['get'], url_path='report')
     def report(self, request, pk=None):
@@ -371,10 +382,35 @@ class AutomationTaskViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
         queryset = self.scoped_tasks()
         if self.action in ('list', 'retrieve'):
             expire_leases(queryset)
+        if self.action == 'list':
+            return queryset.select_related('project').defer('cases', 'explorations').order_by('-id')
+        # Use the partial task/case result index, without grouping every historical step.
+        counts = AutomationEvent.objects.filter(task_id=OuterRef('pk'), is_result=True).order_by().values(
+            'task_id').annotate(total=Count('*')).values('total')
         queryset = queryset.select_related('project').annotate(
-            result_count=Count('events', filter=Q(events__is_result=True)),
+            result_count=Coalesce(Subquery(counts), 0),
         ).order_by('-id')
-        return queryset.defer('cases', 'explorations') if self.action == 'list' else queryset
+        if self.action == 'retrieve' and 'after_id' in self.request.query_params:
+            return queryset.defer('cases', 'explorations')
+        return queryset
+
+    def list(self, request, *args, **kwargs):
+        rows = self.paginate_queryset(self.filter_queryset(self.get_queryset()))
+        runtime_cache.fill_counts(rows)
+        response = self.get_paginated_response(self.get_serializer(rows, many=True).data)
+        if 'known' not in request.query_params:
+            return response
+        # Always paginate and authorize on the server. Hash only public fields.
+        known = set(request.query_params['known'].split(','))
+        versions, changed = {}, []
+        for row in response.data['results']:
+            token = hashlib.blake2s(json.dumps(row, sort_keys=True).encode(), digest_size=12).hexdigest()
+            versions[row['id']] = token
+            if token not in known:
+                changed.append(row)
+        response.data.update(results=changed, versions=versions, ids=list(versions))
+        response['Cache-Control'] = 'private, no-store'
+        return response
 
     def task_input(self):
         serializer = TaskInput(data=self.request.data, context={'request': self.request})
@@ -385,7 +421,7 @@ class AutomationTaskViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
     def nodes(self, request):
         nodes = []
         vision_model = public_model(current_vision_model())
-        for node in ExecutionNode.objects.filter(accessible_node_filter(request.user)):
+        for node in runtime_cache.refresh_nodes(ExecutionNode.objects.filter(accessible_node_filter(request.user))):
             reason = node_block_reason(node)
             nodes.append({'id': node.pk, 'name': node.name, 'hostname': node.hostname,
                           'online': is_online(node), 'agent_version': node.agent_version,
@@ -446,13 +482,26 @@ class AutomationTaskViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
 
     def retrieve(self, request, *args, **kwargs):
         task = self.get_object()
-        cases = {case['id']: case for case in task.cases}
-        events = EventSerializer(task.events.defer('screenshot'), many=True).data
+        after = request.query_params.get('after_id')
+        rows = task.events.defer('screenshot')
+        if after is not None:
+            if not re.fullmatch(r'[0-9]{1,19}', after) or int(after) > 2**63 - 1:
+                raise ValidationError({'after_id': '无效的日志游标。'})
+            rows = rows.filter(pk__gt=int(after))
+        events = EventSerializer(rows, many=True).data
+        cases = None
         for event in events:
-            if not event['rule_issues'] and event['outcome'] in ('error', 'failed') and event['case_id'] in cases:
-                event['rule_issues'] = legacy_issues(cases[event['case_id']], event)
-        return Response({**self.get_serializer(task).data, 'cases': [case_metadata(case) for case in task.cases],
-                         'events': events, 'explorations': task.explorations})
+            if not event['rule_issues'] and event['outcome'] in ('error', 'failed') and event['case_id']:
+                if cases is None:
+                    cases = {case['id']: case for case in task.cases}
+                if event['case_id'] in cases:
+                    event['rule_issues'] = legacy_issues(cases[event['case_id']], event)
+        data = dict(self.get_serializer(task).data, events=events)
+        if after is None:
+            data.update(cases=[case_metadata(case) for case in task.cases], explorations=task.explorations)
+        else:
+            data['after_id'] = int(after)
+        return Response(data, headers={'Cache-Control': 'private, no-store'})
 
     def _task_case(self, pk, case_id):
         task = get_object_or_404(self.scoped_tasks().only('cases'), pk=pk)
@@ -491,6 +540,8 @@ class AutomationTaskViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
         if reports_only:
             tasks.update(report_deleted_at=timezone.now())
             AutomationCaseReport.objects.filter(task_id__in=ids).delete()
+            for task_id in ids:
+                remove_after_commit(task_id, 'reports')
         else:
             tasks.delete()
         return len(ids)
@@ -516,6 +567,7 @@ class AutomationTaskViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
         ):
             target.filter(status=AutomationTask.Status.RUNNING).update(status=AutomationTask.Status.CANCELLING)
         task.refresh_from_db()
+        runtime_cache.invalidate(task)
         return Response({'status': task.status})
 
     @action(detail=True, methods=['post'], url_path='stop-case')
@@ -531,6 +583,7 @@ class AutomationTaskViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
         ).update(stop_case_requested=True)
         if not changed:
             raise TaskConflict('该用例已结束或任务已停止，请刷新执行报告。')
+        runtime_cache.invalidate(task)
         return Response({'stop_case_id': case_id})
 
     @action(detail=True, methods=['post'])
@@ -572,8 +625,9 @@ class AutomationTaskViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
 
     @action(detail=True, methods=['get'], url_path=r'evidence/(?P<event_id>\d+)')
     def evidence(self, request, pk=None, event_id=None):
-        event = get_object_or_404(self.get_object().events, pk=event_id, has_screenshot=True)
-        return HttpResponse(bytes(event.screenshot), content_type='image/jpeg',
+        task = get_object_or_404(self.scoped_tasks().only('pk'), pk=pk)
+        event = get_object_or_404(task.events.only('screenshot'), pk=event_id, has_screenshot=True)
+        return HttpResponse(read_file(event.screenshot, task.pk, 'screenshots'), content_type='image/jpeg',
                             headers={'Cache-Control': 'private, no-store'})
 
 
@@ -736,7 +790,8 @@ class WorkerVisionView(WorkerView):
             raise TaskConflict('当前用例正在停止。')
         active = active.filter(current_case_id=task.current_case_id, stop_case_requested=False)
         try:
-            result = vision_completion(task.vision_model, request.data.get('completion'))
+            with measure('model'):
+                result = vision_completion(task.vision_model, request.data.get('completion'))
         except VisionError as exc:
             return Response({'detail': str(exc), 'retryable': exc.retryable},
                             status=400, headers={'Cache-Control': 'no-store'})
@@ -780,15 +835,47 @@ class WorkerUpdateInput(serializers.Serializer):
 
 
 class WorkerUpdateView(WorkerView):
-    @transaction.atomic
     def post(self, request, task_id):
         serializer = WorkerUpdateInput(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         tasks = AutomationTask.objects.filter(pk=task_id, node=request.auth, lease=data['lease'])
+        if data['operation'] == 'poll':
+            if runtime_cache.hint(task_id, request.auth.pk, data['lease']) is not None:
+                return Response({'status': 'running', 'stop_case_id': None}, headers={'Cache-Control': 'no-store'})
+            now = timezone.now()
+            task = get_object_or_404(tasks.only('status', 'lease_until', 'current_case_id', 'stop_case_requested'))
+            if task.status not in ACTIVE or not task.lease_until or task.lease_until <= now:
+                raise TaskConflict('任务已结束或执行权限已超时。')
+            if task.lease_until <= now + TASK_LEASE - RENEW_INTERVAL:
+                # Compare-and-set: concurrent polls cannot overwrite a fresher lease.
+                with sqlite_writer():
+                    now = timezone.now()
+                    tasks.filter(status__in=ACTIVE, lease_until=task.lease_until, lease_until__gt=now).update(
+                        lease_until=now + TASK_LEASE)
+                task = get_object_or_404(tasks.only('status', 'lease_until', 'current_case_id', 'stop_case_requested'))
+                if task.status not in ACTIVE or not task.lease_until or task.lease_until <= now:
+                    raise TaskConflict('任务已结束或执行权限已超时。')
+            runtime_cache.remember(task, request.auth.pk, data['lease'],
+                                   task.lease_until - TASK_LEASE + RENEW_INTERVAL)
+            return Response({'status': task.status,
+                             'stop_case_id': task.current_case_id if task.stop_case_requested else None},
+                            headers={'Cache-Control': 'no-store'})
+        event = data.get('event')
+        if data['operation'] == 'event' and event and event['screenshot']:
+            if not tasks.filter(status__in=ACTIVE, lease_until__gt=timezone.now()).exists():
+                raise TaskConflict('任务已结束或执行权限已超时。')
+            with stage_file(task_id, 'screenshots', event['screenshot']) as upload:
+                event['screenshot'] = upload['reference']
+                return self.write_update(tasks, data, upload)
+        return self.write_update(tasks, data)
+
+    @sqlite_writer()
+    @transaction.atomic
+    def write_update(self, tasks, data, upload=None):
         now = timezone.now()
         renewed = tasks.filter(status__in=ACTIVE, lease_until__gt=now).update(lease_until=now + TASK_LEASE)
-        task = get_object_or_404(tasks.defer('cases') if data['operation'] == 'poll' else tasks)
+        task = get_object_or_404(tasks)
         operation = data['operation']
         if not renewed:
             # A dropped finish response can be replayed only by the same node and lease.
@@ -809,7 +896,9 @@ class WorkerUpdateView(WorkerView):
             task.current_case_id = case_id
             task.save(update_fields=['current_case_id'])
         elif operation == 'event':
-            self.record_event(task, data.get('event'))
+            stored = self.record_event(task, data.get('event'))
+            if upload:
+                upload['used'] = stored
             if data['event']['is_result'] and (task.explorations or task.failure_strategy != FailureStrategy.CONTINUE):
                 extra['case_outcome'] = task.events.get(sequence=data['event']['sequence']).outcome
         elif operation == 'finish':
@@ -834,6 +923,8 @@ class WorkerUpdateView(WorkerView):
             task.stop_case_requested = False
             task.finished_at = now
             task.save(update_fields=['status', 'finished_at', 'message', 'current_case_id', 'stop_case_requested'])
+        if operation != 'event' or (data.get('event') or {}).get('is_result'):
+            runtime_cache.invalidate(task)
         return Response({'status': task.status, 'stop_case_id': task.current_case_id if task.stop_case_requested else None,
                          **extra}, headers={'Cache-Control': 'no-store'})
 
@@ -880,3 +971,4 @@ class WorkerUpdateView(WorkerView):
             task.current_case_id = None
             task.stop_case_requested = False
             task.save(update_fields=['current_case_id', 'stop_case_requested'])
+        return bool(event['screenshot'])

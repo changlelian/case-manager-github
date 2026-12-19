@@ -3,7 +3,7 @@ import zipfile
 import datetime
 
 def backup_project(source_dir, output_filename):
-    ignore_dirs = {'.venv', 'node_modules', '__pycache__', '.git', '.idea', '.vscode', 'dist'}
+    ignore_dirs = {'.runtime', '.venv', 'node_modules', '__pycache__', '.git', '.idea', '.vscode', 'dist'}
     ignore_extensions = {'.pyc', '.pyo', '.pyd', '.db-journal', '.sqlite3-journal', '.log'}
     
     with zipfile.ZipFile(output_filename, 'w', zipfile.ZIP_DEFLATED) as zipf:
@@ -14,7 +14,7 @@ def backup_project(source_dir, output_filename):
             for file in files:
                 if any(file.endswith(ext) for ext in ignore_extensions):
                     continue
-                if file == os.path.basename(output_filename):
+                if file in {'.env', '.ai-model-encryption.key', os.path.basename(output_filename)}:
                     continue
                 if file == 'db.sqlite3': # Optional: Decide whether to backup DB
                      pass # Let's include DB for safety, unless it's huge, but typically safe to include for small projects

@@ -14,7 +14,9 @@ from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .automation_files import read_file, stage_file
 from .execution_nodes import ExecutionNodeAuthentication
+from .performance import sqlite_writer
 from .models import AutomationCaseReport, AutomationEvent, AutomationTask
 
 
@@ -57,11 +59,12 @@ class WorkerReportView(APIView):
             raise ValidationError('该用例不属于任务。')
         body = request.stream.read(MAX_UPLOAD + 1) if request.stream else b''
         validate_dump(body)
-        if not tasks.filter(lease_until__gt=timezone.now()).exists():
-            raise NotFound('执行任务已结束。')
-        AutomationCaseReport.objects.get_or_create(
-            task_id=task_id, case_id=case_id, defaults={'dump_gzip': body},
-        )
+        with stage_file(task_id, 'reports', body) as upload, sqlite_writer():
+            if not tasks.filter(lease_until__gt=timezone.now()).exists():
+                raise NotFound('执行任务已结束。')
+            _, upload['used'] = AutomationCaseReport.objects.get_or_create(
+                task_id=task_id, case_id=case_id, defaults={'dump_gzip': upload['reference']},
+            )
         return Response(status=204)
 
 
@@ -120,7 +123,7 @@ def case_report(task, case_id, exploration=None):
         raise NotFound('该任务没有对应的模块探索。')
     body = None if exploration else task.case_reports.filter(case_id=case_id).values_list('dump_gzip', flat=True).first()
     if body:
-        return HttpResponse(bytes(body), content_type='application/json',
+        return HttpResponse(read_file(body, task.pk, 'reports'), content_type='application/json',
                             headers={**PRIVATE, 'Content-Encoding': 'gzip'})
     # Old nodes recorded platform events only. Preserve the original times and evidence.
     events = Q(case_id=case_id or None)
@@ -129,7 +132,7 @@ def case_report(task, case_id, exploration=None):
     rows = [{
         'sequence': e.sequence, 'step': e.step, 'outcome': e.outcome, 'actual': e.actual,
         'expected': e.expected, 'time': int(e.created_at.timestamp() * 1000),
-        'image': base64.b64encode(e.screenshot).decode('ascii') if e.has_screenshot else '',
+        'image': base64.b64encode(read_file(e.screenshot, task.pk, 'screenshots')).decode('ascii') if e.has_screenshot else '',
     } for e in task.events.filter(events, exploration=exploration).iterator(chunk_size=10)]
     if not rows:
         raise NotFound('该用例尚无报告。')
