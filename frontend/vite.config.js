@@ -36,7 +36,7 @@ export default defineConfig({
     proxy: {
       // The specific worker endpoint must precede the generic Django proxy.
       '^/api/automation/worker/tasks/[0-9]+/vision/(?:[?].*)?$': {
-        target: 'http://127.0.0.1:8001',
+        target: 'http://127.0.0.1:8156',
         changeOrigin: true,
         proxyTimeout: 610000,
       },

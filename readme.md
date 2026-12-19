@@ -1,6 +1,6 @@
 # 山东奥太测试用例管理系统
 
-当前版本：**v4.2.0**
+当前版本：**v4.2.1**
 
 ## 系统概述
 测试团队可以按项目和版本维护基线用例、分配执行任务、查看执行结果和变更记录。平台基于 Vue 3 和 Django，支持通过 Midscene Test 在 Windows 软件和 Android 应用上执行自动化测试。
@@ -16,6 +16,14 @@ Windows 局域网部署可参考 [MCP 一键启动与 5173 同地址接入说明
 在「AI自动化 → 执行节点」可下载 [Windows 和 Linux x64 执行器](automation_runner/README.md)。测试 Android 应用时，节点平台选 Android，再按连接手机或运行模拟器的电脑系统下载。
 
 ## 更新说明
+
+### v4.2.1（2026-12-19）
+
+视觉模型代理的本机端口从 `8001` 调整为 `8156`，避免与已占用 8001 的服务冲突。执行器继续通过平台的 `5173` 端口接入。
+
+从 v4.2.0 升级时，请在任务结束后同步更新 `start_gateway.bat` 和 `frontend/vite.config.js`，重启模型代理和前端。使用独立反向代理时，请把视觉请求的上游地址改为 `http://127.0.0.1:8156`。本次端口变更无需迁移数据库或重新下载执行器。
+
+在服务器 PowerShell 中运行 `Invoke-RestMethod http://127.0.0.1:8156/health`，确认 `service` 为 `vision-gateway`。已启用 Redis 时，`redis` 应为 `True`。
 
 ### v4.2.0（2026-12-19）
 
@@ -36,7 +44,7 @@ Windows 局域网部署可参考 [MCP 一键启动与 5173 同地址接入说明
 
 #### Windows x64 上的独立视觉代理与 Redis 缓存
 
-- 统一入口保留 `5173`。执行器请求 `/api/automation/worker/tasks/<数字ID>/vision/` 时由 Vite 转到 `127.0.0.1:8001`，其他业务接口转到 Django。节点不需要安装 Redis，也不用更换执行器。静态构建部署请在反向代理中按相同顺序分流，保留 Authorization、请求体和原始路径，支持 16 MB 请求并留足超时时间。直接访问 Django 8000 仍会走旧的同步接口。AI 助手和用例解析继续走业务后端。
+- 统一入口保留 `5173`。执行器请求 `/api/automation/worker/tasks/<数字ID>/vision/` 时由 Vite 转到 `127.0.0.1:8156`，其他业务接口转到 Django。节点不需要安装 Redis，也不用更换执行器。静态构建部署请在反向代理中按相同顺序分流，保留 Authorization、请求体和原始路径，支持 16 MB 请求并留足超时时间。直接访问 Django 8000 仍会走旧的同步接口。AI 助手和用例解析继续走业务后端。
 - 独立代理使用同一套 Django 设置、数据库和模型密钥。读取任务前校验节点，排队结束后、模型返回后重新核对凭证、任务、租约及当前用例。网络故障和临时限流返回执行器重试，密钥错误、额度不足等返回不可重试。队列等待计入单次请求期限。代理只启动一个工作进程，每个模型独立控制总并发、单节点并发、排队上限（默认 10、1、100），管理员可在「系统设置 → AI 模型管理」中调整。另有 256 MB 的进程内请求体总量限制。
 - PostgreSQL 或 SQLite 持久保存正式数据。Redis 保存 90 秒的节点在线信息、最长 4 秒的运行状态提示和列表进度计数。节点身份每次都验证，停止指令与结果写库后使缓存失效。缓存故障自动切回数据库，5 秒后再尝试使用缓存。禁止向局域网开放代理和 Redis 端口。
 
@@ -54,7 +62,7 @@ npm.cmd --prefix frontend ci
 
 缓存安装器从 [Redis for Windows 社区发布页](https://github.com/redis-windows/redis-windows/releases/tag/8.12.2) 下载 Windows x64 MSYS2 无服务版，验证 SHA-256 后解压到 `.runtime`，首次在 `backend/.env` 未配置 Redis 地址时生成随机密码并写入连接地址。请限制该文件的读取权限，不要提交或转发。离线部署可用 `.\start_cache.bat --install --archive D:\packages\Redis-8.12.2-Windows-x64-msys2.zip`。如果已有 Redis，直接配置 `AUTOMATION_REDIS_URL` 和独立的 `AUTOMATION_CACHE_PREFIX`，跳过安装。未配置时仅使用数据库。
 
-Redis 以普通进程运行在 `127.0.0.1:16379`，不安装系统服务，内存上限 128 MB，不持久化。可单独用 `start_cache.bat`、`start_gateway.bat` 启动。通过 `http://127.0.0.1:8001/health` 查看代理和 Redis 连接状态。关闭对应窗口即可停止。更新代理程序或 .env 后需重启相应进程。
+Redis 以普通进程运行在 `127.0.0.1:16379`，不安装系统服务，内存上限 128 MB，不持久化。可单独用 `start_cache.bat`、`start_gateway.bat` 启动。通过 `http://127.0.0.1:8156/health` 查看代理和 Redis 连接状态。关闭对应窗口即可停止。更新代理程序或 .env 后需重启相应进程。
 
 #### 本地 PostgreSQL 与 SQLite
 
