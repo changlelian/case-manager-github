@@ -1,6 +1,6 @@
 # 山东奥太测试用例管理系统
 
-当前版本：**v4.1.0** · 执行器 **v1.42.0**
+当前版本：**v4.2.0**
 
 ## 系统概述
 测试团队可以按项目和版本维护基线用例、分配执行任务、查看执行结果和变更记录。平台基于 Vue 3 和 Django，支持通过 Midscene Test 在 Windows 软件和 Android 应用上执行自动化测试。
@@ -17,11 +17,22 @@ Windows 局域网部署可参考 [MCP 一键启动与 5173 同地址接入说明
 
 ## 更新说明
 
-### v4.1.0（2026-12-17）
+### v4.2.0（2026-12-19）
 
-截至 2026-12-18，`main` 分支配套执行器为 **v1.42.0**。从旧版升级时，请同时更新平台和节点，详见[部署与升级](#部署与升级)。
+本版优化多节点并行执行时的页面响应。自动执行列表按变化更新，执行日志只追加新步骤。视觉模型请求由独立代理处理，管理员可按模型调整并发和排队上限。数据库可继续使用 SQLite，也可以迁移到 PostgreSQL，并按需启用 Redis 缓存。
 
-**执行日志支持预览用例。** 在「AI自动化 → 自动执行 → 查看执行日志」中，点击左侧用例旁的眼睛图标，即可查看本次执行保存的用例快照，核对前置条件、测试数据、步骤和预期结果。
+#### Windows 日常启动
+
+首次升级请先完成下方的依赖安装和数据库迁移。日常启动时只需选择一个入口，避免重复占用端口。
+
+| 使用场景 | 项目根目录下的启动脚本 |
+|---|---|
+| 测试平台和 MCP 一起启动 | [start_all_with_mcp.bat](start_all_with_mcp.bat) |
+| 只启动测试平台 | [start_project.bat](start_project.bat) |
+
+两个入口都会启动前端、Django 后端和独立视觉代理。已安装本项目便携版 Redis 时也会启动缓存。使用 Windows 服务管理 PostgreSQL 时，请确认服务已运行。
+
+使用带 MCP 的入口时，请保持 MCP 窗口打开。当前脚本对应的局域网平台地址为 `http://192.168.16.194:5173`，MCP 地址为 `http://192.168.16.194:5173/mcp`。更换服务器地址时，同步检查两个脚本中的 `FRONTEND_URL`、`MCP_PUBLIC_HOST` 和 `MCP_PUBLIC_ORIGIN`。详见 [MCP 局域网部署说明](docs/mcp-windows-lan-deployment.md)。
 
 #### Windows x64 上的独立视觉代理与 Redis 缓存
 
@@ -34,13 +45,16 @@ Windows 局域网部署可参考 [MCP 一键启动与 5173 同地址接入说明
 ```powershell
 .\venv\Scripts\python.exe -m pip install -r backend\requirements.txt
 .\venv\Scripts\python.exe backend\manage.py migrate
+npm.cmd --prefix frontend ci
+# 仅首次安装本机便携版 Redis 时执行
 .\start_cache.bat --install
-.\start_project.bat
+# 需要 MCP 时使用此入口
+.\start_all_with_mcp.bat
 ```
 
 缓存安装器从 [Redis for Windows 社区发布页](https://github.com/redis-windows/redis-windows/releases/tag/8.12.2) 下载 Windows x64 MSYS2 无服务版，验证 SHA-256 后解压到 `.runtime`，首次在 `backend/.env` 未配置 Redis 地址时生成随机密码并写入连接地址。请限制该文件的读取权限，不要提交或转发。离线部署可用 `.\start_cache.bat --install --archive D:\packages\Redis-8.12.2-Windows-x64-msys2.zip`。如果已有 Redis，直接配置 `AUTOMATION_REDIS_URL` 和独立的 `AUTOMATION_CACHE_PREFIX`，跳过安装。未配置时仅使用数据库。
 
-以后使用 `start_project.bat` 或 `start_with_venv.bat`。Redis 以普通进程运行在 `127.0.0.1:16379`，不安装系统服务，内存上限 128 MB，不持久化。可单独用 `start_cache.bat`、`start_gateway.bat` 启动。通过 `http://127.0.0.1:8001/health` 查看代理和 Redis 连接状态。关闭对应窗口即可停止。更新代理程序或 .env 后需重启相应进程。
+Redis 以普通进程运行在 `127.0.0.1:16379`，不安装系统服务，内存上限 128 MB，不持久化。可单独用 `start_cache.bat`、`start_gateway.bat` 启动。通过 `http://127.0.0.1:8001/health` 查看代理和 Redis 连接状态。关闭对应窗口即可停止。更新代理程序或 .env 后需重启相应进程。
 
 #### 本地 PostgreSQL 与 SQLite
 
@@ -56,9 +70,13 @@ Windows 局域网部署可参考 [MCP 一键启动与 5173 同地址接入说明
 
 执行器仍每 1.5 秒检查人工停止指令。没有其他上报时，平台约每 15 秒写入一次续期，任务有效期仍为 120 秒。任务列表只传输变化的行，执行日志按新增记录刷新。切到后台时暂停自动刷新，回到页面后立即同步。
 
-- **部署与备份**　更新后端和前端即可使用这些优化，无需迁移数据库。新增截图和报告默认保存在 `backend/media/automation/task_<任务ID>/`，可通过 `AUTOMATION_MEDIA_ROOT` 指定私有持久化目录。请确保服务账号可读写，所有后端实例共享此目录，禁止通过静态资源服务公开。数据库与目录需要一起备份和还原。旧记录仍从数据库读取。回退到不支持文件索引的版本将无法读取新文件。
+- **部署与备份**　文件存储无需搬迁旧记录。升级平台仍需执行上方的数据库迁移命令。新增截图和报告默认保存在 `backend/media/automation/task_<任务ID>/`，可通过 `AUTOMATION_MEDIA_ROOT` 指定私有持久化目录。请确保服务账号可读写，所有后端实例共享此目录，禁止通过静态资源服务公开。数据库与目录需要一起备份和还原。旧记录仍从数据库读取。回退到不支持文件索引的版本将无法读取新文件。
 - **删除行为**　删除测试报告保留执行日志和截图。删除执行结果后清理该任务的截图和报告。
 - **排查卡顿**　浏览器网络面板的 `Server-Timing` 显示请求、SQL、写入排队和模型耗时。慢请求、慢 SQL、数据库锁错误及服务器错误记录在 `backend/automation-performance.log`，每个文件 5 MB，保留三份轮转备份。默认慢请求阈值 1000 毫秒，慢 SQL 和写入排队阈值 100 毫秒，可用 `AUTOMATION_SLOW_REQUEST_MS` 和 `AUTOMATION_SLOW_SQL_MS` 调整。写入排队统计仅覆盖当前后端进程内的执行器写入队列，SQLite 内部等待包含在 SQL 耗时中。
+
+### v4.1.0（2026-12-17）
+
+**执行日志支持预览用例。** 在「AI自动化 → 自动执行 → 查看执行日志」中，点击左侧用例旁的眼睛图标，即可查看本次执行保存的用例快照，核对前置条件、测试数据、步骤和预期结果。
 
 #### 执行器 v1.42.0（2026-12-18）
 
