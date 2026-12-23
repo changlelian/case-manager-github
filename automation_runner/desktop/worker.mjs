@@ -1,3 +1,4 @@
+import { syncScripts } from './script-sync.mjs'
 import { stat } from 'node:fs/promises'
 import { platformApi, parseRunnerConfig, runWorker, stopRunner } from '../run.mjs'
 import { retryPlatform } from '../platform-retry.mjs'
@@ -21,6 +22,15 @@ export async function runDesktop({ info, token, root, install, serial }, report)
       }
       Object.assign(config, parsed)
       report({ name: node.name, target: launch.path })
+      config.script = null
+      config.scriptError = ''
+      try {
+        config.script = await syncScripts({ info, token, root }, node, report)
+      } catch (error) {
+        config.scriptError = (/^[一-鿿]/.test(error.message) ? error.message :
+          '脚本下载或解压失败，请检查连接、磁盘空间及目录权限 ' + (error.code || '')).slice(0, 220)
+        report({ message: config.scriptError })
+      }
     } else if (info.platform === 'android') {
       const target = node.android_target
       if (!detected || detected.serial !== target.serial) {

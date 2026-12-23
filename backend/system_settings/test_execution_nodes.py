@@ -72,7 +72,7 @@ class ExecutionNodeTests(TestCase):
                          {'deleted': 1})
         self.assertEqual(client.get('/api/automation/application-skills/').status_code, 403)
 
-    def test_manager_node_scope_includes_shared_and_joined_but_excludes_other_projects(self):
+    def test_manager_node_scope_requires_ownership_and_project_access(self):
         manager, client = self.user_client('manager')
         owner = get_user_model().objects.get(username='node_admin')
         joined = Project.objects.create(name='参与的项目', owner=owner)
@@ -85,12 +85,12 @@ class ExecutionNodeTests(TestCase):
         foreign = dict(android, name='其他设备', android_serial='emulator-5556', android_project=other.pk)
         self.assertEqual(client.post(self.list_path, foreign, format='json').status_code, 400)
         foreign_id = self.admin.post(self.list_path, foreign, format='json').data['id']
-        self.assertCountEqual([row['id'] for row in client.get(self.list_path).data], [shared, joined_id])
+        self.assertCountEqual([row['id'] for row in client.get(self.list_path).data], [joined_id])
         self.assertEqual(client.patch(f'{self.list_path}{joined_id}/', {'android_project': other.pk},
                                       format='json').status_code, 400)
         self.assertEqual(client.patch(f'{self.list_path}{shared}/', {
             'windows_project': other.pk, 'windows_launch': {'path': r'D:\Client.exe'},
-        }, format='json').status_code, 400)
+        }, format='json').status_code, 404)
         path = f'{self.list_path}{foreign_id}/'
         self.assertEqual(client.patch(path, {'is_enabled': False}, format='json').status_code, 404)
         self.assertEqual(client.post(path + 'start-ticket/').status_code, 404)
@@ -99,10 +99,26 @@ class ExecutionNodeTests(TestCase):
                                      format='json').status_code, 404)
         self.assertEqual(ExecutionNode.objects.count(), 3)
 
-    def test_tester_and_member_cannot_manage_nodes(self):
+    def test_tester_manages_only_own_nodes_and_cannot_change_creator(self):
+        tester, client = self.user_client('tester')
+        legacy = self.register_node()['id']
+        ExecutionNode.objects.filter(pk=legacy).update(created_by=None)
+        self.assertEqual(client.get(self.list_path).data, [])
+        self.assertEqual(client.post(f'{self.list_path}{legacy}/start-ticket/').status_code, 404)
+        body = dict(name='tester', location='server', platform='windows', environments=['simulator'],
+                    created_by=None, creator_name='someone')
+        node = client.post(self.list_path, body, format='json').data
+        self.assertEqual(node['creator_name'], tester.username)
+        path = f"{self.list_path}{node['id']}/"
+        self.assertEqual(client.patch(path, {'created_by': None, 'name': 'mine'}, format='json').status_code, 200)
+        self.assertEqual(client.post(path + 'start-ticket/').status_code, 200)
+        self.assertEqual(len(self.admin.get(self.list_path).data), 2)
+        self.assertEqual(client.post(self.list_path + 'batch-delete/', {'ids': [node['id']]}, format='json').status_code, 200)
+
+    def test_member_cannot_manage_nodes(self):
         node = self.register_node()
         path = f"{self.list_path}{node['id']}/"
-        for client in (self.user_client('tester')[1], self.member):
+        for client in (self.member,):
             self.assertEqual(client.get(self.list_path).status_code, 403)
             self.assertEqual(client.post(self.list_path, {}, format='json').status_code, 403)
             self.assertEqual(client.patch(path, {'is_enabled': False}, format='json').status_code, 403)

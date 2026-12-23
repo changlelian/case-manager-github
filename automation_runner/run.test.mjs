@@ -451,3 +451,161 @@ test('stop policy, uncertain or pending action, failed close and failed relaunch
     if (!options.verifyFailure) assert.equal(log.includes('ready2'), false)
   }
 })
+
+test('script dispatch bypasses model and does not replay a failed script', async () => {
+  const events = []
+  let calls = 0
+  await runTask({ engine: 'midscene-desktop', windowsLaunch: { path: 'fake.exe' } }, {
+    id: 12, lease: 'fake', failure_strategy: 'retry',
+    cases: [{ id: 23, script: { key: 'case-1', commit: 'a'.repeat(40), file: 'cases/sample.yaml' } }],
+  }, {
+    request: async (_, path, data) => {
+      if (data.event) events.push(data.event)
+      return { status: 'running' }
+    },
+    runScript: async () => { calls++; return { outcome: 'failed', actual: '脚本断言失败' } },
+  })
+  assert.equal(calls, 1)
+  assert.equal(events.at(-1).outcome, 'failed')
+  assert.equal(events.at(-1).case_id, 23)
+  assert.equal(events.at(-1).is_result, true)
+})
+
+test('script selector and report fail closed', async () => {
+  const { selector, verdict } = await import('./script-engine.mjs')
+  const script = { key: 'case-48357', name: '创建', file: 'cases/lib/test.yaml', commit: 'a'.repeat(40) }
+  assert.equal(selector(script), '48357')
+  assert.throws(() => selector({ ...script, key: 'case-1,2' }))
+  assert.throws(() => selector({ ...script, file: 'cases/../outside.yaml' }))
+  const item = { status: 'success', name: script.name, sourcePath: script.file }
+  const summary = { status: 'success', projects: [{ cases: [item] }] }
+  assert.equal(verdict(summary, script, 0).outcome, 'passed')
+  assert.equal(verdict(summary, script, 1).outcome, 'error')
+  summary.projects[0].cases.push(item)
+  assert.throws(() => verdict(summary, script, 0))
+})
+
+test('mixed task switches at case boundaries without passing script through AI', async () => {
+  const trace = [], results = []
+  const script = { key: 'case-77', file: 'cases/demo.yaml', commit: 'a'.repeat(40) }
+  await runTask({ engine: 'midscene-desktop', windowsLaunch: { path: 'fake.exe' } }, {
+    id: 9, cases: [sample(1), { id: 2, script }, sample(3)], lease: 'fake',
+    vision_model: { name: 'offline', family: 'qwen3' },
+  }, {
+    request: async (_, path, data) => {
+      if (data.event?.is_result) results.push(data.event.case_id)
+      return { status: 'running' }
+    },
+    startWindowsApp: async () => ({ close: async () => trace.push('close') }),
+    createDesktop: async () => ({
+      verify: async () => {}, close: async () => {}, screenshot: async () => undefined,
+      execute: async item => { trace.push(item.id); return { passed: true } },
+    }),
+    runScript: async () => { trace.push('script'); return { outcome: 'passed' } },
+  })
+  assert.deepEqual(trace, [1, 'close', 'script', 3, 'close'])
+  assert.deepEqual(results, [1, 2, 3])
+})
+
+test('report a filtered script without leaking raw process output', async () => {
+  const { missingReport } = await import('./script-engine.mjs')
+  const script = { key: 'case-48395' }
+  const message = missingReport(script, 1, 'No test cases match sensitive-data').message
+  assert.match(message, /未匹配到用例/)
+  assert.doesNotMatch(message, /sensitive-data/)
+})
+
+async function exerciseHybrid({ outcome = 'failed', stop = false, restartFails = false, ai_fallback = true,
+  alreadyClosed = false, aiPassed = true, noModel = false } = {}) {
+  const trace = [], events = []
+  const script = { key: 'case-77', file: 'cases/demo.yaml', commit: 'a'.repeat(40), ai_fallback }
+  let running = !alreadyClosed
+  await runTask({ engine: 'midscene-desktop', windowsLaunch: { path: 'fake.exe' } }, {
+    id: 10, cases: [{ ...sample(1), script }], lease: 'fake',
+    vision_model: noModel ? null : { name: 'offline', family: 'qwen3' },
+  }, {
+    request: async (_, path, data) => {
+      if (data.event) events.push(data.event)
+      if (stop && data.event?.step === '传统脚本执行结果') return { status: 'running', stop_case_id: 1 }
+      return { status: 'running' }
+    },
+    runScript: async () => {
+      trace.push('script')
+      if (outcome === 'throw') throw new Error('no cases match')
+      return { outcome, actual: 'script result' }
+    },
+    startWindowsApp: async (_, task) => {
+      assert.equal(task.failure_strategy, 'restart')
+      if (running) return { reused: true, closeForRestart: async () => {
+        trace.push('close')
+        running = false
+        if (restartFails) throw new Error('cannot close')
+      } }
+      trace.push('launch')
+      return { reused: false, close: async () => {} }
+    },
+    createDesktop: async () => ({
+      verify: async () => trace.push('verify'), close: async () => {}, screenshot: async () => undefined,
+      execute: async item => {
+        assert.equal(item.script, undefined)
+        assert.equal(item.preconditions, '页面就绪')
+        assert.ok(item.native)
+        trace.push('AI')
+        return { passed: aiPassed, actual: 'verification' }
+      },
+    }),
+  })
+  const results = events.filter(e => e.is_result)
+  assert.equal(results.length, 1)
+  return { trace, events, result: results[0] }
+}
+
+test('hybrid retains script failure and obtains one verdict after fresh AI startup', async () => {
+  const { trace, events, result } = await exerciseHybrid()
+  assert.deepEqual(trace, ['script', 'close', 'launch', 'verify', 'AI'])
+  assert.equal(events.find(e => e.step === '传统脚本执行结果').outcome, 'failed')
+  assert.equal(result.outcome, 'passed')
+  assert.match(result.actual, /AI 接管/)
+  const missing = await exerciseHybrid({ outcome: 'throw', alreadyClosed: true, aiPassed: false })
+  assert.deepEqual(missing.trace, ['script', 'launch', 'verify', 'AI'])
+  assert.equal(missing.result.outcome, 'failed')
+})
+
+test('no AI after script success, script-only error, stop or failed restart', async () => {
+  for (const options of [{outcome:'passed', noModel:true}, {outcome:'throw', ai_fallback:false}, {stop:true}]) {
+    const {trace, result} = await exerciseHybrid(options)
+    assert.deepEqual(trace, ['script'])
+    assert.equal(result.outcome, options.stop ? 'stopped' : options.ai_fallback === false ? 'error' : 'passed')
+  }
+  const failed = await exerciseHybrid({restartFails:true})
+  assert.deepEqual(failed.trace, ['script','close'])
+  assert.equal(failed.result.outcome, 'error')
+})
+
+test('streams ordered script steps before exit, drains final evidence, never trusts verdict fields', async () => {
+  const { consumeSteps } = await import('./script-engine.mjs')
+  const fs = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = await fs.mkdtemp(join(tmpdir(), 'script-events-'))
+  const rows = []
+  const signal = AbortSignal.timeout(4000)
+  const write = (n, data) => fs.writeFile(join(dir, n+'.json'), JSON.stringify(data))
+  try {
+    let done = false
+    await write(1,{step:'打开', outcome:'passed', case_id:77, is_result:true, jpeg:'/9j/2f/Z'})
+    await consumeSteps(dir, async e => {
+      rows.push(e)
+      if (rows.length === 1) {
+        await write(2,{step:'验证',outcome:'failed',actual:'不是左搭接',jpeg:'bad'})
+        done = true
+      }
+    },signal,()=>done)
+    assert.deepEqual(rows.map(e=>e.step), ['脚本 · 打开','脚本 · 验证'])
+    assert.equal(rows[0].is_result,false)
+    assert.equal(rows[0].case_id,undefined)
+    assert.equal(rows[0].screenshot.length,6)
+    assert.equal(rows[1].screenshot,undefined)
+    assert.equal(rows[1].outcome,'failed')
+  } finally { await fs.rm(dir,{recursive:true,force:true}) }
+})

@@ -24,6 +24,9 @@
       <el-table v-loading="loading" :data="filteredNodes" row-key="id" border stripe show-overflow-tooltip>
         <BatchSelectionColumn :batch="batch" />
         <el-table-column prop="name" label="节点名称" min-width="180" />
+        <el-table-column label="创建账号" min-width="140" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.creator_name || '未指定（仅管理员）' }}</template>
+        </el-table-column>
         <el-table-column label="测试平台" min-width="105">
           <template #default="{ row }">{{ platforms[row.platform] }}</template>
         </el-table-column>
@@ -35,6 +38,19 @@
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
             <el-tag size="small" :type="statusOptions[row.status].type">{{ statusOptions[row.status].label }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="传统自动化" min-width="175">
+          <template #default="{ row }">
+            <span v-if="row.platform !== 'windows'">—</span>
+            <span v-else-if="!row.script_enabled">{{ row.script_commit ? '手动 · ' + row.script_commit.slice(0,8) : '未启用' }}</span>
+            <template v-else>
+              <el-tooltip :content="scriptStatus(row).detail" placement="top">
+                <el-tag size="small" :type="scriptStatus(row).type">{{ scriptStatus(row).label }}</el-tag>
+              </el-tooltip>
+              <span v-if="row.script_commit" class="node-version"> {{ row.script_commit.slice(0,8) }}</span>
+              <div v-if="row.script_target?.repository" class="node-hint">{{ row.script_target.repository }}</div>
+            </template>
           </template>
         </el-table-column>
         <el-table-column label="运行位置" min-width="125">
@@ -117,6 +133,10 @@
                 <el-input-number v-model="form.windows_wait" :min="0" :max="300" :precision="0" controls-position="right" />
               </el-form-item>
             </div>
+            <el-form-item label="传统自动化">
+              <el-switch v-model="form.script_enabled" active-text="平台自动同步" aria-label="启用传统自动化" />
+              <p v-if="form.script_enabled" class="node-hint">跟随所属项目的已发布脚本，空闲时同步到独立缓存。首次启用请下载 v1.45.0 或以上执行器。未关联的用例在混合模式下由 AI 执行。</p>
+            </el-form-item>
             <el-form-item label="启动参数">
               <el-input v-model="form.windows_args" type="textarea" :rows="2" placeholder="可选，每行一个参数。请勿填写密码或密钥。" />
             </el-form-item>
@@ -295,7 +315,21 @@ async function loadProjects() {
   }
 }
 
+function scriptStatus(row) {
+  const target = row.script_target
+  const error = target?.error || row.script_error
+  if (error) return { type: 'warning', label: '同步异常', detail: error }
+  const version = row.agent_version?.match(/runner\/(\d+)\.(\d+)/)
+  if (version && Number(version[1]) === 1 && Number(version[2]) < 45)
+    return { type: 'warning', label: '需升级', detail: '请重新下载 v1.45.0 或以上执行器' }
+  const detail = '目标提交 ' + (target?.commit?.slice(0, 8) || '未发布')
+  return target?.commit && row.script_commit === target.commit
+    ? { type: 'success', label: '已同步', detail }
+    : { type: 'info', label: '待同步', detail }
+}
+
 function platformChanged(platform) {
+  form.script_enabled = false
   form.environments = platform === 'android' ? ['hardware'] : ['simulator']
   if (platform === 'android') form.location = 'server'
   if (platform !== 'linux') loadProjects()
@@ -307,6 +341,7 @@ function openEditor(node) {
     name: node?.name ?? '',
     location: node?.location ?? 'workstation',
     platform: node?.platform ?? 'windows',
+    script_enabled: node?.script_enabled ?? false,
     windows_path: node?.windows_launch?.path ?? '',
     windows_project: node?.windows_project ?? null,
     windows_args: node?.windows_launch?.arguments.join('\n') ?? '',
@@ -348,6 +383,7 @@ async function saveNode() {
     if (!await formRef.value.validate().catch(() => false)) return
     const { windows_path, windows_project, windows_args, windows_wait, windows_close_after, ...payload } = form
     const autoStart = form.platform === 'windows' && windows_path
+    payload.script_enabled = Boolean(autoStart && form.script_enabled)
     payload.windows_project = autoStart ? windows_project : null
     payload.windows_launch = autoStart ? {
       path: windows_path, arguments: windows_args.split(/\r?\n/).map(arg => arg.trim()).filter(Boolean),

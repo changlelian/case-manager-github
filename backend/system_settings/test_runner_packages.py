@@ -16,6 +16,28 @@ from projects.models import Project
 from .models import ExecutionNodeAccess
 
 
+class ScriptRegistryTests(TestCase):
+    @patch('system_settings.script_packages.subprocess.run')
+    def test_registry_load_only(self, run):
+        from .script_packages import verify_registry
+        run.return_value.returncode = 0
+        run.return_value.stdout = 'Registered Nodes (175)'
+        with patch.dict(os.environ, LASER_TRACKING_ENABLE_LIBRARY_CREATE='1'):
+            verify_registry(Path('isolated'))
+        self.assertEqual(run.call_args.args[0][-3:], ['nodes', '--project', 'windows-desktop'])
+        self.assertNotIn('LASER_TRACKING_ENABLE_LIBRARY_CREATE', run.call_args.kwargs['env'])
+
+    @patch('system_settings.script_packages.subprocess.run')
+    def test_reject_missing_import_and_empty_registry(self, run):
+        from .script_packages import verify_registry
+        for code, output in [(1, ''), (0, 'Registered Nodes (0)'), (0, '')]:
+            run.return_value.returncode = code
+            run.return_value.stdout = output
+            run.return_value.stderr = 'missing import'
+            with self.assertRaisesRegex(ValueError, 'missing import'):
+                verify_registry(Path('isolated'))
+
+
 class PortableRunnerTests(TestCase):
     base = '/api/automation/'
 
@@ -63,6 +85,33 @@ class PortableRunnerTests(TestCase):
         self.assertEqual(content[-8:], b'CMNODE01')
         self.assertEqual(int.from_bytes(content[-12:-8], 'little'), len(content)-24)
         return json.loads(content[12:-12])
+
+    def test_script_sync_is_scoped_to_enabled_desktop_and_published_commit(self):
+        from .models import ScriptRelease
+        from .script_assets import source_key
+        self.enterContext(patch('system_settings.script_assets.repositories', return_value={'default': 'D:/demo'}))
+        from . import script_packages
+        commit = 'b' * 40
+        ScriptRelease.objects.create(project=self.project, source_key=source_key(self.project), repository='demo', commit=commit, catalog=[])
+        self.enterContext(patch.object(script_packages, 'STORE', self.files))
+        path = script_packages.bundle_path(self.project.pk, commit)
+        path.parent.mkdir()
+        path.write_bytes(b'archive')
+        path.with_suffix('.json').write_text(json.dumps(dict(size=7, sha256='x', signature='y')))
+        self.register(dict(name='Desktop', location='workstation', platform='windows',
+                           environments=['hardware'], windows_project=self.project.id,
+                           windows_launch={'path': r'D:\Demo\App.exe'}, script_enabled=True))
+        self.bind()
+        url = self.base+'worker/desktop/'
+        self.assertEqual(self.worker.get(url).data['script']['commit'], commit)
+        self.assertEqual(self.worker.get(url+'scripts/other/').status_code, 404)
+        download = url+'scripts/'+commit+'/'
+        self.assertEqual(b''.join(self.worker.get(download).streaming_content), b'archive')
+        with patch('system_settings.script_assets.repositories', return_value={}):
+            self.assertEqual(self.worker.get(download).status_code, 404)
+            self.assertNotIn('commit', self.worker.get(url).data['script'])
+        self.assertEqual(self.admin.patch(self.path, {'script_enabled': False}, format='json').status_code, 200)
+        self.assertEqual(self.worker.get(download).status_code, 404)
 
     def connect(self, ticket):
         return APIClient().post(self.base+'worker/connect/', HTTP_AUTHORIZATION='Bearer '+ticket)

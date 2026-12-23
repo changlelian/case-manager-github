@@ -21,14 +21,14 @@ from accounts.permissions import IsPasswordChangeDone
 from ai_assistant.vision import VisionError, current_vision_model, midscene_defaults, public_model, vision_completion
 from projects.models import ProjectTestDevice
 
-from . import runtime_cache
+from . import runtime_cache, script_assets
 from .performance import measure, sqlite_writer
 from .automation_files import read_file, remove_after_commit, stage_file
 from .automation_plans import approved_cases
 from .automation_reports import case_report, report_index, report_list
 from .automation_scope import (
     EXECUTION_LIBRARY, MAX_CASES, AutomationScopeInput, BatchDeleteInput, CanRunAutomation, TaskConflict,
-    accessible_projects, automation_cases,
+    accessible_projects, automation_cases, creator_scope,
 )
 from .execution_nodes import ONLINE_WINDOW, ExecutionNodeAuthentication, accessible_node_filter
 from .midscene_yaml import NATIVE_FORMAT, build_yaml, freeze_yaml, supports_yaml
@@ -91,12 +91,25 @@ def page_recovery_limits(settings):
         return {'max_actions': min(3, settings['max_actions']), 'timeout_seconds': min(90, settings['timeout_seconds'])}
 
 
+def needs_ai(case):
+    return not case.get('script') or case['script'].get('ai_fallback') is True
+
+
+def needs_takeover(cases):
+    return any(c.get('script') and needs_ai(c) for c in cases)
+
+
+def supports_takeover(node):
+    match = re.fullmatch(r'automation-runner/(\d+)\.(\d+)\.\d+/midscene-desktop', node.agent_version)
+    return match and tuple(map(int, match.groups())) >= (1, 47)
+
+
 def freeze_for_node(cases, node, recovery):
     if not supports_yaml(node, native=True):
         return cases
     if recovery and supports_page_recovery(node):
-        cases = [dict(case, policy=dict(case['policy'], page_recovery=recovery)) for case in cases]
-    return [freeze_yaml(case, native=True) for case in cases]
+        cases = [case if not needs_ai(case) else dict(case, policy=dict(case['policy'], page_recovery=recovery)) for case in cases]
+    return [case if not needs_ai(case) else freeze_yaml(case, native=True) for case in cases]
 
 
 def needs_skill_connection(cases):
@@ -214,6 +227,8 @@ class ExplorationInput(serializers.Serializer):
 
 
 class TaskInput(AutomationScopeInput):
+    execution_mode = serializers.ChoiceField(choices=['ai', 'script', 'hybrid'], default='ai')
+    routing = serializers.CharField(required=False, max_length=64)
     midscene_yaml = serializers.BooleanField(default=False)
     explorations = ExplorationInput(many=True, max_length=50, required=False, default=list)
     name = serializers.CharField(max_length=120)
@@ -233,9 +248,10 @@ class TaskInput(AutomationScopeInput):
         node_ids = attrs.pop('nodes') if 'nodes' in attrs else [attrs.pop('node')]
         if len(set(node_ids)) != len(node_ids):
             raise ValidationError({'node': '同一执行节点不能重复选择。'})
-        by_id = ExecutionNode.objects.in_bulk(node_ids)
+        user = self.context['request'].user
+        by_id = ExecutionNode.objects.filter(accessible_node_filter(user)).in_bulk(node_ids)
         if len(by_id) != len(node_ids):
-            raise ValidationError({'node': '执行节点不存在，请刷新后重新选择。'})
+            raise ValidationError({'node': '执行节点不存在或无权使用，请刷新后重新选择。'})
         nodes = [by_id[key] for key in node_ids]
         require_yaml = attrs.pop('midscene_yaml')
         for node in nodes:
@@ -256,7 +272,7 @@ class TaskInput(AutomationScopeInput):
         if 'plan' in attrs:
             if 'cases' in attrs or 'plan_revision' not in attrs:
                 raise ValidationError({'plan': '请使用已审核的计划版本，不能另外指定用例。'})
-            plan, prepared = approved_cases(project, version, attrs['plan'], attrs['plan_revision'])
+            plan, prepared = approved_cases(project, version, attrs['plan'], attrs['plan_revision'], user=user)
             attrs.update(plan=plan, plan_name=plan.name, failure_strategy=plan.failure_strategy)
         else:
             if 'cases' not in attrs or 'plan_revision' in attrs:
@@ -267,6 +283,11 @@ class TaskInput(AutomationScopeInput):
                 raise ValidationError({'cases': '有用例不属于当前执行版本，或未设置为自动化。'})
             published = published_skills(project, version)
             prepared = [(cases[key], *prepare_case(cases[key], published)) for key in case_ids]
+        mode = attrs.pop('execution_mode')
+        attrs.pop('routing', None)
+        bindings = script_assets.routes(project, version) if mode != 'ai' else {}
+        counts = script_assets.Counter(script_assets.fingerprint(c) for c in
+                                        automation_cases(project, version).iterator()) if bindings else {}
         snapshots = []
         issues = []
         for node in nodes:
@@ -280,7 +301,19 @@ class TaskInput(AutomationScopeInput):
             for node in nodes
         ) else None
         for case, snapshot, reasons in prepared:
-            if preparation:
+            digest = script_assets.fingerprint(case) if bindings else None
+            script = bindings.get(digest)
+            if script and counts.get(digest) != 1:
+                issues.append(f'#{case.pk} 内容重复或发生变更，无法唯一匹配脚本。')
+            if script and mode == 'hybrid':
+                snapshot['script'] = dict(script, ai_fallback=True)
+            elif script:
+                snapshot.update(script=script, skills=[], policy={
+                    'require_device': snapshot['policy']['require_device'], 'verification': 'auto'})
+                reasons = []
+            elif mode == 'script':
+                issues.append(f'#{case.pk} 尚未确认脚本关联。')
+            if preparation and needs_ai(snapshot):
                 apply_preparation(snapshot, preparation, issues=reasons)
                 if snapshot['policy'].get('preparation') and len(snapshot['actions']) > 12:
                     if 'Midscene 每条用例最多支持 12 个步骤' not in reasons:
@@ -290,6 +323,22 @@ class TaskInput(AutomationScopeInput):
             if reasons:
                 issues.append(f'{case.title}（#{case.pk}）' + '、'.join(reasons))
             snapshots.append(snapshot)
+        if any(c.get('script') for c in snapshots):
+            if attrs['explorations']:
+                issues.append('包含脚本的任务请关闭模块自主探索。')
+            for node in nodes:
+                match = re.fullmatch(r'automation-runner/(\d+)\.(\d+)\.\d+/midscene-desktop', node.agent_version)
+                if not node.windows_launch or not match or tuple(map(int, match.groups())) < (1, 44):
+                    issues.append(f'「{node.name}」需要 Windows 执行器 1.44+ 并配置本地脚本仓库。')
+                elif needs_takeover(snapshots) and not supports_takeover(node):
+                    issues.append(f'「{node.name}」混合执行失败后重启并转 AI 需要 Windows 执行器 v1.47.0 或以上版本。')
+                elif node.script_enabled and node.script_error:
+                    issues.append(f'「{node.name}」脚本同步失败：{node.script_error}')
+                elif any(c.get('script') and c['script']['commit'] != node.script_commit for c in snapshots):
+                    reason = '等待节点同步，请刷新后重新预检' if node.script_enabled else '请在执行节点中启用传统自动化并下载新版执行器'
+                    issues.append(f'「{node.name}」{reason}。')
+            if not any(map(needs_ai, snapshots)):
+                preparation = None
         if attrs['explorations']:
             available = {case['module'] for case in snapshots if case['module'].strip()}
             for spec in attrs['explorations']:
@@ -314,6 +363,7 @@ class TaskInput(AutomationScopeInput):
 
 def case_metadata(case):
     return {**{key: case[key] for key in ('id', 'title', 'module', 'expected')},
+            'script': case.get('script'),
             'has_yaml': bool(case.get('midscene_yaml')),
             'has_preconditions': bool((case.get('preconditions') or '').strip()),
             'preparation': case.get('policy', {}).get('preparation'),
@@ -352,8 +402,16 @@ class AutomationTaskViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
     filterset_fields = ['project', 'status', 'node']
     search_fields = ['name', 'node_name', 'plan_name']
 
+    @action(detail=False, methods=['get', 'post'])
+    def assets(self, request):
+        return script_assets.assets(request)
+
+    @staticmethod
+    def routing(cases):
+        return hashlib.sha256(json.dumps([(c['id'], c.get('script')) for c in cases], sort_keys=True).encode()).hexdigest()
+
     def scoped_tasks(self):
-        return AutomationTask.objects.filter(project__in=accessible_projects(self.request.user))
+        return AutomationTask.objects.filter(creator_scope(self.request.user), project__in=accessible_projects(self.request.user))
 
     def scoped_reports(self):
         return self.scoped_tasks().filter(report_deleted_at__isnull=True, started_at__isnull=False)
@@ -454,14 +512,15 @@ class AutomationTaskViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
         rows = []
         for case in data['cases']:
             row = case_metadata(case)
-            if targets and case['actions'] and (case['policy']['verification'] != 'step' or
+            if needs_ai(case) and targets and case['actions'] and (case['policy']['verification'] != 'step' or
                                                  len(case['actions']) == len(case['assertions'])):
                 row['midscene_yaml'] = build_yaml(case)
             rows.append(row)
         recovery = data['page_recovery']
         if recovery:
             recovery = dict(recovery, unsupported=[n.name for n in data['nodes'] if not supports_page_recovery(n)])
-        return Response({'cases': rows, 'issues': data['issues'], 'page_recovery': recovery})
+        return Response({'cases': rows, 'issues': data['issues'], 'page_recovery': recovery,
+                         'routing': self.routing(rows)})
 
     @transaction.atomic
     def create(self, request):
@@ -471,6 +530,8 @@ class AutomationTaskViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
             raise ValidationError({'cases': issues})
         nodes = data.pop('nodes')
         cases = data.pop('cases')
+        if request.data.get('execution_mode', 'ai') != 'ai' and request.data.get('routing') != self.routing(cases):
+            raise TaskConflict('脚本关联或版本已变化，请重新预检。')
         recovery = data.pop('page_recovery')
         # One immutable set of cases, with independent queues, leases and evidence per node.
         tasks = [AutomationTask.objects.create(
@@ -595,6 +656,8 @@ class AutomationTaskViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
             task.status == AutomationTask.Status.CANCELLED and task.started_at
         ):
             raise TaskConflict('仅可重跑已完成、中断或手动停止的任务。')
+        if task.node_id and not ExecutionNode.objects.filter(accessible_node_filter(request.user), pk=task.node_id).exists():
+            raise ValidationError({'node': '无权使用原执行节点，请使用自己的节点新建任务。'})
         if not task.node or node_block_reason(task.node):
             raise ValidationError({'node': '请先恢复原执行节点。'})
         if not task.version or task.version.project_id != task.project_id or task.version.category != EXECUTION_LIBRARY:
@@ -610,8 +673,14 @@ class AutomationTaskViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
             raise ValidationError({'node': issue})
         if not task.android_target and requires_midscene(cases) and not task.node.agent_version.endswith('/midscene-desktop'):
             raise ValidationError({'node': '请在原节点启动新版 Midscene 桌面执行器。'})
+        if needs_takeover(cases) and not supports_takeover(task.node):
+            raise ValidationError({'node': '混合执行失败后转 AI 需要执行器 v1.47.0 或以上版本。'})
+        if not script_assets.scripts_available(task.project, cases):
+            raise ValidationError({'node': '原脚本仓库已移除或切换，请使用当前仓库新建任务。'})
+        if any(c.get('script') and c['script']['commit'] != task.node.script_commit for c in cases):
+            raise ValidationError({'node': '节点脚本版本与原任务不符，请恢复原版本或新建任务。'})
         if supports_yaml(task.node, native=True):
-            cases = [freeze_yaml(c, native=True) for c in cases]
+            cases = [c if not needs_ai(c) else freeze_yaml(c, native=True) for c in cases]
         elif any(c.get('midscene_yaml') for c in cases) or (request.data.get('midscene_yaml') is True
                 and task.node.agent_version.endswith(('/midscene-desktop', '/midscene-android'))):
             raise ValidationError({'node': '重跑 YAML 需要 Midscene Test 执行器 1.25 或更高版本，请重启执行器。'})
@@ -646,6 +715,8 @@ class WorkerView(APIView):
 
 def worker_case_payload(cases):
     """Share each published revision within this claim, leaving stored snapshots intact."""
+    if any(c.get('script') for c in cases):
+        return {'cases': cases}
     catalog, indexes, items = [], {}, []
     for case in cases:
         refs = []
@@ -698,6 +769,8 @@ class WorkerClaimView(WorkerView):
                             **scope).order_by('id').first()
         if not task:
             return Response(status=status.HTTP_204_NO_CONTENT)
+        if any(c.get('script') for c in task.cases) and not script_assets.scripts_available(task.project, task.cases):
+            raise TaskConflict('排队任务的脚本仓库已移除或切换，请取消原任务并重新创建。')
         if task.android_target != node.android_target or task.windows_launch != node.windows_launch:
             raise TaskConflict('排队任务的执行目标已变更，请取消原任务。')
         if not node.android_target and requires_midscene(task.cases) and target.get('engine') != 'midscene-desktop':
@@ -710,7 +783,15 @@ class WorkerClaimView(WorkerView):
         platform_model = request.data.get('model_source') == 'platform' and request.data.get('engine') in (
             'midscene-desktop', 'midscene-android',
         )
+        if any(c.get('script') for c in task.cases) and (
+                request.data.get('script_project') != task.project_id or request.data.get('engine') != 'midscene-desktop'):
+            raise TaskConflict('该节点未启用当前项目的脚本仓库，请检查执行器配置。')
+        if node.script_enabled and any(c.get('script') and c['script']['commit'] != request.data.get('script_commit')
+                                       for c in task.cases):
+            raise TaskConflict('任务脚本版本未就绪，请等待节点同步。')
         native = yaml_worker and platform_model and request.data.get('midscene_test') == NATIVE_FORMAT
+        if needs_takeover(task.cases) and (not native or request.data.get('script_ai_fallback') is not True):
+            raise TaskConflict('混合执行失败后转 AI 需要执行器 v1.47.0 或以上版本。')
         if any(c.get('policy', {}).get('page_recovery') for c in task.cases) and (
                 not native or request.data.get('page_recovery') is not True):
             raise TaskConflict('任务要求在用例开始前检查并恢复页面，请升级到 Midscene 执行器 1.36 或更高版本。')
@@ -753,10 +834,10 @@ class WorkerClaimView(WorkerView):
             raise TaskConflict(f'任务要求自动准备前置条件，请重启 1.{minor} 或更高版本的 Midscene 执行器。')
         if any(spec['rounds'] > 1 for spec in task.explorations) and request.data.get('exploration_rounds') is not True:
             raise TaskConflict('任务包含多轮探索，请重启 1.15 或更高版本的 Midscene 执行器。')
-        vision_model = runner_model(current_vision_model(), node) if platform_model else None
+        vision_model = runner_model(current_vision_model(), node) if platform_model and any(map(needs_ai, task.cases)) else None
         # Upgrade previously queued cases from their frozen inputs, not from the live test case.
         if yaml_worker:
-            task.cases = [freeze_yaml(c, android=bool(node.android_target), native=native) for c in task.cases]
+            task.cases = [c if not needs_ai(c) else freeze_yaml(c, android=bool(node.android_target), native=native) for c in task.cases]
         lease = secrets.token_urlsafe(24)
         now = timezone.now()
         try:

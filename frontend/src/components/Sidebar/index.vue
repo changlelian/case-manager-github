@@ -60,6 +60,7 @@ const menu = [
   {
     path: '/automation', title: 'AI自动化', icon: 'skill', children: [
       { path: '/automation/application-skills', ...skillLabels.application, icon: 'dict' },
+      { path: '/automation/assets', title: '自动化资产', icon: 'execution-plan', help: '查看 Git 脚本、关联执行库用例，按版本复用。' },
       { path: '/automation/plans', title: '执行计划', icon: 'execution-plan', help: '从项目执行库版本选择自动化用例，解析并审核后形成执行计划；审核通过的计划可以创建执行任务。' },
       { path: '/automation/tasks', title: '自动执行', icon: 'auto-execution', help: '创建或从执行计划启动自动化任务，选择执行节点运行用例，查看执行进度与日志。' },
       { path: '/automation/reports', title: '测试报告', icon: 'test-report', help: '每次执行单独记录，可按用例查看 Midscene.js 报告。旧记录使用已保存的日志和截图回放。' },
@@ -76,6 +77,7 @@ const menu = [
     path: '/settings', title: '系统设置', icon: 'system', children: [
       { path: '/settings/notification', title: '通知设置', icon: 'message' },
       { path: '/settings/api-keys', title: 'API Key 管理', icon: 'dict' },
+      { path: '/settings/git-repositories', title: 'Git 仓库管理', icon: 'server' },
       { path: '/settings/ai-models', title: 'AI 模型管理', icon: 'server' },
       { path: '/settings/ai-skills', title: 'AI 技能管理', icon: 'skill' }
     ]

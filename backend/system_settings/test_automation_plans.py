@@ -38,6 +38,7 @@ class AutomationPlanTests(DjangoTestCase):
         )
         token, digest = issue_credential()
         self.node = ExecutionNode.objects.create(
+            created_by=self.user,
             name='节点', platform='windows', location='workstation', environments=['simulator'],
             credential_hash=digest, last_seen_at=timezone.now(), agent_version='automation-runner/1.1/midscene-desktop',
         )
@@ -70,6 +71,22 @@ class AutomationPlanTests(DjangoTestCase):
 
     def task(self, **extra):
         return dict(self.scope, name='回归任务', plan=self.id, node=self.node.pk, plan_revision=self.revision) | extra
+
+    def test_private_approved_plan_cannot_be_submitted_by_project_peer(self):
+        self.create()
+        self.parse()
+        self.post('approve')
+        peer = self.make_tester('peer')
+        self.project.members.add(peer)
+        ExecutionNode.objects.filter(pk=self.node.pk).update(created_by=peer)
+        self.client.force_authenticate(peer)
+        self.assertEqual(self.client.get(self.plans).data['count'], 0)
+        self.assertEqual(self.client.get(self.path).status_code, 404)
+        for url in (self.tasks, self.tasks + 'preview/'):
+            self.assertEqual(self.client.post(url, self.task(), format='json').status_code, 404)
+        peer.role = 'admin'
+        self.assertEqual(self.client.get(self.path).status_code, 200)
+        self.assertEqual(self.client.post(self.tasks, self.task(), format='json').status_code, 201)
 
     def test_failure_strategy_is_reviewed_frozen_and_reused_for_retry(self):
         self.body['cases'].append(self.make_case('检查结果').pk)
@@ -293,6 +310,7 @@ class AutomationPlanTests(DjangoTestCase):
         self.post('approve')
         _, digest = issue_credential()
         other = ExecutionNode.objects.create(
+            created_by=self.user,
             name='服务器二', platform='windows', location='server', environments=['hardware'],
             credential_hash=digest, last_seen_at=timezone.now(), agent_version='automation-runner/1.3/midscene-desktop',
             windows_project=self.project, windows_launch={'path': r'D:\测试\client.exe'},
@@ -365,7 +383,7 @@ class AutomationPlanTests(DjangoTestCase):
         self.assertEqual(self.client.get(self.tasks + 'nodes/').data, [])
         result = self.client.post(self.tasks, self.body | {'node': self.node.pk}, format='json')
         self.assertEqual(result.status_code, 400)
-        self.assertIn('当前项目', result.data['node'][0])
+        self.assertIn('无权使用', result.data['node'][0])
 
     def test_android_target_pinned_from_registration_to_report(self):
         admin = APIClient()
@@ -378,7 +396,7 @@ class AutomationPlanTests(DjangoTestCase):
                     android_serial='emulator-5554', android_project=self.project.pk, android_package='com.example.test')
         for attrs in [{'android_serial': ''}, {'android_package': 'invalid package'}, {'android_project': None}]:
             self.assertEqual(admin.post(path, body | attrs, format='json').status_code, 400)
-        result = admin.post(path, body, format='json')
+        result = self.client.post(path, body, format='json')
         self.assertEqual(result.status_code, 201, result.data)
         self.assertEqual(admin.post(path, body | {'name': '重复'}, format='json').status_code, 400)
         key = result.data['id']
@@ -432,7 +450,7 @@ class AutomationPlanTests(DjangoTestCase):
         self.post('approve')
         result = self.client.post(self.tasks, self.task(), format='json')
         self.assertEqual(result.status_code, 400)
-        self.assertIn('当前项目', result.data['node'][0])
+        self.assertIn('无权使用', result.data['node'][0])
 
     def test_guard_rules_do_not_lock_review_to_final_verification(self):
         self.skill.revisions[0]['rules'] = {'ready_condition': '窗口就绪', 'forbidden_actions': '禁止删除'}

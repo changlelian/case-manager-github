@@ -91,10 +91,12 @@ def package_version(path):
 
 
 def stream_package(source, node, origin, host, ticket):
+    from .script_packages import public_key
     launch = node.windows_launch
     target = [launch['path'], *launch['arguments']] if launch else []
     record = json.dumps({
         'origin': origin, 'id': node.pk, 'ticket': ticket, 'platform': node.platform,
+        **({'scriptKey': public_key()} if node.platform == 'windows' and public_key() else {}),
         'targetHash': hashlib.sha256(json.dumps(target, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest(),
     }, separators=(',', ':')).encode()
     footer = record + struct.pack('<I', len(record)) + b'CMNODE01'

@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { runScript, scriptProject, scriptCommit } from './script-engine.mjs'
 import { createDesktop, createSimulator, StepTimeoutError } from './executors.mjs'
 import { taskCases } from './skill-context.mjs'
 import { nativeFormat, readNativeCase } from './midscene-test.mjs'
@@ -193,12 +194,13 @@ export async function runTask(config, task, services = {}) {
     const snapshots = taskCases(task)
     const cases = []
     for (const snapshot of snapshots) {
-      cases.push(config.engine === 'simulator' ? snapshot :
+      cases.push(snapshot.script || config.engine === 'simulator' ? snapshot :
         await readNativeCase(snapshot, config.engine === 'midscene-android'))
     }
     const moduleFinished = explorationSchedule(cases, task.explorations)
     let modelOptions
-    if (config.engine !== 'simulator') {
+    async function ensureModel() {
+      if (config.engine === 'simulator' || modelOptions) return
       modelOptions = platformModelOptions(task.vision_model, async (completion, modelSignal, timeoutMs) => {
         // A rejected credential/configuration must not be sent again by an SDK retry.
         if (modelFailure && !modelRetryReason(modelFailure)) throw modelFailure
@@ -238,8 +240,10 @@ export async function runTask(config, task, services = {}) {
       })
       await event({ step: '加载平台模型', actual: `${task.vision_model.name} · ${task.vision_model.family}` })
     }
-    async function openSession(restarting = false, sessionSignal = signal) {
+    async function openSession(restarting = false, sessionSignal = signal, fromScript = false) {
       await checkControl()
+      sessionSignal.throwIfAborted()
+      await ensureModel()
       sessionSignal.throwIfAborted()
       lastFrame = undefined
       if (android) {
@@ -252,7 +256,20 @@ export async function runTask(config, task, services = {}) {
         if (!restarting) await event({ step: '启动 Android App', actual: `${androidTarget.package} 已进入前台`, screenshot: await screenshot() })
         return
       }
-      app = await (services.startWindowsApp ?? startWindowsApp)(config, task, sessionSignal)
+      const launch = services.startWindowsApp ?? startWindowsApp
+      const launchTask = fromScript ? { ...task, failure_strategy: 'restart' } : task
+      app = await launch(config, launchTask, sessionSignal)
+      // A script may already have shut down its client. Otherwise close only the captured instance.
+      if (fromScript && app?.reused) {
+        await checkControl()
+        sessionSignal.throwIfAborted()
+        await app.closeForRestart()
+        app = undefined
+        await checkControl()
+        sessionSignal.throwIfAborted()
+        app = await launch(config, launchTask, sessionSignal)
+      }
+      if (fromScript && !app) throw new Error('未能启动配置的 Windows 软件。')
       if (restarting && app?.reused) throw new Error('检测到另一个运行实例，未能确认软件已重新启动。')
       if (app && !restarting) {
         await event({ step: app.reused ? '复用已运行的软件' : '启动 Windows 软件', actual: config.windowsLaunch.path })
@@ -304,9 +321,17 @@ export async function runTask(config, task, services = {}) {
         throw error
       }
     }
-    await openSession()
+    if (!cases[0]?.script) await openSession()
     for (const [index, testCase] of cases.entries()) {
       signal.throwIfAborted()
+      if (testCase.script && executor) {
+        await executor.close()
+        if (testCase.script.ai_fallback && app?.closeForRestart) await app.closeForRestart()
+        else await app?.close?.()
+        executor = app = lastFrame = undefined
+      } else if (!testCase.script && !executor) {
+        await openSession()
+      }
       preparationModelTimeout = false
       modelFailure = undefined
       const controller = new AbortController()
@@ -314,6 +339,7 @@ export async function runTask(config, task, services = {}) {
       activeCase = { id: testCase.id, controller, signal: caseSignal }
       applyControl(await update('start_case', { case_id: testCase.id }))
       let result
+      let takeover = false
       const retry = strategy === 'retry' ? {
         allowed: () => !caseSignal.aborted && (!modelFailure || !!modelRetryReason(modelFailure)),
         async restart(failure) {
@@ -336,11 +362,56 @@ export async function runTask(config, task, services = {}) {
       } : undefined
       try {
         caseSignal.throwIfAborted()
-        const checked = await executor.execute(testCase, async data => {
+        if (testCase.script) {
+          await event({ step: '执行仓库脚本', actual: testCase.script.key + ' · ' + testCase.script.commit.slice(0, 8) +
+            ' · ' + testCase.script.file }, testCase.id)
+        }
+        let checked
+        let aiCase = testCase
+        if (testCase.script) {
           caseSignal.throwIfAborted()
-          await event({ ...data, screenshot: data.screenshot ?? await screenshot() }, testCase.id)
+          try {
+            checked = await (services.runScript ?? runScript)(config, testCase.script, caseSignal,
+              row => event(row, testCase.id))
+          } catch (error) {
+            caseSignal.throwIfAborted()
+            if (!testCase.script.ai_fallback) throw error
+            checked = { outcome: 'error', actual: error.message }
+          }
           caseSignal.throwIfAborted()
-        }, caseSignal, value => { preparationSignal = value }, retry, () => polling)
+          if (testCase.script.ai_fallback && ['failed', 'error', 'blocked', 'uncertain'].includes(checked.outcome)) {
+            await event({ ...checked, step: '传统脚本执行结果', is_result: false }, testCase.id)
+            await checkControl()
+            caseSignal.throwIfAborted()
+            const { script, ...snapshot } = testCase
+            aiCase = await readNativeCase(snapshot, false)
+            await ensureModel()
+            caseSignal.throwIfAborted()
+            await event({ step: '准备重启软件', actual: '传统脚本未通过，重启后由 AI 从前置条件开始执行。' }, testCase.id)
+            caseSignal.throwIfAborted()
+            try {
+              await openSession(true, caseSignal, true)
+              await checkControl()
+              caseSignal.throwIfAborted()
+            } catch (error) {
+              caseSignal.throwIfAborted()
+              requiresReview = true
+              message = '软件重启或就绪检查失败，未执行 AI 用例。' + error.message
+              await event({ step: '重启软件失败', outcome: 'error', actual: message }, testCase.id)
+              throw error
+            }
+            takeover = true
+            await event({ step: '重启软件完成', actual: '软件已就绪，AI 接管本条用例。', screenshot: await screenshot() }, testCase.id)
+          }
+        }
+        if (!testCase.script || takeover) {
+          caseSignal.throwIfAborted()
+          checked = await executor.execute(aiCase, async data => {
+            caseSignal.throwIfAborted()
+            await event({ ...data, screenshot: data.screenshot ?? await screenshot() }, testCase.id)
+            caseSignal.throwIfAborted()
+          }, caseSignal, value => { preparationSignal = value }, retry, () => polling)
+        }
         caseSignal.throwIfAborted()
         result = { ...checked, outcome: checked.outcome ?? (checked.passed ? 'passed' : 'failed') }
       } catch (error) {
@@ -353,6 +424,7 @@ export async function runTask(config, task, services = {}) {
       }
       const image = caseSignal.aborted ? undefined : result.screenshot ?? await screenshot()
       const { unsettled, ...verdict } = result
+      if (takeover) verdict.actual = 'AI 接管 · ' + (verdict.actual || verdict.outcome)
       const receipt = await event({ ...verdict, step: '用例结果', is_result: true, screenshot: image }, testCase.id)
       // The server may have recorded a manual stop during the final screenshot.
       const outcome = receipt.case_outcome ?? result.outcome
@@ -377,7 +449,7 @@ export async function runTask(config, task, services = {}) {
         }
         if (next && preparationModelTimeout) {
           await event({ step: '跳过重启', actual: '前置准备的模型请求超时，保留应用环境继续下一条用例。' }, testCase.id)
-        } else if (next) {
+        } else if (next && (!testCase.script || takeover) && !next.script) {
           try {
             await restartFor(testCase, next, image, signal)
           } catch (error) {
@@ -448,6 +520,11 @@ export function buildClaim(config) {
   const claim = android ? { engine: config.engine, target: config.target }
     : { project: config.project, engine: config.engine, windows_launch: config.windowsLaunch }
   if (config.engine !== 'simulator') {
+    if (scriptProject(config)) {
+      claim.script_ai_fallback = true
+      claim.script_project = scriptProject(config)
+      claim.script_commit = scriptCommit(config)
+    }
     claim.model_source = 'platform'
     claim.skill_catalog = true
     claim.platform_skill = true
@@ -472,6 +549,7 @@ export function stopRunner() { exit.abort() }
 export async function runWorker(config, { report = () => {}, sync } = {}) {
   let online = false
   let working = false
+  let claiming = false
   let refreshing = false
   const android = config.engine === 'midscene-android'
   const sendHeartbeat = body => retryPlatform('节点心跳',
@@ -484,14 +562,16 @@ export async function runWorker(config, { report = () => {}, sync } = {}) {
       target = await sendHeartbeat()
       await checkAndroidTarget(target)
     }
-    await sendHeartbeat({ hostname: hostname(), agent_version: `automation-runner/${runnerVersion}/${config.engine}`, target,
+    await sendHeartbeat({ hostname: hostname(), script_commit: scriptCommit(config), script_error: config.scriptError, agent_version: `automation-runner/${runnerVersion}/${config.engine}`, target,
       windows_launch: config.windowsLaunch, project: config.project })
     config.target = target
     online = true
-    if (!working) report({ state: 'online', message: config.engine === 'heartbeat' ? '仅心跳，不领取测试任务' : '等待平台下发任务' })
+    if (!working) report({ state: 'online', message: config.engine === 'heartbeat' ? '仅心跳，不领取测试任务' :
+      config.scriptError ? '仅 AI · ' + config.scriptError : config.script ?
+        '脚本已同步 ' + config.script.commit.slice(0, 8) + ' · 等待任务' : '等待平台下发任务' })
   }
   const refresh = async (initial = false) => {
-    if (refreshing || exit.signal.aborted) return
+    if (claiming || refreshing || exit.signal.aborted) return
     refreshing = true
     try { await heartbeat() }
     catch (error) {
@@ -514,12 +594,14 @@ export async function runWorker(config, { report = () => {}, sync } = {}) {
         continue
       }
       const claim = buildClaim(config)
+      claiming = true
       const task = await request(config, 'worker/claim/', claim).catch(error => {
         if ([401, 403].includes(error.status)) throw error
         report({ state: 'error', message: '领单失败，' + error.message })
         console.error('领单失败：', error.message)
         return null
       })
+      claiming = false
       if (task) {
         working = true
         report({ state: 'working', message: '任务 #' + task.id + ' · ' + task.version_name + ' · ' + task.cases.length + ' 条用例' })

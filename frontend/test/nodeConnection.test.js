@@ -11,9 +11,9 @@ test('download buttons show each server bundle version separately from the last 
   assert.equal(runnerDownloadLabel('linux'), '下载 Linux 版')
 })
 
-test('execution node management is available to administrators and test managers only', () => {
+test('execution node management is available to administrators, test managers and testers', () => {
   for (const role of ['admin', 'manager', 'tester', 'member', null]) {
-    assert.equal(canAccessRoute(executionNodeAccess, role), ['admin', 'manager'].includes(role))
+    assert.equal(canAccessRoute(executionNodeAccess, role), ['admin', 'manager', 'tester'].includes(role))
   }
 })
 

@@ -1,3 +1,4 @@
+from .git_repositories import GitRepositories
 from django.urls import include, path
 from rest_framework.routers import SimpleRouter
 
@@ -5,7 +6,7 @@ from .application_skills import ApplicationSkillViewSet
 from .automation_plans import AutomationPlanViewSet
 from .automation_reports import WorkerReportView
 from .automation_tasks import AutomationTaskViewSet, WorkerClaimView, WorkerUpdateView, WorkerVisionView
-from .execution_nodes import DesktopSettingsView, ExecutionNodeConnectView, ExecutionNodeHeartbeatView, ExecutionNodeViewSet
+from .execution_nodes import ScriptDownloadView, DesktopSettingsView, ExecutionNodeConnectView, ExecutionNodeHeartbeatView, ExecutionNodeViewSet
 
 
 router = SimpleRouter()
@@ -15,6 +16,8 @@ router.register('tasks', AutomationTaskViewSet, basename='automation-task')
 router.register('plans', AutomationPlanViewSet, basename='automation-plan')
 
 urlpatterns = [
+    path('git-repositories/', GitRepositories.as_view(), name='git-repositories'),
+    path('worker/desktop/scripts/<slug:commit>/', ScriptDownloadView.as_view()),
     path('worker/desktop/', DesktopSettingsView.as_view(), name='worker-desktop'),
     path('worker/connect/', ExecutionNodeConnectView.as_view(), name='execution-node-connect'),
     path('heartbeat/', ExecutionNodeHeartbeatView.as_view(), name='execution-node-heartbeat'),

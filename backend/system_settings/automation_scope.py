@@ -30,6 +30,12 @@ class CanRunAutomation(permissions.BasePermission):
         return request.user.is_superuser or request.user.role in ('admin', 'manager', 'tester')
 
 
+def creator_scope(user):
+    if user.is_superuser or user.role == 'admin':
+        return Q()
+    return Q(created_by_id=user.pk) if user.pk else Q(pk__in=[])
+
+
 def accessible_projects(user):
     if user.is_superuser or user.role == 'admin':
         return Project.objects.all()

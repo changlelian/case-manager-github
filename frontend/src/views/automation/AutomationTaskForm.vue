@@ -77,6 +77,14 @@
             </el-dropdown>
           </div>
         </div>
+        <el-form-item label="执行方式">
+          <el-radio-group v-model="form.mode">
+            <el-radio-button value="ai">AI 执行</el-radio-button>
+            <el-radio-button value="hybrid">混合执行</el-radio-button>
+            <el-radio-button value="script">仅脚本</el-radio-button>
+          </el-radio-group>
+          <p v-if="form.mode !== 'ai'" class="notice">仅使用当前版本已确认的脚本。{{ form.mode === 'hybrid' ? '脚本失败或异常时，重启软件后由 AI 从前置条件开始执行，最终以 AI 结果为准。重启不会撤销已写入的数据。未关联的用例直接由 AI 执行。' : '缺少关联时无法提交，脚本失败后不切换 AI。' }}</p>
+        </el-form-item>
         <div class="task-fields">
           <el-form-item class="node-field" :class="{ 'full-width': isAndroid && !needsDevice }" label="执行节点（可多选）" required>
             <el-select v-model="form.nodes" multiple collapse-tags collapse-tags-tooltip :max-collapse-tags="2" filterable clearable aria-label="执行节点"
@@ -184,9 +192,13 @@
       </template>
       <el-table :data="preview.cases" border size="small" max-height="190">
         <el-table-column prop="title" label="用例" min-width="190" />
+        <el-table-column v-if="form.mode !== 'ai'" label="执行方式" width="156">
+          <template #default="{ row }"><el-tag :type="row.script ? 'success' : 'info'">{{ row.script?.key || (form.mode === 'script' ? '未关联' : 'AI') }}</el-tag>
+            <div v-if="row.script">{{ row.script.commit.slice(0, 8) }}<div v-if="row.script.ai_fallback">失败 → 重启 → AI</div></div></template>
+        </el-table-column>
         <el-table-column label="前置准备" width="142">
           <template #default="{ row }">
-            <span v-if="row.preparation">{{ row.preparation.planner === 'midscene' ? 'Midscene' : '自动' }} · 每条 {{ row.preparation.timeout_seconds }} 秒 / {{ row.preparation.max_actions }} 次</span>
+            <span v-if="row.script && !row.script.ai_fallback">由脚本准备</span><span v-else-if="row.preparation">{{ row.preparation.planner === 'midscene' ? 'Midscene' : '自动' }} · 每条 {{ row.preparation.timeout_seconds }} 秒 / {{ row.preparation.max_actions }} 次</span>
             <span v-else>{{ row.has_preconditions ? '仅检查前置条件' : '—' }}</span>
             <div v-if="row.preparation?.skill_scope">按 Skill 自动准备 {{ row.preparation.skill_scope.ip || '' }}</div>
             <div v-else-if="row.preparation?.sensor">首次连接时仅允许 {{ row.preparation.sensor.ip || '唯一授权设备，多台时停止' }}</div>
@@ -198,7 +210,7 @@
           <template #default="{ row }">{{ row.skills.map(skill => `${skill.name} · 修订 ${skill.number}`).join('、') || '—' }}</template>
         </el-table-column>
         <el-table-column label="验证方式" width="124">
-          <template #default="{ row }">{{ verificationLabels[row.verification] || '跟随执行器' }}</template>
+          <template #default="{ row }">{{ row.script?.ai_fallback ? '脚本优先，失败转 AI' : row.script ? '脚本断言' : verificationLabels[row.verification] || '跟随执行器' }}</template>
         </el-table-column>
         <el-table-column v-if="preview.cases.some(item => item.midscene_yaml)" label="执行脚本" width="120">
           <template #default="{ row }">
@@ -272,7 +284,7 @@ import { getTestDevices } from '@/api/testDevices'
 
 const props = defineProps({ modelValue: Boolean, projects: Array, nodes: Array, initial: Object, refreshingNodes: Boolean })
 const emit = defineEmits(['update:modelValue', 'created', 'refresh-nodes'])
-const form = reactive({ name: '', project: null, version: null, nodes: [], device: null, cases: [], explorations: [] })
+const form = reactive({ mode: 'ai', name: '', project: null, version: null, nodes: [], device: null, cases: [], explorations: [] })
 const loading = ref(false)
 const saving = ref(false)
 const checking = ref(false)
@@ -318,7 +330,7 @@ const modelSettings = computed(() => {
   }
   return [...groups.values()]
 })
-const visionModel = computed(() => modelSettings.value[0]?.model)
+const visionModel = computed(() => form.mode === 'script' ? undefined : modelSettings.value[0]?.model)
 const hasWindowInput = computed(() => selectedNodes.value.some(node => {
   const match = /^automation-runner\/1\.(\d+)(?:\.\d+)?\/midscene-desktop$/.exec(node.agent_version)
   return match && Number(match[1]) >= 5
@@ -441,7 +453,7 @@ function initialize() {
   const version = versions.value.find(item => item.id === props.initial?.version)
   const node = plan && midsceneNode ? midsceneNode : defaultNode.value
   Object.assign(form, {
-    name: plan?.name ?? '', version: version?.id ?? versions.value[0]?.id, explorations: [],
+    mode: 'ai', name: plan?.name ?? '', version: version?.id ?? versions.value[0]?.id, explorations: [],
     nodes: node ? [node.id] : [],
     device: deviceIds.size === 1 ? [...deviceIds][0] : null,
     cases: plan ? plan.items.map(item => item.id) : version ? [...new Set(props.initial?.cases)] : [],
@@ -512,7 +524,7 @@ function toggleModule(row, selected) {
 
 function data() {
   const base = { project: form.project, version: form.version, name: form.name.trim(), device: form.device || null,
-    explorations: specs.value, midscene_yaml: true,
+    explorations: specs.value, midscene_yaml: true, execution_mode: form.mode, routing: preview.value?.routing,
     ...(parallel.value ? { nodes: [...form.nodes] } : { node: form.nodes[0] }) }
   if (props.initial?.plan) {
     const plan = props.initial.plan
@@ -563,6 +575,9 @@ async function checkTask() {
   try {
     const result = await previewAutomationTask(data())
     if (revision === selectionRevision && props.modelValue) {
+      if (form.mode === 'hybrid' && result.cases.some(c => c.script && !c.script.ai_fallback)) {
+        result.issues.push('平台后端尚未启用脚本失败后转 AI，请更新并重启后端服务再预检。')
+      }
       preview.value = result
       checkedBefore.value = true
       await nextTick()

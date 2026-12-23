@@ -14,6 +14,10 @@ class SystemSetting(models.Model):
 
 
 class ExecutionNode(models.Model):
+    # Legacy nodes and nodes whose creator was removed remain admin-only.
+    created_by = models.ForeignKey('accounts.User', on_delete=models.SET_NULL, null=True,
+                                   related_name='+', editable=False)
+
     class Location(models.TextChoices):
         WORKSTATION = 'workstation', '本机工作站'
         SERVER = 'server', '服务器'
@@ -32,6 +36,9 @@ class ExecutionNode(models.Model):
     platform = models.CharField(max_length=12, choices=Platform.choices)
     windows_project = models.ForeignKey('projects.Project', on_delete=models.SET_NULL, null=True, blank=True,
                                         related_name='+')
+    script_enabled = models.BooleanField(default=False)
+    script_error = models.CharField(max_length=240, blank=True, default='')
+    script_commit = models.CharField(max_length=40, blank=True, default="")
     windows_launch = models.JSONField(null=True, blank=True)
     android_project = models.ForeignKey('projects.Project', on_delete=models.SET_NULL, null=True, blank=True)
     android_serial = models.CharField(max_length=128, unique=True, null=True, blank=True)
@@ -286,3 +293,73 @@ class AutomationElement(models.Model):
         constraints = [
             models.UniqueConstraint(fields=['project', 'version', 'node', 'key'], name='automation_element_scope'),
         ]
+
+
+class ScriptSource(models.Model):
+    hidden_local = models.JSONField(default=list, blank=True)
+    project = models.OneToOneField('projects.Project', on_delete=models.CASCADE)
+    alias = models.CharField(max_length=100)
+
+
+class ScriptRelease(models.Model):
+    source_key = models.CharField(max_length=64, blank=True, default="")
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE)
+    commit = models.CharField(max_length=64)
+    repository = models.CharField(max_length=180)
+    catalog = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class ScriptBinding(models.Model):
+    release = models.ForeignKey(ScriptRelease, on_delete=models.CASCADE)
+    version = models.ForeignKey('projects.Version', on_delete=models.CASCADE)
+    key = models.CharField(max_length=128)
+    fingerprint = models.CharField(max_length=64)
+    title = models.CharField(max_length=255)
+    reviewer = models.CharField(max_length=160)
+    confirmed_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['release', 'version', 'key'], name='unique_asset_key'),
+            models.UniqueConstraint(fields=['release', 'version', 'fingerprint'], name='unique_asset_case'),
+        ]
+
+
+class GitRepository(models.Model):
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE)
+    name = models.CharField(max_length=90)
+    url = models.CharField(max_length=500)
+    branch = models.CharField(max_length=160, default='main')
+    username = models.CharField(max_length=120, blank=True)
+    secret = models.TextField(blank=True)
+    auto = models.BooleanField(default=False)
+    revision = models.CharField(max_length=64, blank=True)
+    checked = models.DateTimeField(null=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    @property
+    def alias(self):
+        return f'git:{self.pk}'
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['project', 'name'], name='git_repo_name'),
+            models.UniqueConstraint(fields=['project', 'url', 'branch'], name='git_repo_remote'),
+        ]
+
+
+class GitSync(models.Model):
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE)
+    repo = models.ForeignKey(GitRepository, on_delete=models.SET_NULL, null=True)
+    alias = models.CharField(max_length=100)
+    name = models.CharField(max_length=100)
+    action = models.CharField(max_length=30)
+    status = models.CharField(max_length=20, default='queued', db_index=True)
+    message = models.CharField(max_length=300, blank=True)
+    revision = models.CharField(max_length=64, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    started = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['project'], condition=models.Q(status__in=['queued','running']), name='git_project_one_sync')]

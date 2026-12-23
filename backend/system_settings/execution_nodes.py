@@ -20,11 +20,10 @@ from rest_framework.views import APIView
 
 from accounts.permissions import IsPasswordChangeDone
 
-from . import runtime_cache
-from .automation_scope import BatchDeleteInput, TaskConflict, accessible_projects
+from . import runtime_cache, script_packages
+from .automation_scope import BatchDeleteInput, CanRunAutomation, TaskConflict, accessible_projects, creator_scope
 from .models import AutomationTask, ExecutionNode, ExecutionNodeAccess
 from .runner_packages import package_path, package_source, package_version, platform_origin, stream_package
-from .views import IsSystemAdmin
 
 
 HEARTBEAT_INTERVAL = 30
@@ -36,16 +35,13 @@ ENROLLMENT_TIMEOUT = timedelta(minutes=30)
 UNFINISHED = (AutomationTask.Status.QUEUED, AutomationTask.Status.RUNNING, AutomationTask.Status.CANCELLING)
 
 
-class CanManageExecutionNodes(IsSystemAdmin):
-    def has_permission(self, request, view):
-        return super().has_permission(request, view) or getattr(request.user, 'role', '') == 'manager'
-
-
 def accessible_node_filter(user):
-    # Nodes without a configured launch target are shared across projects.
+    if user.is_superuser or user.role == 'admin':
+        return Q()
     projects = accessible_projects(user)
     return (
-        (~Q(platform=ExecutionNode.Platform.ANDROID) | Q(android_project__in=projects))
+        creator_scope(user)
+        & (~Q(platform=ExecutionNode.Platform.ANDROID) | Q(android_project__in=projects))
         & (Q(windows_launch__isnull=True) | Q(windows_project__in=projects))
     )
 
@@ -128,18 +124,24 @@ class ExecutionNodeSerializer(serializers.ModelSerializer):
                                              error_messages={'invalid': '请填写应用包名，例如 com.example.app。'})
     environments = serializers.ListField(child=serializers.ChoiceField(choices=ExecutionNode.Environment.choices),
                                          allow_empty=False)
+    creator_name = serializers.CharField(source='created_by.username', read_only=True, default='')
+    script_target = serializers.SerializerMethodField()
+
+    def get_script_target(self, node):
+        return script_packages.target(node)
+
     status = serializers.SerializerMethodField()
     has_unfinished_tasks = serializers.BooleanField(read_only=True, default=False)
 
     class Meta:
         model = ExecutionNode
         fields = [
-            'id', 'name', 'location', 'platform', 'environments', 'description', 'is_enabled',
-            'windows_project', 'windows_launch',
+            'id', 'name', 'creator_name', 'location', 'platform', 'environments', 'description', 'is_enabled',
+            'windows_project', 'windows_launch', 'script_enabled', 'script_target', 'script_commit', 'script_error',
             'android_project', 'android_serial', 'android_package',
             'status', 'has_unfinished_tasks', 'hostname', 'agent_version', 'last_seen_at', 'created_at', 'updated_at',
         ]
-        read_only_fields = ['id', 'hostname', 'agent_version', 'last_seen_at', 'created_at', 'updated_at']
+        read_only_fields = ['script_commit', 'script_error', 'id', 'hostname', 'agent_version', 'last_seen_at', 'created_at', 'updated_at']
 
     def get_fields(self):
         fields = super().get_fields()
@@ -167,7 +169,13 @@ class ExecutionNodeSerializer(serializers.ModelSerializer):
             if not attrs.get('windows_project', getattr(node, 'windows_project', None)):
                 raise serializers.ValidationError({'windows_project': '请为自动启动的软件选择所属项目。'})
         else:
-            attrs.update(windows_project=None, windows_launch=None)
+            if attrs.get('script_enabled'):
+                raise serializers.ValidationError({'script_enabled': '请先配置 Windows 项目及软件路径。'})
+            attrs.update(windows_project=None, windows_launch=None, script_enabled=False)
+        if node and attrs.get('script_enabled', node.script_enabled) != node.script_enabled:
+            if AutomationTask.objects.filter(node=node, status__in=UNFINISHED).exists():
+                raise serializers.ValidationError('节点有未结束的任务，请空闲后修改脚本配置。')
+            attrs.update(script_commit='', script_error='')
         if platform == ExecutionNode.Platform.ANDROID:
             for field, label in [('android_project', '所属项目'),
                                  ('android_package', '应用包名')]:
@@ -183,7 +191,7 @@ class ExecutionNodeSerializer(serializers.ModelSerializer):
                                     'windows_project', 'windows_launch')):
             if AutomationTask.objects.filter(node=node, status__in=UNFINISHED).exists():
                 raise serializers.ValidationError('节点还有未结束的任务，请先完成或取消任务。')
-            attrs.update(last_seen_at=None, agent_version='')
+            attrs.update(last_seen_at=None, agent_version='', script_commit='', script_error='')
         return attrs
 
     @transaction.atomic
@@ -204,26 +212,22 @@ class ExecutionNodeViewSet(mixins.ListModelMixin, mixins.UpdateModelMixin, views
         AutomationTask.objects.filter(node_id=OuterRef('pk'), status__in=UNFINISHED)
     ))
     serializer_class = ExecutionNodeSerializer
-    permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone, CanManageExecutionNodes]
+    permission_classes = [permissions.IsAuthenticated, IsPasswordChangeDone, CanRunAutomation]
     http_method_names = ['get', 'post', 'patch', 'head', 'options']
     pagination_class = None
 
     def list(self, request, *args, **kwargs):
-        nodes = runtime_cache.refresh_nodes(self.filter_queryset(self.get_queryset()))
+        nodes = runtime_cache.refresh_nodes(self.filter_queryset(self.get_queryset().select_related('created_by')))
         return Response(self.get_serializer(nodes, many=True).data)
 
     def get_queryset(self):
-        nodes = super().get_queryset()
-        user = self.request.user
-        if user.is_superuser or user.role == 'admin':
-            return nodes
-        return nodes.filter(accessible_node_filter(user))
+        return super().get_queryset().filter(accessible_node_filter(self.request.user))
 
     def create(self, request):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         credential, credential_hash = issue_credential()
-        serializer.save(credential_hash=credential_hash)
+        serializer.save(credential_hash=credential_hash, created_by=request.user)
         return Response({**serializer.data, 'credential': credential}, status=status.HTTP_201_CREATED,
                         headers={'Cache-Control': 'no-store'})
 
@@ -360,12 +364,31 @@ class ExecutionNodeAuthentication(BaseAuthentication):
 
 
 class HeartbeatSerializer(serializers.Serializer):
+    script_error = serializers.CharField(max_length=240, allow_blank=True, default='')
+    script_commit = serializers.RegexField(r'^[a-f0-9]{40}$', allow_blank=True, default='')
     hostname = serializers.CharField(max_length=128, required=False, allow_blank=True)
     agent_version = serializers.CharField(max_length=50, required=False, allow_blank=True)
 
 
 class DeviceBindingInput(serializers.Serializer):
     serial = serializers.RegexField(r'^[A-Za-z0-9][A-Za-z0-9._:-]*$', max_length=128)
+
+
+class ScriptDownloadView(APIView):
+    authentication_classes = [ExecutionNodeAuthentication]
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, commit):
+        from django.http import FileResponse
+        node = request.auth
+        if not bearer_token(request).startswith(b'desk_') or not node.script_enabled:
+            raise NotFound()
+        target = script_packages.target(node)
+        if not target or target.get('commit') != commit or 'error' in target:
+            raise NotFound()
+        path = script_packages.bundle_path(node.windows_project_id, commit)
+        return FileResponse(path.open('rb'), content_type='application/zip',
+                            headers={'Cache-Control': 'private, no-store'})
 
 
 class DesktopSettingsView(APIView):
@@ -378,6 +401,7 @@ class DesktopSettingsView(APIView):
             raise AuthenticationFailed('请使用桌面执行器接入。')
         return Response({'id': node.pk, 'name': node.name, 'platform': node.platform,
                          'project': node.windows_project_id or node.android_project_id,
+                         'script': script_packages.target(node),
                          'windows_launch': node.windows_launch, 'android_target': node.android_target},
                         headers={'Cache-Control': 'no-store'})
 

@@ -5,9 +5,11 @@ echo Starting Test Manager Project...
 REM Check if venv exists
 if exist ".\venv\Scripts\python.exe" (
     echo Using Virtual Environment...
+    start "Git Sync" cmd /k ".\venv\Scripts\python backend\manage.py sync_git_repositories"
     start "Backend Server" cmd /k ".\venv\Scripts\python backend\manage.py runserver"
 ) else (
     echo Virtual Environment not found. Using global python...
+    start "Git Sync" cmd /k "cd backend && python manage.py sync_git_repositories"
     start "Backend Server" cmd /k "cd backend && python manage.py runserver"
 )
 

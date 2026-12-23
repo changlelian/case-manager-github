@@ -164,6 +164,12 @@ const routes = [
         redirect: { name: 'AutomationPlanList' }
       },
       {
+        path: 'automation/assets',
+        name: 'ScriptAssets',
+        component: () => import('../views/automation/ScriptAssets.vue'),
+        meta: { roles: ['admin', 'manager', 'tester'] },
+      },
+      {
         path: 'automation/plans',
         name: 'AutomationPlanList',
         component: () => import('../views/automation/AutomationPlanList.vue'),
@@ -201,6 +207,12 @@ const routes = [
         name: 'ExecutionNodeList',
         component: () => import('../views/automation/ExecutionNodeList.vue'),
         meta: executionNodeAccess
+      },
+      {
+        path: 'settings/git-repositories',
+        name: 'GitRepositories',
+        component: () => import('../views/system/GitRepositories.vue'),
+        meta: { requiresAdmin: true }
       },
       {
         path: 'settings/ai-models',

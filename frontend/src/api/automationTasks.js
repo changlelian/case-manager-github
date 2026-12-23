@@ -20,3 +20,6 @@ export const stopAutomationCase = (id, caseId) => api.post(`${path}${id}/stop-ca
 export const retryAutomationTask = id => api.post(`${path}${id}/retry/`, { midscene_yaml: true })
 export const getCaseYaml = (id, caseId) => api.get(`${path}${id}/yaml/${caseId}/`)
 export const getAutomationEvidence = (id, event) => api.get(`${path}${id}/evidence/${event}/`, { responseType: 'blob' })
+
+export const getScriptAssets = params => api.get(path + 'assets/', { params })
+export const manageScriptAssets = body => api.post(path + 'assets/', body)

@@ -10,7 +10,7 @@ from rest_framework.response import Response
 from accounts.permissions import IsPasswordChangeDone
 from .automation_scope import (
     EXECUTION_LIBRARY, MAX_CASES, AutomationScopeInput, CanRunAutomation, TaskConflict,
-    accessible_projects, automation_cases,
+    accessible_projects, automation_cases, creator_scope,
 )
 from .models import AutomationPlan, AutomationPlanCase, FailureStrategy
 from .midscene_yaml import build_yaml
@@ -151,8 +151,8 @@ def describe(plan, detail=False, loaded=None):
     return result
 
 
-def approved_cases(project, version, plan_id, revision):
-    plan = get_object_or_404(AutomationPlan, pk=plan_id, project=project, version=version)
+def approved_cases(project, version, plan_id, revision, *, user):
+    plan = get_object_or_404(AutomationPlan.objects.filter(creator_scope(user)), pk=plan_id, project=project, version=version)
     check_revision(plan, revision)
     if not plan.approved_at:
         raise ValidationError({'plan': '请先审核执行计划。'})
@@ -178,7 +178,7 @@ class AutomationPlanViewSet(viewsets.GenericViewSet):
     serializer_class = PlanInput
 
     def get_queryset(self):
-        return AutomationPlan.objects.filter(project__in=accessible_projects(self.request.user)).select_related(
+        return AutomationPlan.objects.filter(creator_scope(self.request.user), project__in=accessible_projects(self.request.user)).select_related(
             'project', 'version', 'approved_by',
         )
 

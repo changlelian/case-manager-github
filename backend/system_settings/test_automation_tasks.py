@@ -56,10 +56,9 @@ class AutomationTaskTests(DjangoTestCase):
         self.target = {'project': self.project.pk, 'version': self.version.pk, 'device': None}
         self.payload = dict(self.target, name='端口回归', node=self.node.pk, cases=[self.case.pk])
 
-    @staticmethod
-    def make_node(name):
+    def make_node(self, name):
         token, digest = issue_credential()
-        node = ExecutionNode.objects.create(name=name, platform='windows', location='workstation',
+        node = ExecutionNode.objects.create(created_by=self.tester, name=name, platform='windows', location='workstation',
                                             environments=['simulator'], credential_hash=digest, last_seen_at=timezone.now())
         client = APIClient()
         client.credentials(HTTP_AUTHORIZATION=f'Bearer {token}')
@@ -69,6 +68,127 @@ class AutomationTaskTests(DjangoTestCase):
         result = self.client.post(self.path, self.payload, format='json')
         self.assertEqual(result.status_code, 201, result.data)
         return result.data['id']
+
+    def test_script_repository_selection_is_scoped_and_admin_only(self):
+        from unittest.mock import patch
+        from .script_assets import source
+        url = self.path + 'assets/'
+        body = dict(self.target, operation='repositories')
+        self.assertEqual(self.client.post(url, body, format='json').status_code, 403)
+        self.client.force_authenticate(self.admin)
+        remote = b'https://user:secret@example.org/team/demo.git?secret=1'
+        responses = {'rev-parse': b'a'*40, 'cat-file': b'', 'remote': remote}
+        with patch('system_settings.script_assets.repositories', return_value={'demo': 'D:/demo'}), \
+                patch('system_settings.script_assets.git', side_effect=lambda root, cmd, *args: responses[cmd]):
+            data = self.client.post(url, body, format='json').data
+            self.assertEqual(data['repositories'][0]['url'], 'https://example.org/team/demo.git')
+            body.update(operation='configure', alias='../bad', commit='a'*40)
+            self.assertEqual(self.client.post(url, body, format='json').status_code, 400)
+            body.update(alias='demo', commit='b'*40)
+            self.assertEqual(self.client.post(url, body, format='json').status_code, 400)
+            body.update(commit='a'*40)
+            self.assertEqual(self.client.post(url, body, format='json').status_code, 200)
+            self.assertEqual(source(self.project), 'D:/demo')
+
+    def test_repository_removed_or_switched_hides_history_from_current_routes(self):
+        from .models import ScriptRelease, ScriptSource, ScriptBinding
+        from .script_assets import source_key, routes, fingerprint, scripts_available
+        self.client.force_authenticate(self.admin)
+        url = self.path + 'assets/'
+        with patch('system_settings.script_assets.repositories', return_value={'a': 'D:/a', 'b': 'D:/b'}):
+            src = ScriptSource.objects.create(project=self.project, alias='a')
+            row = dict(key='case-77', name='Demo', file='cases/demo.yaml', reason='')
+            ScriptRelease.objects.create(project=self.project, source_key=source_key(self.project),
+                                         repository='a', catalog=[], commit='b'*40)
+            original = ScriptRelease.objects.create(project=self.project, source_key=source_key(self.project),
+                                                     repository='a', catalog=[row], commit='a'*40)
+            binding = dict(self.target, operation='bind', release=original.pk, key=row['key'],
+                           case=self.case.pk, fingerprint=fingerprint(self.case))
+            self.assertEqual(self.client.post(url, binding, format='json').status_code, 200)
+            script = routes(self.project, self.version)[fingerprint(self.case)]
+            self.assertTrue(scripts_available(self.project, [{'script': script}]))
+            for alias in ('', 'b'):
+                src.alias = alias
+                src.save()
+                result = self.client.get(url, dict(project=self.project.pk, version=self.version.pk)).data
+                self.assertEqual(result['rows'], [])
+                self.assertIsNone(result['release'])
+                self.assertEqual(result['bindings'], [])
+                self.assertEqual(len(result['history']), 2)
+                self.assertEqual(routes(self.project, self.version), {})
+                self.assertFalse(scripts_available(self.project, [{'script': script}]))
+                self.assertEqual(self.client.post(url, binding, format='json').status_code, 400)
+            second = ScriptRelease.objects.create(project=self.project, source_key=source_key(self.project),
+                                                  repository='b', catalog=[row], commit=original.commit)
+            self.assertEqual(self.client.get(url, dict(project=self.project.pk, version=self.version.pk)).data['release']['id'], second.pk)
+            self.assertFalse(scripts_available(self.project, [{'script': script}]))
+            self.assertEqual(ScriptBinding.objects.filter(release=original).count(), 1)
+            src.alias = 'a'
+            src.save()
+            self.assertEqual(self.client.get(url, dict(project=self.project.pk, version=self.version.pk)).data['release']['id'], original.pk)
+
+    def test_script_binding_survives_reimport_and_freezes_route(self):
+        self.check_script_route('script')
+
+    def test_hybrid_preserves_ai_snapshot_and_requires_capability(self):
+        self.check_script_route('hybrid')
+
+    def check_script_route(self, mode):
+        from .models import ScriptRelease
+        from .script_assets import source_key
+        self.enterContext(patch('system_settings.script_assets.repositories', return_value={'default': 'D:/demo'}))
+        from .script_assets import fingerprint
+        row = dict(key='case-77', name='保存', file='cases/workpiece-library-creation/contracts.yaml', reason='')
+        release = ScriptRelease.objects.create(project=self.project, source_key=source_key(self.project), catalog=[row], commit='a'*40)
+        url = self.path + 'assets/'
+        binding = dict(self.target, operation='bind', release=release.pk, key=row['key'],
+                       case=self.case.pk, fingerprint=fingerprint(self.case))
+        self.assertEqual(self.client.post(url, binding, format='json').status_code, 403)
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.post(url, binding, format='json').status_code, 200)
+        self.case.is_deleted = True
+        self.case.save()
+        self.case.pk = None
+        self.case.is_deleted = False
+        self.case.save()
+        self.node.script_enabled = True
+        self.node.script_commit = release.commit
+        self.node.windows_launch = {'path': 'client.exe'}
+        self.node.windows_project = self.project
+        self.node.agent_version = 'automation-runner/1.44.0/midscene-desktop'
+        self.node.save()
+        self.payload.update(cases=[self.case.pk], execution_mode=mode)
+        if mode == 'hybrid':
+            self.assertIn('1.47', self.client.post(self.path+'preview/', self.payload, format='json').data['issues'][0])
+            self.node.agent_version = 'automation-runner/1.47.0/midscene-desktop'
+            self.node.save()
+        preview = self.client.post(self.path+'preview/', self.payload, format='json').data
+        self.assertEqual(preview['issues'], [])
+        self.assertEqual(preview['cases'][0]['script']['key'], row['key'])
+        self.payload['routing'] = preview['routing']
+        task = AutomationTask.objects.get(pk=self.create())
+        self.assertEqual('midscene_yaml' in task.cases[0], mode == 'hybrid')
+        self.assertEqual(bool(task.cases[0]['script'].get('ai_fallback')), mode == 'hybrid')
+        self.payload['execution_mode'] = 'hybrid'
+        self.case.steps = 'changed'
+        self.case.save()
+        self.assertEqual(self.client.post(self.path, self.payload, format='json').status_code, 409)
+        self.payload['execution_mode'] = 'script'
+        self.assertEqual(self.client.post(self.path, self.payload, format='json').status_code, 400)
+        claim = dict(project=self.project.pk, engine='midscene-desktop', windows_launch=self.node.windows_launch)
+        url = self.worker_path+'claim/'
+        self.assertEqual(self.worker.post(url, claim, format='json').status_code, 409)
+        claim.update(script_project=self.project.pk, script_commit=release.commit, midscene_yaml=True, model_source='platform')
+        if mode == 'hybrid':
+            claim.update(midscene_test='midscene-test/v1', page_recovery=True, goal_preparation=True)
+            self.assertEqual(self.worker.post(url, claim, format='json').status_code, 409)
+            claim.update(script_ai_fallback=True)
+        result = self.worker.post(url, claim, format='json')
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertNotIn('options', result.data['cases'][0]['script'])
+        self.assertEqual(result.data['cases'][0]['script']['commit'], release.commit)
+        if mode == 'script':
+            self.assertIsNone(result.data['vision_model'])
 
     def test_case_preview_reads_the_task_snapshot_and_respects_project_access(self):
         self.case.preconditions = '已打开设置'
@@ -147,12 +267,13 @@ class AutomationTaskTests(DjangoTestCase):
         self.assertEqual(self.client.post(url, payload, format='json').status_code, 404)
         self.assertEqual(self.client.get(self.path + 'reports/').data['count'], 1)
 
-    def test_node_batch_delete_denies_testers_is_atomic_and_keeps_task_snapshots(self):
+    def test_node_batch_delete_denies_foreign_nodes_is_atomic_and_keeps_task_snapshots(self):
         path = '/api/automation/execution-nodes/'
         url = path + 'batch-delete/'
         ids = [self.node.pk, self.other_node.pk]
         task = self.create()
-        self.assertEqual(self.client.post(url, {'ids': ids}, format='json').status_code, 403)
+        ExecutionNode.objects.filter(pk=self.other_node.pk).update(created_by=self.admin)
+        self.assertEqual(self.client.post(url, {'ids': ids}, format='json').status_code, 404)
         self.client.force_authenticate(self.admin)
         self.assertEqual(self.client.post(url, {'ids': []}, format='json').status_code, 400)
         self.assertEqual(self.client.post(url, {'ids': [ids[1], 99999]}, format='json').status_code, 404)
@@ -1132,6 +1253,37 @@ class AutomationTaskTests(DjangoTestCase):
         result = self.client.post(self.path, self.payload, format='json')
         self.assertEqual(result.status_code, 400)
         self.assertIn('验证方式冲突', result.data['cases'][0])
+
+    def test_node_ownership_checked_on_preview_submission_and_retry(self):
+        pk = self.create()
+        AutomationTask.objects.filter(pk=pk).update(status='completed')
+        for creator in (self.admin, None):
+            ExecutionNode.objects.filter(pk=self.node.pk).update(created_by=creator)
+            self.assertEqual([n['id'] for n in self.client.get(self.path + 'nodes/').data], [self.other_node.pk])
+            multi = dict(self.payload, nodes=[self.other_node.pk, self.node.pk])
+            multi.pop('node')
+            for body in (self.payload, multi):
+                for url in (self.path, self.path + 'preview/'):
+                    self.assertEqual(self.client.post(url, body, format='json').status_code, 400)
+            self.assertEqual(self.client.post(f'{self.path}{pk}/retry/').status_code, 400)
+        self.assertEqual(AutomationTask.objects.count(), 1)
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.post(self.path, self.payload, format='json').status_code, 201)
+
+    def test_reports_and_task_details_private_even_on_own_node(self):
+        pk = self.create()
+        AutomationTask.objects.filter(pk=pk).update(created_by=self.admin, started_at=timezone.now(), status='completed')
+        base = f'{self.path}{pk}/'
+        for suffix in ('', 'reports/'):
+            self.assertEqual(self.client.get(self.path + suffix).data['count'], 0)
+        for suffix in ('', 'report/', f'report/{self.case.pk}/'):
+            self.assertEqual(self.client.get(base + suffix).status_code, 404)
+        self.assertEqual(self.client.post(base + 'retry/').status_code, 404)
+        self.assertEqual(self.client.post(self.path + 'reports/batch-delete/', {'ids': [pk]}, format='json').status_code, 404)
+        AutomationTask.objects.filter(pk=pk).update(created_by=self.tester)
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.get(self.path + 'reports/').data['count'], 1)
+        self.assertEqual(self.client.get(base).status_code, 200)
 
     def test_preflight_permissions_and_cancellation(self):
         self.project.members.remove(self.tester)
