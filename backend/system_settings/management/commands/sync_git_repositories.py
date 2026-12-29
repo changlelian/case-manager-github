@@ -12,7 +12,7 @@ from projects.models import Project
 from system_settings.git_repositories import ROOT, remote, probe
 from system_settings.models import GitSync, GitRepository, ScriptRelease, ScriptSource
 from system_settings.script_assets import git, read_catalog, selected_alias, repositories, source_key
-from system_settings.script_packages import build_package, manifest
+from system_settings.script_packages import build_package, manifest, package_failure
 
 
 def fetch(repo):
@@ -62,10 +62,8 @@ def process(job):
     if publish and not manifest(project.pk, sha):
         try:
             build_package(project, root, SimpleNamespace(commit=sha), False, None, False)
-        except Exception:
-            raise ValueError(
-                "打包失败，请检查 Windows 服务上的 Node.js、pnpm、依赖锁文件和 Midscene 节点配置。"
-            )
+        except Exception as exc:
+            raise ValueError(package_failure(exc)) from exc
     with transaction.atomic():
         Project.objects.select_for_update().get(pk=project.pk)
         if (

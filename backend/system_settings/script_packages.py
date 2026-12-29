@@ -59,10 +59,39 @@ def target(node):
             **(info or {'error': '此提交尚未发布 Windows 脚本包'})}
 
 
+def _temp_env(directory):
+    # Keep tsx caches outside the archive and scoped to this build.
+    return dict.fromkeys(('TEMP', 'TMP', 'TMPDIR'), str(directory.resolve()))
+
+
+def package_failure(exc):
+    # Never forward raw repository output, local paths or credentials to the UI.
+    if isinstance(exc, subprocess.CalledProcessError):
+        tool = Path(exc.cmd[0]).stem.lower() if isinstance(exc.cmd, list) and exc.cmd else ''
+        stage = 'pnpm 安装依赖' if tool == 'pnpm' else '导出脚本'
+        return f'{stage}失败（退出码 {exc.returncode}）。'
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return '打包子进程超时，请检查依赖下载和 Git 服务。'
+    if isinstance(exc, PermissionError):
+        return '打包目录或程序访问被拒绝，请检查服务账号权限。'
+    if isinstance(exc, FileNotFoundError):
+        return '打包缺少文件或命令，请检查 Node.js、pnpm 和仓库文件。'
+    message = str(exc)
+    if message.startswith('脚本包节点加载失败'):
+        for code in ('EPERM', 'EACCES', 'ENOENT', 'MODULE_NOT_FOUND'):
+            if code in message:
+                return f'Midscene 节点加载失败（{code}），请检查临时目录权限和节点依赖。'
+        return 'Midscene 节点加载失败，请检查 windows-desktop 配置和注册节点数量。'
+    if message in ('脚本包节点加载超时，未发布。', '缺少脚本运行依赖。', '离线依赖与当前提交的锁文件不一致。'):
+        return message
+    return '打包失败，请检查 Windows 服务上的脚本包构建环境。'
+
+
 def verify_registry(checkout):
     # Load the Windows node registry only. Never invoke a case during publication.
     env = {k: v for k, v in os.environ.items()
-           if k.upper() in ('SYSTEMROOT', 'TEMP', 'TMP', 'PATH', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA')}
+           if k.upper() in ('SYSTEMROOT', 'PATH', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA')}
+    env.update(_temp_env(checkout.parent))
     try:
         result = subprocess.run(
             [shutil.which('node.exe') or 'node.exe', 'node_modules/@midscene/test/bin/midscene-test',
@@ -122,7 +151,7 @@ def build_package(project, root, release, offline=False, dependencies=None, rebu
                             ignore=shutil.ignore_patterns('.pnpm', '.bin', '.modules.yaml'))
         else:
             subprocess.run(cmd + (['--offline'] if offline else ['--store-dir=.store']), cwd=checkout,
-                           check=True, timeout=480)
+                           env={**os.environ, **_temp_env(stage)}, check=True, timeout=480)
         if not (checkout / 'node_modules/@midscene/test/bin/midscene-test').is_file():
             raise ValueError('缺少脚本运行依赖。')
         package = stage / 'package.zip'

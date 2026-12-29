@@ -178,9 +178,11 @@ class GitTests(TestCase):
         )
         with (
             patch.object(worker, "fetch", return_value=(dest, sha)),
-            patch.object(worker, "build_package", side_effect=ValueError("bad")),
+            patch.object(worker, "build_package", side_effect=ValueError("脚本包节点加载失败，未发布。EPERM private-path")),
         ):
             worker.tick()
         self.assertEqual(GitSync.objects.last().status, "failed")
+        self.assertIn("EPERM", GitSync.objects.last().message)
+        self.assertNotIn("private-path", GitSync.objects.last().message)
         self.assertEqual(ScriptSource.objects.get().alias, repo.alias)
         self.assertEqual(ScriptRelease.objects.count(), 1)

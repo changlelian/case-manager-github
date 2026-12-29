@@ -22,8 +22,10 @@ class ScriptRegistryTests(TestCase):
         from .script_packages import verify_registry
         run.return_value.returncode = 0
         run.return_value.stdout = 'Registered Nodes (175)'
-        with patch.dict(os.environ, LASER_TRACKING_ENABLE_LIBRARY_CREATE='1'):
-            verify_registry(Path('isolated'))
+        with TemporaryDirectory() as stage, patch.dict(os.environ, LASER_TRACKING_ENABLE_LIBRARY_CREATE='1'):
+            verify_registry(Path(stage) / 'automation')
+            for key in ('TEMP', 'TMP', 'TMPDIR'):
+                self.assertEqual(run.call_args.kwargs['env'][key], str(Path(stage).resolve()))
         self.assertEqual(run.call_args.args[0][-3:], ['nodes', '--project', 'windows-desktop'])
         self.assertNotIn('LASER_TRACKING_ENABLE_LIBRARY_CREATE', run.call_args.kwargs['env'])
 
